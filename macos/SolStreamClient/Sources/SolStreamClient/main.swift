@@ -423,6 +423,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Synchronous: the process is about to exit and the host needs to see
         // us go, or it stays busy for every other client.
         session?.stop()
+        // Last, as it holds the quit for a second or two: an update promised
+        // for when the stream closes, which is now. The PC is let go first,
+        // not left connected to a Mac that is only unpacking.
+        if !testMode, !commandLineSession {
+            MainActor.assumeIsolated {
+                Updater.shared.installBeforeQuit { agent?.disconnect() }
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -778,19 +786,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.agent = agent
 
         // Off the PC: the session a stream left the picker in is over.
-        let leave: () -> Void = { [weak self] in
+        // - quitting: the app quits next, and an update waiting for the
+        //   stream to close is the quit's to install (`installBeforeQuit`).
+        //   Started from here it was only ever begun: the install runs on a
+        //   later turn of the main thread, and the quit comes first.
+        let leave: (_ quitting: Bool) -> Void = { [weak self] quitting in
             guard let self else { return }
             self.forgetPicker()
             self.agent = nil
             agent.disconnect()
-            if self.appWindows.isEmpty {
+            if self.appWindows.isEmpty, !quitting {
                 MainActor.assumeIsolated { Updater.shared.isStreaming = false }
             }
         }
         let picker = AppPicker(host: host, onChoose: { [weak self] choice in
             self?.open(choice: choice, host: host, agent: agent)
         }, onCancel: { [weak self] in
-            leave()
+            leave(false)
             guard let self else { return }
             if self.appWindows.isEmpty && !self.testMode {
                 self.showConnectWindow()
@@ -800,11 +812,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // go back to the PC list. With a stream still open somewhere, it only
         // leaves the picker, as before.
         picker.onCloseButton = { [weak self] in
-            leave()
-            guard let self else { return }
-            if self.appWindows.isEmpty && !self.testMode {
-                NSApp.terminate(nil)
-            }
+            let quits = self.map { $0.appWindows.isEmpty && !$0.testMode } ?? false
+            leave(quits)
+            if quits { NSApp.terminate(nil) }
         }
         picker.agent = agent
         picker.onAddToDock = { [weak self, weak agent, weak picker] choice in

@@ -101,6 +101,9 @@ final class Updater {
                 zipFetch?.cancel()
                 return
             }
+            // Nothing is started in a copy that is on its way out; see
+            // `installBeforeQuit`.
+            guard !quitting else { return }
             switch state {
             case .waitingForStream(let version):
                 if let downloaded, downloaded.version == version {
@@ -155,6 +158,9 @@ final class Updater {
     /// When this run last asked GitHub, so the check just after launch is
     /// skipped if somebody pressed Check now first.
     private var askedThisRun: Date?
+    /// The app is quitting, and `installBeforeQuit` has done what there was
+    /// to do: nothing downloads, installs or relaunches after it.
+    private var quitting = false
 
     init(defaults: UserDefaults = .standard,
          configuration: URLSessionConfiguration = UpdateTransport.defaultConfiguration(),
@@ -672,6 +678,93 @@ final class Updater {
         }
     }
 
+    /// How long a quit waits for the install it promised.
+    nonisolated static let quitInstallWait: TimeInterval = 20
+
+    /// The app is quitting -- from `applicationWillTerminate`, and nowhere
+    /// else. An update promised for "when the stream closes" goes in now:
+    /// quitting is how a stream most often closes, and the promise used to
+    /// be dropped without a word, the next launch being the old version with
+    /// the button to press again.
+    ///
+    /// Installed here and now, with the quit held until it is done, and no
+    /// relaunch: the person quit. The copy that starts next is the new one,
+    /// and tidies up as after any update.
+    ///
+    /// Only for a promise still waiting. An install already under way is the
+    /// updater's own, and its relaunch is what is quitting the app: that
+    /// quit must pass straight through here, or the shell waiting to start
+    /// the new copy would give up on it.
+    /// - Parameter beforeInstalling: run once it is known an install
+    ///   follows, before the wait.
+    func installBeforeQuit(wait: TimeInterval = Updater.quitInstallWait,
+                           beforeInstalling: () -> Void = {}) {
+        quitting = true
+        guard case .waitingForStream(let version) = state,
+              let downloaded, downloaded.version == version, let target = installTarget,
+              FileManager.default.fileExists(atPath: downloaded.zip.path) else { return }
+        Log.info("[update] quitting with \(version) waiting for the stream to close; installing it first")
+        beforeInstalling()
+        state = .installing(version)
+
+        // Off the main thread and waited for, not run on it: the installer
+        // waits on ditto and codesign by turning the run loop, and on this
+        // thread that would deliver the stream's and the connection's last
+        // reports into an app that is half gone.
+        final class Outcome: @unchecked Sendable {
+            private let lock = NSLock()
+            private var result: Result<URL, Error>?
+            private let defaults: UserDefaults
+            init(defaults: UserDefaults) { self.defaults = defaults }
+
+            var value: Result<URL, Error>? {
+                lock.lock()
+                defer { lock.unlock() }
+                return result
+            }
+
+            /// Recorded here, at once, on the installer's own thread: the
+            /// copy that starts next deletes what this names, and the wait
+            /// may have given up by the time the install is done.
+            func finish(_ result: Result<URL, Error>, recordingUnder key: String) {
+                if case .success(let replaced) = result { defaults.set(replaced.path, forKey: key) }
+                lock.lock()
+                self.result = result
+                lock.unlock()
+            }
+        }
+        let outcome = Outcome(defaults: defaults)
+        let done = DispatchSemaphore(value: 0)
+        let zip = downloaded.zip, sha256 = downloaded.sha256
+        let replacedKey = Key.replacedBundle
+        DispatchQueue.global(qos: .userInitiated).async {
+            outcome.finish(Result { try UpdateInstaller.install(zip: zip, sha256: sha256, version: version,
+                                                                replacing: target) },
+                           recordingUnder: replacedKey)
+            done.signal()
+        }
+        // Bounded: logging out and shutting down come through here too.
+        guard done.wait(timeout: .now() + wait) == .success, let result = outcome.value else {
+            Log.error("[update] \(version) was still installing after \(Int(wait)) s; quitting without it")
+            Log.flush()
+            return
+        }
+        switch result {
+        case .success:
+            removeIfOurs(zip)
+            self.downloaded = nil
+            state = .installed(version)
+            Log.info("[update] installed \(version) at \(target.path); it starts at the next launch")
+        case .failure(let error):
+            // The download stays where it is: the next launch finds it,
+            // checks it again and offers it.
+            let failure = UpdateError(error)
+            Log.error("[update] \(version) not installed at quit: \(failure.detail)")
+            state = .failed(failure.reason)
+        }
+        Log.flush()
+    }
+
     /// Delete `file` only when it is in the updater's own folder.
     private func removeIfOurs(_ file: URL) {
         guard file.deletingLastPathComponent().resolvingSymlinksInPath().path
@@ -682,7 +775,7 @@ final class Updater {
     /// Quit, and have the new copy at the same path start once this one has
     /// gone.
     private func restart(into version: String) {
-        guard let target = installTarget else { return }
+        guard let target = installTarget, !quitting else { return }
         Log.info("[update] relaunching into \(version)")
         Log.flush()
         do {

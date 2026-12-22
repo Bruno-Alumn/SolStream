@@ -101,7 +101,9 @@ GitHub API allows 60 requests an hour per address, which this never comes near.
 Never on its own, and never in the middle of a stream: an update found is
 announced, and installed only when the person says so. On the Mac the session
 lasts until the picker a stream went back to is left (Back, Disconnect), so
-Switch App and Retry do not count as the stream closing.
+Switch App and Retry do not count as the stream closing. Quitting SolStream
+closes it too: an update asked for during the stream is installed as the app
+quits, and not relaunched.
 
 - **Mac.** Unzip into a temporary directory with `ditto -x -k`; check the
   bundle is `com.solstream.macclient` at exactly the release's version and that

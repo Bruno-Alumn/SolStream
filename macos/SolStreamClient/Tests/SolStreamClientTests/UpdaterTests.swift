@@ -916,6 +916,119 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["SolStream.app"])
     }
 
+    /// Quitting is how a stream most often closes: an update promised for
+    /// then goes in as the app quits, without a relaunch nobody asked for,
+    /// and the next launch tidies up as after any update.
+    @MainActor
+    func testQuittingInstallsAnUpdateThatWasWaitingForTheStream() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+        updater.isStreaming = true
+        updater.installAndRelaunch()
+        XCTAssertEqual(updater.state, .waitingForStream("1.1.0"))
+
+        // makeUpdater's relaunch and terminate fail the test if called.
+        var letGo = 0
+        updater.installBeforeQuit { letGo += 1 }
+        XCTAssertEqual(letGo, 1, "the PC is let go before the wait")
+        XCTAssertEqual(try installedVersion(target), "1.1.0")
+        XCTAssertEqual(updater.state, .installed("1.1.0"))
+        XCTAssertNil(updater.downloaded)
+        let folder = target.deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { $0.hasPrefix(UpdateInstaller.replacedPrefix) }.count, 1)
+
+        // Whatever else the quit closes -- the picker, the stream -- starts
+        // nothing more: no relaunch of an app the person has just quit.
+        updater.isStreaming = false
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(updater.state, .installed("1.1.0"))
+
+        let next = makeUpdater(version: "1.1.0", target: target, key: release.publicKey)
+        next.cleanUpAfterUpdate()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["SolStream.app"])
+    }
+
+    /// Only a promise is kept at quit: an update merely ready was not asked
+    /// for, and one whose download has gone has nothing to install.
+    @MainActor
+    func testQuittingInstallsNothingThatWasNotPromised() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+        XCTAssertEqual(updater.state, .ready("1.1.0"))
+        updater.installBeforeQuit { XCTFail("nothing to install") }
+        XCTAssertEqual(updater.state, .ready("1.1.0"))
+        XCTAssertEqual(try installedVersion(target), "1.0.0")
+
+        let other = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await other.check()
+        other.isStreaming = true
+        other.installAndRelaunch()
+        XCTAssertEqual(other.state, .waitingForStream("1.1.0"))
+        try FileManager.default.removeItem(at: try XCTUnwrap(other.downloaded?.zip))
+        other.installBeforeQuit { XCTFail("nothing to install") }
+        XCTAssertEqual(try installedVersion(target), "1.0.0")
+    }
+
+    /// The updater's own relaunch quits the app, and that quit comes through
+    /// the same door. It must go straight through: held for an install that
+    /// has already finished, the shell waiting to start the new copy would
+    /// give up, and no update would ever restart into itself again.
+    @MainActor
+    func testTheUpdatersOwnQuitIsNotHeldUp() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+
+        var relaunched: [URL] = []
+        var stateAtQuit: Updater.State?
+        var heldFor: TimeInterval = 0
+        let quit = expectation(description: "quit to make way for the new copy")
+        updater.relaunch = { relaunched.append($0) }
+        updater.terminate = {
+            // As NSApp.terminate does: through applicationWillTerminate.
+            stateAtQuit = updater.state
+            let began = Date()
+            updater.installBeforeQuit { XCTFail("installed a second time") }
+            heldFor = Date().timeIntervalSince(began)
+            quit.fulfill()
+        }
+        updater.installAndRelaunch()
+        await fulfillment(of: [quit], timeout: 30)
+
+        XCTAssertEqual(stateAtQuit, .installing("1.1.0"))
+        XCTAssertLessThan(heldFor, 0.5)
+        XCTAssertEqual(relaunched, [target])
+        XCTAssertEqual(try installedVersion(target), "1.1.0")
+        let folder = target.deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { $0.hasPrefix(UpdateInstaller.replacedPrefix) }.count, 1)
+    }
+
+    /// A quit that fails to install says so and leaves the app as it was.
+    @MainActor
+    func testAnInstallThatFailsAtQuitLeavesTheOldCopy() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+        updater.isStreaming = true
+        updater.installAndRelaunch()
+        // Swapped while it waited: the installer's own hash refuses it.
+        let zip = try XCTUnwrap(updater.downloaded?.zip)
+        try Data("not the update".utf8).write(to: zip)
+        updater.installBeforeQuit()
+        XCTAssertEqual(try installedVersion(target), "1.0.0")
+        XCTAssertEqual(updater.state, .failed("The download was damaged. Check again."))
+        let folder = target.deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["SolStream.app"])
+    }
+
     /// "Install when the stream closes" runs as it closes, and the picker is
     /// back a moment later: a stream opened while the install runs is not
     /// ended by the restart, which waits for that stream in turn.
