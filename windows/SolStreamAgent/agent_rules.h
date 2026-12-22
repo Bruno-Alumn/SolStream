@@ -73,4 +73,33 @@ inline bool LaunchStillWaiting(bool one_waiting, bool same_path, bool finished,
     return one_waiting && same_path && !finished && waited_ms < kWaitingLaunchRememberedMs;
 }
 
+/// A budget for log lines of one kind that anybody on the network can cause:
+/// `burst` of them in any `window_ms`, the rest counted and said with the next
+/// one written. The log keeps two megabytes, and a loop of connects once
+/// rolled all of it away in seconds.
+struct LogBudget {
+    uint64_t window_start = 0;
+    unsigned written = 0;
+    unsigned held_back = 0;
+
+    /// Whether to write a line now. When true, `missed` is how many were held
+    /// back since the last one written.
+    bool Spend(uint64_t now, unsigned& missed, unsigned burst = 20,
+               uint64_t window_ms = 10000) {
+        if (written == 0 || now - window_start >= window_ms) {
+            window_start = now;
+            written = 0;
+        }
+        if (written >= burst) {
+            ++held_back;
+            missed = 0;
+            return false;
+        }
+        ++written;
+        missed = held_back;
+        held_back = 0;
+        return true;
+    }
+};
+
 }  // namespace solstream

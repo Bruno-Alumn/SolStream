@@ -2195,6 +2195,28 @@ void TestAgentRules() {
     CHECK(!LaunchStillWaiting(true, true, true, 12000));
     CHECK(LaunchStillWaiting(true, true, false, kWaitingLaunchRememberedMs - 1));
     CHECK(!LaunchStillWaiting(true, true, false, kWaitingLaunchRememberedMs));
+
+    // Lines any connection can cause: the first always written, twenty in ten
+    // seconds, the rest counted and said with the next one that is.
+    {
+        LogBudget budget;
+        unsigned missed = 99;
+        CHECK(budget.Spend(1000, missed) && missed == 0);
+        for (int i = 1; i < 20; ++i) {
+            CHECK(budget.Spend(1000 + i, missed) && missed == 0);
+        }
+        for (int i = 0; i < 500; ++i) {
+            CHECK(!budget.Spend(2000 + i, missed));
+        }
+        CHECK(!budget.Spend(10999, missed));
+        CHECK(budget.Spend(11000, missed) && missed == 501);
+        CHECK(budget.Spend(11001, missed) && missed == 0);
+        // A quiet host is never limited, whenever it started counting.
+        LogBudget quiet;
+        for (uint64_t now = 0; now < 600000; now += 1000) {
+            CHECK(quiet.Spend(now, missed) && missed == 0);
+        }
+    }
 }
 
 /// A file sent to the Mac: offered by path, fetched only by its offer's

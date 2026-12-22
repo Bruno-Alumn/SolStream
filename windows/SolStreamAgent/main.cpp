@@ -274,6 +274,54 @@ std::string RoutedLocalAddress() {
     return address == "0.0.0.0" ? std::string() : address;
 }
 
+/// The address at the other end of a connected socket, for the log: which
+/// machine a refused proof or a held socket came from. Asked of the socket
+/// while it is open.
+std::string PeerOf(SOCKET client) {
+    sockaddr_in peer{};
+    int size = sizeof(peer);
+    char text[INET_ADDRSTRLEN] = {0};
+    if (getpeername(client, (sockaddr*) &peer, &size) != 0 || peer.sin_family != AF_INET
+        || inet_ntop(AF_INET, &peer.sin_addr, text, sizeof(text)) == nullptr) {
+        return "an unknown address";
+    }
+    return text;
+}
+
+/// The address of the client this thread is serving, or was offered a
+/// takeover by; set where the thread first has the socket. A thread's own, so
+/// the functions further down that refuse a proof need not be handed it.
+thread_local std::string t_peer = "an unknown address";
+
+/// A line every connection writes, whoever makes it: twenty in any ten
+/// seconds, and the rest counted. Each one used to be written, and a loop of
+/// connects from anywhere on the network rolled the whole log away in
+/// seconds -- what the accept loop's own failure line was already limited for.
+void LogArrival(const char* fmt, ...) {
+    static std::mutex lock;
+    static solstream::LogBudget budget;
+    char line[512];
+    va_list args;
+    va_start(args, fmt);
+    const int written = std::vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+    if (written < 0) {
+        return;
+    }
+    unsigned missed = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (!budget.Spend(GetTickCount64(), missed)) {
+            return;
+        }
+    }
+    if (missed != 0) {
+        Log("[agent] %u lines about connections arriving were left out before this one",
+            missed);
+    }
+    Log("%s", line);
+}
+
 /// The local address a datagram to `peer` would leave from, or empty when
 /// Windows will not say. Sends nothing, as above.
 std::string LocalAddressToward(const sockaddr_in& peer) {
@@ -5501,8 +5549,8 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
 #endif  // SOLSTREAM_MEDIA
         }
         ++auth_failures;
-        Log("[agent] rejected a bad auth proof (%d on this connection)",
-            auth_failures);
+        Log("[agent] rejected a bad auth proof from %s (%d on this connection)",
+            t_peer.c_str(), auth_failures);
         return "{\"type\":\"auth\",\"ok\":false,\"message\":\"bad token\"}";
     }
 
@@ -5512,9 +5560,9 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
     // `channelCrypto` is only negotiated in the v2 branch above.
     if (std::string ignored; FieldString(line, "token", ignored)) {
         ++auth_failures;
-        Log("[agent] refused a cleartext token: this host authenticates with a "
+        Log("[agent] refused a cleartext token from %s: this host authenticates with a "
             "v2 proof only (%d refusal%s on this connection)",
-            auth_failures, auth_failures == 1 ? "" : "s");
+            t_peer.c_str(), auth_failures, auth_failures == 1 ? "" : "s");
         return "{\"type\":\"auth\",\"ok\":false,\"message\":\"this host needs a "
                "v2 proof, not a token. Update SolStream on the Mac.\"}";
     }
@@ -5522,8 +5570,8 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
     // shut against the paired Mac, which is the attacker's goal rather than
     // his cost. See kMaxAuthFailures.
     ++auth_failures;
-    Log("[agent] rejected a bad token (%d refusal%s on this connection)",
-        auth_failures, auth_failures == 1 ? "" : "s");
+    Log("[agent] rejected a bad token from %s (%d refusal%s on this connection)",
+        t_peer.c_str(), auth_failures, auth_failures == 1 ? "" : "s");
     return "{\"type\":\"auth\",\"ok\":false,\"message\":\"bad token\"}";
 }
 
@@ -7109,7 +7157,7 @@ void ServeClient(SOCKET client) {
             idle = n == SOCKET_ERROR && WSAGetLastError() == WSAETIMEDOUT;
         }
         if (idle) {
-            Log("[agent] client idle for %lus%s, dropping",
+            Log("[agent] client at %s idle for %lus%s, dropping", t_peer.c_str(),
                 (unsigned long) (timeout_ms / 1000),
                 authenticated ? "" : " without authenticating");
             return;
@@ -7126,8 +7174,9 @@ void ServeClient(SOCKET client) {
         // sends an endless line and no newline would never reach a check placed
         // after it -- which is exactly the shape of the traffic this bounds.
         if (!authenticated && GetTickCount64() - accepted_at >= kPreAuthDeadlineMs) {
-            Log("[agent] client held the socket for %llus without authenticating, "
-                "dropping", (unsigned long long) (kPreAuthDeadlineMs / 1000));
+            Log("[agent] client at %s held the socket for %llus without authenticating, "
+                "dropping", t_peer.c_str(),
+                (unsigned long long) (kPreAuthDeadlineMs / 1000));
             return;
         }
         buffer.append(chunk.data(), static_cast<size_t>(n));
@@ -7265,7 +7314,8 @@ void ServeClient(SOCKET client) {
             // wrong has to be told so, or the Mac shows a token sheet that never
             // says the token was refused and the person retypes the same thing.
             if (!authenticated && auth_failures >= kMaxAuthFailures) {
-                Log("[agent] dropping a client after %d refused proofs", auth_failures);
+                Log("[agent] dropping the client at %s after %d refused proofs",
+                    t_peer.c_str(), auth_failures);
                 return;
             }
         }
@@ -7335,6 +7385,7 @@ std::atomic<int> g_windows_restoring{0};
 /// Serve a client that holds the slot, then put everything back. Runs on a
 /// thread of its own; the slot must already have been claimed for it.
 void ServeAndRetire(SOCKET client) {
+    t_peer = PeerOf(client);
     // Loopback needs no token, so it is authorised from the start.
     StartCursorWatcher(client, !g_require_auth);
     ServeClient(client);
@@ -7380,7 +7431,7 @@ void ServeAndRetire(SOCKET client) {
     g_clients_connected.fetch_sub(1);
     RestoreReleasedSlots(released);
     g_windows_restoring.fetch_sub(1);
-    Log("[agent] client disconnected");
+    LogArrival("[agent] client at %s disconnected", t_peer.c_str());
 }
 
 // ── Taking over a session ────────────────────────────────────────────────────
@@ -7531,11 +7582,13 @@ bool ListenForTakeover(SOCKET client) {
     }
     switch (verdict) {
         case solstream::TakeoverVerdict::Refused:
-            Log("[agent] refused a takeover that did not prove the token");
+            Log("[agent] refused a takeover from %s that did not prove the token",
+                t_peer.c_str());
             SendKnockLine(client, BusyLine(AnotherMacMessage(), std::string()));
             return false;
         case solstream::TakeoverVerdict::Another:
-            Log("[agent] refused a takeover: the session belongs to another Mac");
+            Log("[agent] refused a takeover from %s: the session belongs to another Mac",
+                t_peer.c_str());
             SendKnockLine(client, BusyLine(AnotherMacMessage(), ",\"holder\":\"other\""));
             return false;
         case solstream::TakeoverVerdict::NotYet:
@@ -7596,6 +7649,7 @@ bool ListenForTakeover(SOCKET client) {
 
 /// ListenForTakeover on a thread of its own, then serve or close.
 void OfferTakeover(SOCKET client) {
+    t_peer = PeerOf(client);
     const bool admitted = ListenForTakeover(client);
     g_takeover_listeners.fetch_sub(1);
     if (admitted) {
@@ -8705,7 +8759,9 @@ int wmain(int argc, wchar_t** argv) {
         unsigned long long last_complaint = 0;
         unsigned suppressed = 0;
         for (;;) {
-            SOCKET client = accept(listener, nullptr, nullptr);
+            sockaddr_in from{};
+            int from_size = sizeof(from);
+            SOCKET client = accept(listener, (sockaddr*) &from, &from_size);
             if (client == INVALID_SOCKET) {
                 const int error = WSAGetLastError();
                 ++failures;
@@ -8724,6 +8780,13 @@ int wmain(int argc, wchar_t** argv) {
                 continue;
             }
             failures = 0;
+            // Who it is, for every line below and the ones its own thread
+            // writes: none of them could be tied to a machine before.
+            char from_text[INET_ADDRSTRLEN] = {0};
+            const std::string peer =
+                from.sin_family == AF_INET
+                        && inet_ntop(AF_INET, &from.sin_addr, from_text, sizeof(from_text))
+                    ? std::string(from_text) : std::string("an unknown address");
 
             // One Mac at a time, said out loud rather than by hanging.
             //
@@ -8755,7 +8818,8 @@ int wmain(int argc, wchar_t** argv) {
             // it back -- to the new host, once it is up. Not an auth refusal:
             // the Mac forgets its token on one of those.
             if (solstream::update::InstallStarting()) {
-                Log("[agent] turned a client away: an update is being installed");
+                LogArrival("[agent] turned the client at %s away: an update is being "
+                           "installed", peer.c_str());
                 closesocket(client);
                 continue;
             }
@@ -8768,7 +8832,8 @@ int wmain(int argc, wchar_t** argv) {
                 if (g_require_auth && !g_token.empty()
                     && g_takeover_listeners.load() < kMaxTakeoverListeners) {
                     g_takeover_listeners.fetch_add(1);
-                    Log("[agent] a client knocked while one is connected; offering a takeover");
+                    LogArrival("[agent] a client at %s knocked while one is connected; "
+                               "offering a takeover", peer.c_str());
                     std::thread([client]() { OfferTakeover(client); }).detach();
                     continue;
                 }
@@ -8778,8 +8843,10 @@ int wmain(int argc, wchar_t** argv) {
                 // is, and gives it nothing to do; and no holder, so one
                 // reconnecting tries again.
                 const bool crowded = g_require_auth && !g_token.empty();
-                Log(crowded ? "[agent] refused a knock: every takeover listener is busy"
-                            : "[agent] refused a second client: one is already connected");
+                LogArrival(crowded ? "[agent] refused a knock from %s: every takeover "
+                                     "listener is busy"
+                                   : "[agent] refused a second client at %s: one is "
+                                     "already connected", peer.c_str());
                 SendKnockLine(client, BusyLine(crowded ? CrowdedMessage() : AnotherMacMessage(),
                                                std::string()));
                 closesocket(client);
@@ -8806,13 +8873,13 @@ int wmain(int argc, wchar_t** argv) {
             // Claimed rather than checked: a takeover admits clients too, from
             // its own thread, and the two must not both get the slot.
             if (!ClaimClientSlot()) {
-                Log("[agent] closed a client on arrival: the socket is held by "
-                    "one that has not authenticated yet");
+                LogArrival("[agent] closed the client at %s on arrival: the socket is "
+                           "held by one that has not authenticated yet", peer.c_str());
                 closesocket(client);
                 continue;
             }
 
-            Log("[agent] client connected");
+            LogArrival("[agent] client connected from %s", peer.c_str());
             std::thread([client]() { ServeAndRetire(client); }).detach();
         }
     });
