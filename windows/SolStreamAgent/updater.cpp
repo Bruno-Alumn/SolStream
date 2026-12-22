@@ -2101,8 +2101,13 @@ int CheckCommand(bool download) {
 // ── Pinned downloads ─────────────────────────────────────────────────────────
 
 bool FetchPinned(const std::string& url, const std::string& sha256_hex,
-                 unsigned long long cap, std::vector<char>& body, std::string& error) {
+                 unsigned long long cap, std::vector<char>& body, std::string& error,
+                 PinnedFailure* why) {
     body.clear();
+    // Until an answer says otherwise.
+    PinnedFailure unused = PinnedFailure::Unreachable;
+    PinnedFailure& kind = why ? *why : unused;
+    kind = PinnedFailure::Unreachable;
     Internet session = OpenSession(error);
     if (!session) {
         return false;
@@ -2118,6 +2123,7 @@ bool FetchPinned(const std::string& url, const std::string& sha256_hex,
     }
     if (status != 200) {
         error = "GitHub answered HTTP " + std::to_string(status);
+        kind = PinnedFailure::Refused;
         return false;
     }
     unsigned char digest[32] = {0};
@@ -2129,6 +2135,7 @@ bool FetchPinned(const std::string& url, const std::string& sha256_hex,
     if (got != sha256_hex) {
         // Not trusted, so not kept: nothing downstream may see these bytes.
         body.clear();
+        kind = PinnedFailure::WrongBytes;
         error = "what was downloaded is not the file SolStream expects (SHA-256 "
               + got + ")";
         return false;

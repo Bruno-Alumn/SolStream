@@ -94,6 +94,16 @@ bool InstallDisplayDriver(const std::function<void(DriverStep)>& progress, HWND 
 /// Windows said the install needs a restart -- carried as its own word, not
 /// guessed from what the note says -- or "failed <error>". `ok`, `already`,
 /// `restart`, `note` and `error` are InstallDisplayDriver's.
+namespace update {
+enum class PinnedFailure;
+}
+
+/// What a download of the driver that failed says to the person. Only a PC
+/// with no usable answer is told to check that it is online; a file GitHub
+/// no longer has, or one that is not the file pinned, fails the same way
+/// however often it is tried, so those say where to get the driver by hand.
+std::string DriverDownloadFailure(update::PinnedFailure why);
+
 std::string DisplayDriverResult(bool ok, bool already, bool restart, const std::string& note,
                                 const std::string& error);
 

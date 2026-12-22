@@ -202,8 +202,18 @@ int CheckCommand(bool download);
 /// `cap` bytes -- and keep it only if its SHA-256 is `sha256_hex` (lower case).
 /// For files SolStream fetches but does not publish, so has no signature for:
 /// the hash compiled in is what says these are the bytes that were reviewed.
+///
+/// `why`, when asked for, says which kind of failure it was, for whoever has
+/// to tell the person what to do: a PC that is offline, and a file GitHub no
+/// longer has, are not answered by the same advice.
+enum class PinnedFailure {
+    Unreachable,  ///< no usable answer: no connection, or one that broke
+    Refused,      ///< an answer, and not the file: any status but 200
+    WrongBytes,   ///< a file, and not the one the hash names
+};
 bool FetchPinned(const std::string& url, const std::string& sha256_hex,
-                 unsigned long long cap, std::vector<char>& body, std::string& error);
+                 unsigned long long cap, std::vector<char>& body, std::string& error,
+                 PinnedFailure* why = nullptr);
 
 // ── Schedule ─────────────────────────────────────────────────────────────────
 

@@ -597,6 +597,23 @@ void TestHostLogSink() {
     CHECK(!HostLogGoesToInstallLog());
 }
 
+/// What a failed download of the display driver says: only a PC with no
+/// answer at all is sent to its network, and a download that fails the same
+/// way every time says where to get the driver by hand.
+void TestDriverDownloadFailure() {
+    using solstream::update::PinnedFailure;
+    const std::string offline = DriverDownloadFailure(PinnedFailure::Unreachable);
+    CHECK(offline.find("online") != std::string::npos);
+    CHECK(offline.find(ManualInstallAdvice()) == std::string::npos);
+    for (PinnedFailure why : {PinnedFailure::Refused, PinnedFailure::WrongBytes}) {
+        const std::string said = DriverDownloadFailure(why);
+        CHECK(said.find("online") == std::string::npos);
+        CHECK(said.find(ManualInstallAdvice()) != std::string::npos);
+    }
+    CHECK(DriverDownloadFailure(PinnedFailure::Refused)
+          != DriverDownloadFailure(PinnedFailure::WrongBytes));
+}
+
 /// The task that starts the installed host. Task Scheduler cannot be asked
 /// here, so these read the definition it would be handed.
 void TestLogonTask() {
@@ -5492,6 +5509,7 @@ int wmain(int argc, wchar_t** argv) {
     TestEnvironment();
     TestInstallOptions();
     TestHostLogSink();
+    TestDriverDownloadFailure();
     TestLogonTask();
     TestLogonTaskAccounts();
     TestLogonTaskAccountOrder();

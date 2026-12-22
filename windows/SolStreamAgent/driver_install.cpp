@@ -564,6 +564,22 @@ std::string ManualInstallAdvice() {
     return kManualInstall.substr(1);
 }
 
+std::string DriverDownloadFailure(update::PinnedFailure why) {
+    switch (why) {
+        case update::PinnedFailure::Refused:
+            return "Couldn't download the virtual display driver: GitHub didn't have the "
+                   "file SolStream asks for." + kManualInstall;
+        case update::PinnedFailure::WrongBytes:
+            // A network's sign-in page answers for GitHub like this too.
+            return "Couldn't download the virtual display driver: what arrived isn't the "
+                   "file SolStream expects. If this network has a sign-in page, sign in "
+                   "first." + kManualInstall;
+        case update::PinnedFailure::Unreachable:
+            break;
+    }
+    return "Couldn't download the virtual display driver. Check that this PC is online.";
+}
+
 std::string DisplayDriverResult(bool ok, bool already, bool restart, const std::string& note,
                                 const std::string& error) {
     if (!ok) {
@@ -662,14 +678,14 @@ bool InstallDisplayDriver(const std::function<void(DriverStep)>& progress, HWND 
         progress(DriverStep::Downloading);
         std::vector<char> package;
         std::string fetch_error;
+        update::PinnedFailure why = update::PinnedFailure::Unreachable;
         if (!update::FetchPinned(kPackageUrl, kPackageSha256, kPackageCap, package,
-                                 fetch_error)) {
+                                 fetch_error, &why)) {
             // Its own words go to the logs. What to do next is said by
             // whoever shows this: setup and the window add where to set it
             // up again.
             LogDetail("download failed: " + fetch_error);
-            error = "Couldn't download the virtual display driver. Check that this PC is "
-                    "online.";
+            error = DriverDownloadFailure(why);
             return false;
         }
 
