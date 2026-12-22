@@ -822,10 +822,17 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // Above the transfer note, where the input method's candidates open
         // (`MetalView.firstRect`).
         view.addSubview(compositionNote)
+        // A line above the foot, unless the transfer note is up and has run
+        // to more lines: then above that, which would otherwise lie under it.
+        let lineUp = compositionNote.bottomAnchor.constraint(
+            equalTo: view.bottomAnchor, constant: -DS.Space.x4 - 40)
+        lineUp.priority = .defaultHigh
+        compositionClearsNote = compositionNote.bottomAnchor.constraint(
+            lessThanOrEqualTo: transferNote.topAnchor,
+            constant: CaptureHint.lineHeight - 40)
         NSLayoutConstraint.activate([
             compositionNote.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            compositionNote.bottomAnchor.constraint(equalTo: view.bottomAnchor,
-                                                    constant: -DS.Space.x4 - 40),
+            lineUp,
             compositionNote.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor,
                                                    constant: -2 * DS.Space.x4),
         ])
@@ -1731,10 +1738,16 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     private func showNote() {
+        // Only while the note is up: put away, it keeps the height of the
+        // last words it had.
+        compositionClearsNote?.isActive = noteState.shown != nil
         guard let text = noteState.shown else { return transferNote.dismiss() }
         transferNote.text = text
         transferNote.hold()
     }
+
+    /// Keeps the input method's note above a transfer note of several lines.
+    private var compositionClearsNote: NSLayoutConstraint?
 
     /// The app was renamed on the PC: the document it has open, an unread
     /// count. The window, the Window menu and ⌘Tab's names follow it.
@@ -2010,12 +2023,25 @@ final class CaptureHint: DS.Box {
         super.init(fill: DS.surface, stroke: DS.edge, radius: DS.Metric.buttonRadius)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Onto more lines in a window too narrow for one. The notes are
+        // sentences, and what to do about it is the last of them: on one line,
+        // "Answer it at the PC." was the part cut off in any window under
+        // some 830 points wide. Cut only past `maxLines`, which the longest
+        // note stays inside in the narrowest window.
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = Self.maxLines
+        label.cell?.truncatesLastVisibleLine = true
         addSubview(label)
+        // One line's height unless the words need more.
+        let oneLine = heightAnchor.constraint(equalToConstant: Self.lineHeight)
+        oneLine.priority = .defaultLow
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 28),
+            oneLine,
+            heightAnchor.constraint(greaterThanOrEqualToConstant: Self.lineHeight),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DS.Space.x3),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DS.Space.x3),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: Self.padY),
         ])
         alphaValue = 0
         isHidden = true
@@ -2023,6 +2049,41 @@ final class CaptureHint: DS.Box {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The box's height around one line, as it has always been.
+    static let lineHeight: CGFloat = 28
+    /// Above and below the words once they run to more than one line.
+    private static let padY: CGFloat = 6
+    /// The most lines a note runs to before it is cut.
+    static let maxLines = 8
+    /// What the view the note lies over keeps clear on each side of it.
+    static let margin = DS.Space.x4
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    /// The words wrap at the width the view under the note leaves them, and
+    /// that is the view's to change: a label knows how tall it is only for a
+    /// width it has been told, and one told once stayed wrapped for a narrow
+    /// window after the window was dragged wide.
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification,
+                                                  object: nil)
+        guard let superview else { return }
+        superview.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(roomChanged),
+                                               name: NSView.frameDidChangeNotification,
+                                               object: superview)
+        roomChanged()
+    }
+
+    @objc private func roomChanged() {
+        guard let superview else { return }
+        let room = superview.bounds.width - 2 * Self.margin - 2 * DS.Space.x3
+        guard room > 0, label.preferredMaxLayoutWidth != room else { return }
+        label.preferredMaxLayoutWidth = room
+        needsLayout = true
+    }
 
     /// A note about the picture never takes a click meant for it.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -1,0 +1,113 @@
+import AppKit
+import XCTest
+import DesignSystem
+@testable import SolStreamClient
+
+/// The notes over a stream window are sentences, and the last of them says
+/// what to do. On one line that was the part cut off in most windows: the
+/// note wraps instead.
+///
+/// Laid out off screen, as `GamingCursorTests` lays the mouse note out.
+final class NoteWrapTests: XCTestCase {
+    private func lay(_ text: String, width: CGFloat) throws -> (NSView, CaptureHint, NSTextField) {
+        let hint = CaptureHint(text: text)
+        hint.isHidden = false
+        hint.alphaValue = 1
+        let backdrop = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 400))
+        backdrop.addSubview(hint)
+        NSLayoutConstraint.activate([
+            hint.centerXAnchor.constraint(equalTo: backdrop.centerXAnchor),
+            hint.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor, constant: -16),
+            hint.widthAnchor.constraint(lessThanOrEqualTo: backdrop.widthAnchor, constant: -32),
+        ])
+        backdrop.layoutSubtreeIfNeeded()
+        return (backdrop, hint, try XCTUnwrap(hint.subviews.first as? NSTextField))
+    }
+
+    /// The height the words need at the width the label was given.
+    private func needed(_ label: NSTextField) -> CGFloat {
+        let bounds = NSRect(x: 0, y: 0, width: label.frame.width, height: .greatestFiniteMagnitude)
+        let cell = label.cell!.copy() as! NSTextFieldCell
+        cell.wraps = true
+        cell.truncatesLastVisibleLine = false
+        return cell.cellSize(forBounds: bounds).height
+    }
+
+    private let secureDesktop = AppDelegate.inputBlockedNote("secureDesktop", app: nil)!
+    private let folders = "Only files can be sent, not folders -- apps and some documents are "
+        + "folders inside -- nor links to nothing. Compress a folder first (Control-click > "
+        + "Compress), then drop the .zip."
+    /// The longest there is: a send that failed part way, with files across
+    /// and others left out.
+    private var couldNotSend: String {
+        "Couldn't send \(AppWindow.shortName("a-very-long-file-name-indeed-2026.final.docx")) "
+            + "to the PC. Check that the PC has room and SolStream there is up to date. "
+            + "The 12 files before it are in Downloads\\SolStream on the PC. "
+            + "12 items were left out too: only files can be sent, not folders."
+    }
+
+    func testALongNoteWrapsInsteadOfBeingCut() throws {
+        for text in [secureDesktop, folders] {
+            let (backdrop, hint, label) = try lay(text, width: 600)
+            XCTAssertLessThanOrEqual(hint.frame.width, 600 - 32 + 0.5)
+            XCTAssertGreaterThan(hint.frame.height, CaptureHint.lineHeight,
+                                 "the box is still one line high")
+            XCTAssertGreaterThanOrEqual(label.frame.height, needed(label) - 0.5,
+                                        "the note is cut short: \(text)")
+            XCTAssertGreaterThanOrEqual(label.frame.minY, 5.5, "the words touch the box's edge")
+            XCTAssertGreaterThanOrEqual(hint.frame.minY, 16 - 0.5)
+            XCTAssertLessThanOrEqual(hint.frame.maxY, backdrop.bounds.maxY)
+        }
+    }
+
+    /// The window can be 320 points wide; the longest note there is still
+    /// all on show.
+    func testTheLongestNoteFitsTheNarrowestWindow() throws {
+        for text in [secureDesktop, folders, couldNotSend] {
+            let (_, hint, label) = try lay(text, width: 320)
+            XCTAssertLessThanOrEqual(hint.frame.width, 320 - 32 + 0.5)
+            XCTAssertGreaterThanOrEqual(label.frame.height, needed(label) - 0.5,
+                                        "the note is cut short: \(text)")
+        }
+    }
+
+    /// A short note is the one line and the box it has always been.
+    func testAShortNoteIsStillOneLine() throws {
+        let (_, hint, label) = try lay("Copied. Press ⌘V in the PC app.", width: 600)
+        XCTAssertEqual(hint.frame.height, CaptureHint.lineHeight)
+        XCTAssertLessThan(hint.frame.width, 400, "the box is wider than its words")
+        XCTAssertGreaterThanOrEqual(label.frame.width, label.intrinsicContentSize.width - 0.5)
+    }
+
+    /// The window dragged wider, or narrower, lays the words out again for
+    /// the new width: wrapped for the old one, they stayed on lines they no
+    /// longer needed.
+    func testTheWrapFollowsTheWindow() throws {
+        let (backdrop, hint, label) = try lay(secureDesktop, width: 400)
+        let narrow = hint.frame.height
+        XCTAssertGreaterThan(narrow, CaptureHint.lineHeight)
+
+        backdrop.setFrameSize(NSSize(width: 1000, height: 400))
+        backdrop.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hint.frame.height, CaptureHint.lineHeight, "wide enough for one line")
+        XCTAssertGreaterThanOrEqual(label.frame.width, label.intrinsicContentSize.width - 0.5)
+
+        backdrop.setFrameSize(NSSize(width: 400, height: 400))
+        backdrop.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hint.frame.height, narrow)
+        XCTAssertGreaterThanOrEqual(label.frame.height, needed(label) - 0.5)
+    }
+
+    /// Words changed while the note is up are laid out again too: a short
+    /// progress line, then the sentence that ends it.
+    func testNewWordsAreLaidOutAgain() throws {
+        let (backdrop, hint, _) = try lay("Sending a.txt to the PC… 40% · ⌃⌘. stops", width: 400)
+        XCTAssertEqual(hint.frame.height, CaptureHint.lineHeight)
+        hint.text = folders
+        backdrop.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(hint.frame.height, CaptureHint.lineHeight)
+        hint.text = "Sent a.txt to the PC."
+        backdrop.layoutSubtreeIfNeeded()
+        XCTAssertEqual(hint.frame.height, CaptureHint.lineHeight)
+    }
+}
