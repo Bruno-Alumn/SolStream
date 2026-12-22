@@ -49,6 +49,13 @@ rejecting 255/256 of a forged flood with a byte compare instead of a GCM verify.
 Fixed overhead 24 bytes; video adds a 16-byte inner header. At a 1500 MTU that is
 1432 bytes of coded video in a 1472-byte payload — 97.3%, with no FEC parity.
 
+The host sends smaller video fragments when the interface it reaches the Mac
+through has a smaller MTU — 1212 bytes at Tailscale's 1280, never fewer than
+508 — so the datagram still leaves as one packet
+(`windows/SolStreamAgent/media/video_payload.h`). Nothing is negotiated: the
+fragment offset is in bytes, and the Mac takes a fragment of any length. A
+smaller MTU further along the path is not seen.
+
 Big-endian throughout, no exceptions. (`InputProtocol.swift:15` documents a
 little-endian keycode inside an otherwise big-endian packet and calls the
 asymmetry deliberate. It is not carried over.)
