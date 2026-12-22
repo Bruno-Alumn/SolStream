@@ -53,4 +53,12 @@ inline bool AnswersDiscovery(const std::string& bound, const std::string& leavin
     return leaving_from.empty() || leaving_from == bound;
 }
 
+/// Whether a foreground window that changed during a launch is one the Mac's
+/// own click explains rather than the application that was asked for: it is
+/// streamed already, and the Mac pressed something since the launch was
+/// asked. Times are GetTickCount64's; 0 is no press at all.
+inline bool ForegroundIsMacsOwnDoing(bool held, uint64_t mac_press_at, uint64_t asked_at) {
+    return held && mac_press_at != 0 && mac_press_at >= asked_at;
+}
+
 }  // namespace solstream

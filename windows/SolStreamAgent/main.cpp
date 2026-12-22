@@ -1542,6 +1542,8 @@ bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, DWORD& launche
     return true;
 }
 
+bool HeldWindow(HWND window, bool* any);
+
 uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
                                 LaunchTrouble& trouble) {
     std::set<HWND> before;
@@ -1604,7 +1606,16 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
         // genuinely new window still wins if one is on its way.
         if (!fallback && GetTickCount64() - start > 4000) {
             const HWND foreground = GetForegroundWindow();
-            if (foreground && foreground != foreground_before && IsUserWindow(foreground)) {
+            // Unless the Mac's own click explains it. The other stream
+            // windows stay usable during a launch, and a click into one
+            // brings it to the front on the PC: a slow start was answered
+            // with that window, and the application that was asked for
+            // opened a moment later with nobody attached to it. Waited on
+            // further instead.
+            if (foreground && foreground != foreground_before && IsUserWindow(foreground)
+                && !solstream::ForegroundIsMacsOwnDoing(HeldWindow(foreground, nullptr),
+                                                        solstream::g_mac_press_at.load(),
+                                                        asked_at)) {
                 Log("[agent] no new window; taking the newly focused one instead");
                 return IdFromWindow(foreground);
             }

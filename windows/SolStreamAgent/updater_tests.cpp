@@ -2177,6 +2177,14 @@ void TestAgentRules() {
     CHECK(!AnswersDiscovery("100.64.0.7", "192.168.1.20"));
     // Windows would not say which address: answered, as it always was.
     CHECK(AnswersDiscovery("192.168.1.20", ""));
+
+    // A launch is not answered with a stream window the Mac itself clicked
+    // into since asking; one that came forward on its own still is.
+    CHECK(ForegroundIsMacsOwnDoing(true, 5200, 5000));
+    CHECK(ForegroundIsMacsOwnDoing(true, 5000, 5000));
+    CHECK(!ForegroundIsMacsOwnDoing(true, 4900, 5000));
+    CHECK(!ForegroundIsMacsOwnDoing(true, 0, 5000));
+    CHECK(!ForegroundIsMacsOwnDoing(false, 5200, 5000));
 }
 
 /// A file sent to the Mac: offered by path, fetched only by its offer's
