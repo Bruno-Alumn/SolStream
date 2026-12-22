@@ -534,17 +534,25 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
         g_incoming.clear();
         return Error("clipboardImage", "out of order");
     }
-    g_incoming.insert(g_incoming.end(), chunk.begin(), chunk.end());
-    if (g_incoming.size() < static_cast<size_t>(total)) {
-        return "{\"type\":\"clipboardImage\",\"ok\":true,\"received\":"
-             + std::to_string(g_incoming.size()) + "}";
-    }
-
+    // As on the way out: the PNG as it gathers and both copies of its pixels
+    // can each fail to be made, and a throw out of here would end the host.
     std::vector<unsigned char> png;
-    png.swap(g_incoming);
     std::vector<unsigned char> dib;
-    if (!PngToDib(png, dib)) {
-        return Error("clipboardImage", "not a picture this PC can read");
+    try {
+        g_incoming.insert(g_incoming.end(), chunk.begin(), chunk.end());
+        if (g_incoming.size() < static_cast<size_t>(total)) {
+            return "{\"type\":\"clipboardImage\",\"ok\":true,\"received\":"
+                 + std::to_string(g_incoming.size()) + "}";
+        }
+        png.swap(g_incoming);
+        if (!PngToDib(png, dib)) {
+            return Error("clipboardImage", "not a picture this PC can read");
+        }
+    } catch (const std::bad_alloc&) {
+        // Let go of, not only emptied: this is the memory that ran out.
+        std::vector<unsigned char>().swap(g_incoming);
+        Log("[transfer] not enough memory for the Mac's picture");
+        return Error("clipboardImage", "not enough memory for that picture");
     }
     ClipboardLock lock;
     if (!lock.held()) {
