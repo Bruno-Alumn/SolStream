@@ -25,7 +25,7 @@
     {
       "name": "windows-msvc-debug",
       "displayName": "Windows MSVC x64 Debug",
-      "description": "Testing is off because there is no C++ suite: see tests/CMakeLists.txt. The tests are the Swift ones under macos/SolStreamClient/Tests, run with swift test.",
+      "description": "Testing is off here. The C++ tests are the Windows updater's, SolStreamUpdaterTests, declared in windows/SolStreamAgent: configure with -DBUILD_TESTING=ON to build them, as CI does. The Swift tests are under macos/SolStreamClient/Tests, run with swift test.",
       "inherits": "windows-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",

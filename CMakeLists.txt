@@ -5,7 +5,6 @@ cmake_policy(SET CMP0091 NEW)  # MSVC runtime library selection via target prope
 
 project(
     SolStream
-    VERSION 0.1.0
     DESCRIPTION "SolStream — Remote App Streaming"
     LANGUAGES CXX
 )
