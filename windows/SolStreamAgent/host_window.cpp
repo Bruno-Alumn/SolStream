@@ -3359,7 +3359,12 @@ void ShowFromTray(HWND window) {
     SetForegroundWindow(window);
 }
 
-void ShowTrayMenu(HWND window) {
+/// When the pointer's right button last touched the icon: its click is what
+/// the menu request that follows it is, and a request with none is the
+/// keyboard's.
+ULONGLONG g_tray_pointer_at = 0;
+
+void ShowTrayMenu(HWND window, bool from_pointer) {
     HMENU menu = CreatePopupMenu();
     if (!menu) {
         return;
@@ -3393,6 +3398,21 @@ void ShowTrayMenu(HWND window) {
     SetMenuDefaultItem(menu, kTrayOpen, FALSE);
     POINT at{};
     GetCursorPos(&at);
+    // At the pointer when the pointer is what asked. Asked for from the
+    // keyboard -- Win+B, then the Menu key or Shift+F10 -- the pointer can be
+    // anywhere, another monitor included, so the menu opens at the icon that
+    // has the focus instead. Only when both say so: no click came first, and
+    // the pointer is not on the icon.
+    NOTIFYICONIDENTIFIER icon{};
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = window;
+    icon.uID = kTrayIconId;
+    RECT where{};
+    if (!from_pointer && SUCCEEDED(Shell_NotifyIconGetRect(&icon, &where))
+        && !PtInRect(&where, at)) {
+        at.x = (where.left + where.right) / 2;
+        at.y = (where.top + where.bottom) / 2;
+    }
     // Without taking the foreground first the menu never dismisses when the
     // user clicks elsewhere: the documented quirk of TrackPopupMenu from a
     // notification icon.
@@ -3986,8 +4006,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                         StartUpdateJob(window);
                     }
                     break;
+                case WM_RBUTTONDOWN:
+                case WM_RBUTTONUP:
+                    g_tray_pointer_at = GetTickCount64();
+                    break;
                 case WM_CONTEXTMENU:
-                    ShowTrayMenu(window);
+                    ShowTrayMenu(window, g_tray_pointer_at != 0
+                                             && GetTickCount64() - g_tray_pointer_at < 2000);
                     break;
                 default:
                     break;
