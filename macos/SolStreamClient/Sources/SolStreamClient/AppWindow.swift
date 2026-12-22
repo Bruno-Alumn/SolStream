@@ -1776,6 +1776,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         case .enter:
             Log.info("[window] the app went full screen on the PC; following it")
             fullScreenForHost = true
+            liftPinForHostFullScreen()
             window.toggleFullScreen(nil)
         case .leave:
             Log.info("[window] the app came out of full screen on the PC; following it")
@@ -1797,6 +1798,31 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         fullScreenTransition = true
+        // Again here: a placement answered since the toggle pinned it again.
+        liftPinForHostFullScreen()
+    }
+
+    /// A window held at one size (see `applySizeLimits`) is let grow when the
+    /// app itself goes full screen on the PC. AppKit takes a window that may
+    /// not grow into a Space at the size it is: a game whose windowed mode is
+    /// a fixed size went full screen on the PC and was a small picture in the
+    /// middle of black here, and with nothing asked of the PC its window was
+    /// put back on its tile. Only for the app's own full screen: one the
+    /// person chose for such a window is left as it was. The limits are set
+    /// again from the placement asked for on the way out.
+    private func liftPinForHostFullScreen() {
+        guard fullScreenForHost, let window, Self.liftPin(on: window) else { return }
+        Log.info("[window] letting a window held at one size grow to follow the app's full screen")
+    }
+
+    /// - Returns: whether the window was pinned, and is not any more.
+    static func liftPin(on window: NSWindow) -> Bool {
+        guard !window.styleMask.contains(.resizable), !window.styleMask.contains(.fullScreen)
+        else { return false }
+        window.styleMask.insert(.resizable)
+        window.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
+                                       height: CGFloat.greatestFiniteMagnitude)
+        return true
     }
 
     func windowWillExitFullScreen(_ notification: Notification) {
@@ -1821,6 +1847,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
         fullScreenForHost = false
+        // Held at its size again, if it was let grow for this.
+        fullScreenTransition = false
+        neighboursChanged()
         fullScreenTransitionEnded()
     }
 
