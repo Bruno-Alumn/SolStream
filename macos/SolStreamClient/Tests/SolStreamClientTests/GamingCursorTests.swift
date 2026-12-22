@@ -811,6 +811,51 @@ final class GamingCursorTests: XCTestCase {
         XCTAssertEqual(mouse.packets, [.scroll, .scroll])
     }
 
+    // MARK: - A card with a button
+
+    /// "Back to Apps" appears on a card that has waited too long, and the
+    /// mouse is let go for it. The game's cursor is still hidden: a move must
+    /// not take the mouse back on its way to the button.
+    func testTheMouseLetGoForACardIsNotTakenBackByAMove() {
+        InputCapture.pointerMode = .gaming
+        let mouse = Mouse()
+        mouse.capture.hostReportsCursorVisibility = true
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        XCTAssertTrue(mouse.locked)
+
+        mouse.capture.releasePointerUntilClick("still waiting")
+        XCTAssertFalse(mouse.locked)
+        mouse.packets.removeAll()
+        mouse.move(by: CGPoint(x: 3, y: -2))
+        mouse.move(by: CGPoint(x: 3, y: -2))
+        XCTAssertFalse(mouse.locked, "the first move towards the button took the mouse back")
+        XCTAssertEqual(mouse.packets, [])
+
+        mouse.press()
+        XCTAssertTrue(mouse.locked, "a click in the picture takes it again, as after ⌃⌥")
+    }
+
+    /// The same for a pointer that was outside the picture when the button
+    /// appeared: nothing was held, and it must still not be taken coming in.
+    func testAPointerComingInAfterTheCardGrewAButtonIsNotTaken() {
+        InputCapture.pointerMode = .gaming
+        let mouse = Mouse()
+        mouse.capture.hostReportsCursorVisibility = true
+        mouse.pointer = nil
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        XCTAssertFalse(mouse.locked)
+
+        mouse.capture.releasePointerUntilClick("still waiting")
+        mouse.pointer = CGPoint(x: 0.5, y: 0.5)
+        mouse.move(by: CGPoint(x: 3, y: -2))
+        XCTAssertFalse(mouse.locked)
+
+        // The game showing a cursor and hiding it again asks anew.
+        mouse.capture.hostCursorVisibilityChanged(hidden: false)
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        XCTAssertTrue(mouse.locked)
+    }
+
     // MARK: - The note
 
     func testTheCaptureNoteFitsTheNarrowestWindow() throws {

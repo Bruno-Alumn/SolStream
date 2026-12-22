@@ -1854,7 +1854,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 }
                 self.wayOutOffered = true
                 self.metalView?.offerWayOut()
-                self.inputCapture?.releasePointer("still waiting")
+                self.inputCapture?.releasePointerUntilClick("still waiting")
             }
             wayOut = offer
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.wayOutAfter, execute: offer)

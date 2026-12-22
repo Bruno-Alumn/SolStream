@@ -2041,6 +2041,20 @@ public final class InputCapture {
     /// See `streamEnded`.
     private var pointerHeldBack = false
 
+    /// Give the mouse back as ⌃⌥ does: not taken again by a move over the
+    /// picture, only by a click in it or by the game showing its cursor and
+    /// hiding it again. Whether or not the mouse is held now -- a pointer
+    /// still outside the picture must not be taken on its way in either.
+    ///
+    /// For a card that has grown a button while the game's cursor is still
+    /// hidden. Released alone, the policy still saw a hidden cursor and a
+    /// pointer in the picture, and the first move towards the button took
+    /// the mouse straight back.
+    public func releasePointerUntilClick(_ reason: String) {
+        apply(policy.wantsCapture(after: .releaseChord, moment(pointerInside: true)),
+              because: reason)
+    }
+
     private func capturePointer(_ reason: String) {
         guard !isPointerCaptured, !pointerHeldBack else { return }
         isPointerCaptured = true
