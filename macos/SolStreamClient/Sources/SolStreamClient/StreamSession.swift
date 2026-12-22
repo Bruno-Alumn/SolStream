@@ -404,9 +404,24 @@ final class StreamSession {
         // host is sending none, so the renderer that was built anyway opened the
         // default output device, kept a CoreAudio unit running and had nothing
         // whatever to play through it for the length of the session.
+        //
+        // And after the socket has opened, not before it. The host sends
+        // nothing until this Mac's first datagram reaches it, and building the
+        // renderer starts the output device on this thread -- some 90 ms for
+        // the first one in a process -- so built first, it held the first
+        // picture back by that long. Now the device starts while the host's
+        // answer is on its way. A session that fails to start never takes it.
+        onPhase?(.waitingForVideo)
+        guard media.start() else {
+            onPhase?(.failed(Self.startFailureText(media.startFailure, host: host)))
+            isRunning = false
+            return
+        }
         if wantsAudio {
-            // Configured before the socket opens, so the first sound already
-            // plays at the chosen level and with the chosen cushion.
+            // Configured before the receive thread can see it -- sound that
+            // arrives sooner is dropped there, as it is for a renderer that
+            // has not started -- so the first sound played already has the
+            // chosen level and the chosen cushion.
             let renderer = AudioRenderer()
             loggedAudio = nil   // every session says what it starts with
             applyAudioSettings(to: renderer)
@@ -414,19 +429,6 @@ final class StreamSession {
             audioRenderer = renderer
             audioLock.unlock()
             observeAudioSettings()
-        }
-
-        onPhase?(.waitingForVideo)
-        guard media.start() else {
-            onPhase?(.failed(Self.startFailureText(media.startFailure, host: host)))
-            isRunning = false
-            // Hand the output device back here, because nothing else ever will.
-            // `stop()` returns immediately while `isRunning` is false — which it
-            // is again by the line above — so the teardown down there never runs
-            // for a session that failed to start, and the renderer sat on the
-            // device until the whole session was released.
-            releaseAudioRenderer()
-            return
         }
         startWatchdog()
         Log.info("[session] started for \(host), canvas \(Int(canvasSize.width))x\(Int(canvasSize.height))")
