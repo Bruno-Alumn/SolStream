@@ -137,6 +137,26 @@ final class AppPickerQuitTests: XCTestCase {
         XCTAssertEqual(quits.count, 1)
     }
 
+    /// An open window is not being started: its row says it is being opened,
+    /// and only an installed app's row gives the cold-start wait.
+    func testARowBeingOpenedSaysWhatIsHappeningToIt() throws {
+        let picker = makePicker()
+        let table = try XCTUnwrap(find(NSTableView.self, in: picker.window.contentView))
+        func label(_ row: Int) -> String {
+            table.view(atColumn: 0, row: row, makeIfNecessary: true)?.accessibilityLabel() ?? ""
+        }
+
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        picker.showBusy("Opening Untitled - Notepad on pc\u{2026}")
+        XCTAssertEqual(label(0), "Untitled - Notepad, Opening its window\u{2026}")
+        picker.clearBusy()
+
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        picker.showBusy("Starting Calculator on pc\u{2026}")
+        XCTAssertTrue(label(1).contains("Starting on the PC"), label(1))
+        XCTAssertFalse(label(0).contains("Opening its window"), label(0))
+    }
+
     /// In the field, ⌘⌫ is the field's, typed in or empty: a second press
     /// after clearing the query must never quit an app.
     func testCommandDeleteInTheFieldNeverQuits() throws {

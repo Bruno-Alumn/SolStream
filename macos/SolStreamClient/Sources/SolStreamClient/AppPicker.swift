@@ -426,6 +426,14 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if window.isKeyWindow { MainActor.assumeIsolated { _ = statusVoice.say(message) } }
     }
 
+    /// What the row being opened says under its title. A window that is
+    /// already open on the PC is not being started, and its stream is up in
+    /// about a second: the cold-start line there promised a ten second wait
+    /// for nothing, beside a status line that said "Opening…".
+    static func busySubtitle(isRunning: Bool) -> String {
+        isRunning ? "Opening its window\u{2026}" : "Starting on the PC — usually 10 s cold"
+    }
+
     /// A launch is slow — a cold start is many seconds — so the row grows a
     /// progress line in place rather than a modal taking the window over. The
     /// list stays interactive; nothing about it moves.
@@ -820,7 +828,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let busy = isBusy && entry.key == busyKey || quitting
         cell.configure(title: entry.title,
                        subtitle: quitting ? "Quitting on the PC\u{2026}"
-                           : busy ? "Starting on the PC — usually 10 s cold" : entry.subtitle,
+                           : busy ? Self.busySubtitle(isRunning: entry.isRunning) : entry.subtitle,
                        // Installed applications get no dot at all rather than a
                        // grey one: the dot means "this is live". A launch under
                        // way is the blue working dot.
