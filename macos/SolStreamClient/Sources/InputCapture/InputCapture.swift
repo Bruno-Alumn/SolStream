@@ -149,6 +149,13 @@ public final class InputCapture {
         set { policy.hostReportsVisibility = newValue }
     }
 
+    /// Whether gaming mode may take the mouse in this window at all. False
+    /// for the mirror of a dialog, whose pointer is always the Mac's: it is
+    /// never told whether the PC's cursor is hidden, so in gaming mode it
+    /// behaved as with a PC too old to say, and every click in a Save As
+    /// took the mouse and hid the pointer over it. Set before capture starts.
+    public var allowsPointerCapture = true
+
     /// Told when the mouse is taken (true) and given back (false), so the
     /// window can say how to get it back.
     public var onPointerCaptureChanged: ((Bool) -> Void)?
@@ -569,7 +576,7 @@ public final class InputCapture {
     }
 
     private func readMouseSettings() {
-        mode = Self.pointerMode
+        mode = allowsPointerCapture ? Self.pointerMode : .desktop
         followsCursor = Self.followsHostCursor
     }
 

@@ -895,6 +895,35 @@ final class GamingCursorTests: XCTestCase {
         XCTAssertEqual(mouse.packets, [.press(1)])
     }
 
+    // MARK: - A dialog's mirror
+
+    /// The mirror of a dialog never takes the mouse: in gaming mode a click
+    /// in it is the click it would be in desktop mode.
+    func testACaptureThatMayNotTakeTheMouseClicksInGamingMode() {
+        InputCapture.pointerMode = .gaming
+        let mouse = Mouse()
+        mouse.capture.disableCapture()
+        mouse.capture.allowsPointerCapture = false
+        mouse.capture.enableCapture()
+
+        mouse.viewPress(at: NSPoint(x: 200, y: 150), time: 1)
+        XCTAssertFalse(mouse.locked, "a click in a dialog took the mouse and hid the pointer")
+        XCTAssertEqual(mouse.packets, [.abs(400, 300), .press(1)])
+        mouse.lift(at: NSPoint(x: 200, y: 150))
+        mouse.packets.removeAll()
+
+        // The click that makes it key is delivered too, as in desktop mode.
+        mouse.viewPress(at: 2)
+        XCTAssertFalse(mouse.locked)
+        XCTAssertEqual(mouse.packets, [.abs(400, 300), .press(1)])
+
+        // And a hidden cursor on the PC is nothing to it.
+        mouse.capture.hostReportsCursorVisibility = true
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        mouse.move(by: CGPoint(x: 3, y: -2))
+        XCTAssertFalse(mouse.locked)
+    }
+
     // MARK: - The note
 
     func testTheCaptureNoteFitsTheNarrowestWindow() throws {

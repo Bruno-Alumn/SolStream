@@ -91,6 +91,8 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
 
         let capture = InputCapture()
         capture.attach(to: view)
+        // A dialog's pointer is always the Mac's, whatever the mouse mode.
+        capture.allowsPointerCapture = false
         capture.sendsScanCodes = session.hostTakesScanCodes
         capture.sendsKeyCharacters = session.hostTakesKeyCharacters
         capture.hostName = session.host
