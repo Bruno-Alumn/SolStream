@@ -980,6 +980,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             fill(true)
             if let agent { WakeOnLAN.learn(from: agent, host: host) }
+            if let agent { self?.takeOverFiles(with: agent) }
         }
         agent.onWindowsChanged = { fill(false) }
         agent.onOpenLink = { [weak self] in self?.openLinkFromPC($0) }
@@ -3779,7 +3780,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A file sent from the PC: saved in Downloads › SolStream, and said in the
     /// stream window in front -- or, with none, by bouncing the Dock icon.
     private func receiveFile(_ offer: FileReceiver.Offer, from agent: AgentConnection) {
-        if fileReceiver?.agent !== agent {
+        fileReceiver(for: agent).receive(offer)
+    }
+
+    /// `agent` has greeted. Files still to come over a connection that was
+    /// closed for good -- Back, Disconnect, another PC's launcher -- waited
+    /// on it for the 25 minutes a dropped one is given, then were said to be
+    /// lost, though the host keeps an offer by number and this connection
+    /// can fetch it. They moved only if the PC happened to send another
+    /// file. Now they go with the next connection to greet: fetched over it
+    /// when it is to the same PC, said to be lost at once when it is not.
+    /// One that will come back by itself keeps its files.
+    private func takeOverFiles(with agent: AgentConnection) {
+        guard let waiting = fileReceiver, waiting.agent !== agent,
+              waiting.hasFilesToCome, !waiting.agent.willReconnect else { return }
+        _ = fileReceiver(for: agent)
+    }
+
+    /// The receiver for files over `agent`: a new one when the last was
+    /// another connection's, which it replaces.
+    private func fileReceiver(for agent: AgentConnection) -> FileReceiver {
+        if let fileReceiver, fileReceiver.agent === agent { return fileReceiver }
+        do {
             let receiver = FileReceiver(agent: agent)
             receiver.onReport = { [weak self] text in
                 Log.info("[files] \(text)")
@@ -3805,8 +3827,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The old connection's queue: taken over, or said to be lost.
             fileReceiver?.replaced(by: receiver)
             fileReceiver = receiver
+            return receiver
         }
-        fileReceiver?.receive(offer)
     }
 
     /// A link clicked on the PC, with SolStream chosen as its browser there:

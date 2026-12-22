@@ -58,6 +58,10 @@ final class FileReceiver {
             .appendingPathComponent("SolStream", isDirectory: true)
     }
 
+    /// Whether a file is being fetched here or waiting to be: something for
+    /// the next connection to the same PC to take over.
+    var hasFilesToCome: Bool { !abandoned && (current != nil || !queue.isEmpty) }
+
     func receive(_ offer: Offer) {
         guard !abandoned else { return }
         queue.append(offer)
