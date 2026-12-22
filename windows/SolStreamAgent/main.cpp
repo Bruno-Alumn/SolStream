@@ -7922,6 +7922,8 @@ int wmain(int argc, wchar_t** argv) {
     // an installed host switches to every interface below, with the token
     // required.
     std::string bind_address = kLoopback;
+    // Whether the command line said where to listen, loopback included.
+    bool bind_given = false;
     bool print_token = false;
     bool print_licenses = false;
     bool no_auth = false;
@@ -7965,8 +7967,10 @@ int wmain(int argc, wchar_t** argv) {
             // Prefer a single address — a VPN interface such as Tailscale, whose
             // peers are already device-authenticated — over every interface.
             bind_address = ToUtf8(argv[i + 1]);
+            bind_given = true;
         } else if (arg == L"--listen-all") {
             bind_address = "0.0.0.0";
+            bind_given = true;
         } else if (arg == L"--after-crash" && i + 1 < argc) {
             after_crash = std::wcstoul(argv[++i], nullptr, 10);
         } else if (arg == L"--background") {
@@ -8373,10 +8377,11 @@ int wmain(int argc, wchar_t** argv) {
 
     // An installed SolStream exists to serve a Mac, so it listens like one
     // unless told otherwise. Off loopback the token is still required; the
-    // window shows it. That is the lock, not the address.
-    if (solstream::RunningInstalled() && bind_address == kLoopback) {
-        bind_address = "0.0.0.0";
-    }
+    // window shows it. That is the lock, not the address. Told otherwise is
+    // any --bind at all: this used to test for the loopback address, so an
+    // installed copy given `--bind 127.0.0.1` listened on every interface.
+    bind_address = solstream::ListenAddress(solstream::RunningInstalled(), bind_given,
+                                            bind_address);
 
     // --no-auth used to be honoured anywhere, with a warning. A warning is the
     // wrong instrument: the agent starts from a scheduled task at logon, so the

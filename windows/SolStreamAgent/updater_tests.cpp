@@ -2156,6 +2156,19 @@ void TestTokenStore() {
     CHECK(IsTokenText("ABCDEF0123456789-old-style"));
 }
 
+/// The small decisions main.cpp makes (agent_rules.h).
+void TestAgentRules() {
+    using namespace solstream;
+    // An installed host listens on every interface unless told where to, and
+    // told loopback is told.
+    CHECK(ListenAddress(true, false, "127.0.0.1") == "0.0.0.0");
+    CHECK(ListenAddress(true, true, "127.0.0.1") == "127.0.0.1");
+    CHECK(ListenAddress(true, true, "100.64.0.7") == "100.64.0.7");
+    CHECK(ListenAddress(true, true, "0.0.0.0") == "0.0.0.0");
+    CHECK(ListenAddress(false, false, "127.0.0.1") == "127.0.0.1");
+    CHECK(ListenAddress(false, true, "192.168.1.20") == "192.168.1.20");
+}
+
 /// A file sent to the Mac: offered by path, fetched only by its offer's
 /// number, a chunk at a time, and closed after its last chunk. Folders and
 /// missing files are refused with a reason a person can act on.
@@ -5401,6 +5414,7 @@ int wmain(int argc, wchar_t** argv) {
     TestFollowDecision();
     TestUploadRefusal();
     TestTokenStore();
+    TestAgentRules();
     TestWindowsToClose();
     TestForceQuitRefusal();
     TestForwardableLinks();

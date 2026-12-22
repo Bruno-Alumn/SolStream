@@ -28,4 +28,11 @@ inline bool IsMacInjected(DWORD hook_flags, ULONG_PTR extra_info) {
     return (hook_flags & LLMHF_INJECTED) != 0 && extra_info == kMacInputSignature;
 }
 
+/// The address the host listens on. An installed copy serves a Mac, so it
+/// listens on every interface -- unless it was told where to listen, and
+/// being told loopback is being told.
+inline std::string ListenAddress(bool installed, bool bind_given, const std::string& address) {
+    return installed && !bind_given ? std::string("0.0.0.0") : address;
+}
+
 }  // namespace solstream
