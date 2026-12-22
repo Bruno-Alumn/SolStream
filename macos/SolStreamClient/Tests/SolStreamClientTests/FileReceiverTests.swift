@@ -15,6 +15,16 @@ final class FileReceiverTests: XCTestCase {
         XCTAssertEqual(FileReceiver.safeName("evil\u{202E}gpj.exe"), "evil_gpj.exe")
         XCTAssertEqual(FileReceiver.safeName(""), "File from PC")
         XCTAssertEqual(FileReceiver.safeName("..."), "File from PC")
+        // A space before the dot does not shield it.
+        XCTAssertEqual(FileReceiver.safeName(" .hidden"), "hidden")
+        XCTAssertEqual(FileReceiver.safeName("\u{00A0}.bashrc"), "bashrc")
+        XCTAssertEqual(FileReceiver.safeName(". .env"), "env")
+        XCTAssertEqual(FileReceiver.safeName(". ."), "File from PC")
+        XCTAssertEqual(FileReceiver.safeName("x/ .."), "File from PC")
+        XCTAssertEqual(FileReceiver.safeName("C:\\Users\\me\\ .env"), "env")
+        XCTAssertEqual(FileReceiver.safeName("a .b"), "a .b", "only the front is stripped")
+        let long = FileReceiver.safeName(String(repeating: "x", count: 400) + ". .txt")
+        XCTAssertFalse(long.hasPrefix("."))
         XCTAssertLessThanOrEqual(FileReceiver.units(FileReceiver.safeName(String(repeating: "x", count: 400) + ".txt")), FileReceiver.maxNameUnits)
     }
 

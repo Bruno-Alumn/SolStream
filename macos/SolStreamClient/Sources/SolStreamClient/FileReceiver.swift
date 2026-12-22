@@ -308,8 +308,10 @@ final class FileReceiver {
             }
             return Character(scalar)
         })
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
-        cleaned = cleaned.trimmingCharacters(in: .whitespaces)
+        // Dots and spaces from the front together: stripped one after the
+        // other, a space before a dot shielded it, and " .env" was saved
+        // hidden as ".env" -- or ". ." as ".", the folder itself.
+        cleaned = withoutLeadingDots(cleaned).trimmingCharacters(in: .whitespaces)
         if cleaned.isEmpty { cleaned = "File from PC" }
         if units(cleaned) > maxNameUnits {
             // APFS counts a name in UTF-16 units of its decomposed form, at
@@ -318,11 +320,21 @@ final class FileReceiver {
             let ext = String((cleaned as NSString).pathExtension.prefix(20))
             let room = ext.isEmpty ? maxNameUnits : maxNameUnits - units(ext) - 1
             var stem = prefix((cleaned as NSString).deletingPathExtension, units: room)
-            while stem.hasPrefix(".") { stem.removeFirst() }
+            stem = withoutLeadingDots(stem)
             if stem.isEmpty { stem = "File from PC" }
             cleaned = ext.isEmpty ? stem : "\(stem).\(ext)"
         }
         return cleaned
+    }
+
+    /// `text` from its first scalar that is neither a dot nor a space of any
+    /// kind: what is left cannot be hidden by how it starts.
+    static func withoutLeadingDots(_ text: String) -> String {
+        var scalars = Substring(text).unicodeScalars
+        while let first = scalars.first, first == "." || CharacterSet.whitespaces.contains(first) {
+            scalars.removeFirst()
+        }
+        return String(scalars)
     }
 
     /// Room in a name for what `uniqueURL` may add, " 9999", under 255.
