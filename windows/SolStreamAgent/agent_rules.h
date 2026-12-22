@@ -35,4 +35,22 @@ inline std::string ListenAddress(bool installed, bool bind_given, const std::str
     return installed && !bind_given ? std::string("0.0.0.0") : address;
 }
 
+/// Whether the host answers a discovery question, given the address it
+/// listens on and the local address a reply to the asker would leave from
+/// (empty when Windows would not say). Both dotted IPv4.
+///
+/// A host on every interface answers everyone; one on loopback nobody, since
+/// no other machine can reach it; one bound to a single address only those it
+/// would answer from that address, the only ones that can then connect.
+inline bool AnswersDiscovery(const std::string& bound, const std::string& leaving_from) {
+    if (bound == "0.0.0.0") {
+        return true;
+    }
+    if (bound.rfind("127.", 0) == 0) {
+        return false;
+    }
+    // Not known: answered, as it always was.
+    return leaving_from.empty() || leaving_from == bound;
+}
+
 }  // namespace solstream

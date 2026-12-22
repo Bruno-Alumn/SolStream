@@ -2167,6 +2167,16 @@ void TestAgentRules() {
     CHECK(ListenAddress(true, true, "0.0.0.0") == "0.0.0.0");
     CHECK(ListenAddress(false, false, "127.0.0.1") == "127.0.0.1");
     CHECK(ListenAddress(false, true, "192.168.1.20") == "192.168.1.20");
+
+    // Discovery is answered only where the control socket can be reached.
+    CHECK(AnswersDiscovery("0.0.0.0", "192.168.1.20"));
+    CHECK(AnswersDiscovery("0.0.0.0", ""));
+    CHECK(!AnswersDiscovery("127.0.0.1", "192.168.1.20"));
+    CHECK(!AnswersDiscovery("127.0.0.1", ""));
+    CHECK(AnswersDiscovery("192.168.1.20", "192.168.1.20"));
+    CHECK(!AnswersDiscovery("100.64.0.7", "192.168.1.20"));
+    // Windows would not say which address: answered, as it always was.
+    CHECK(AnswersDiscovery("192.168.1.20", ""));
 }
 
 /// A file sent to the Mac: offered by path, fetched only by its offer's

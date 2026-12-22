@@ -274,6 +274,27 @@ std::string RoutedLocalAddress() {
     return address == "0.0.0.0" ? std::string() : address;
 }
 
+/// The local address a datagram to `peer` would leave from, or empty when
+/// Windows will not say. Sends nothing, as above.
+std::string LocalAddressToward(const sockaddr_in& peer) {
+    SOCKET probe = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (probe == INVALID_SOCKET) {
+        return {};
+    }
+    std::string address;
+    if (connect(probe, (const sockaddr*) &peer, sizeof(peer)) == 0) {
+        sockaddr_in local{};
+        int size = sizeof(local);
+        char text[INET_ADDRSTRLEN] = {0};
+        if (getsockname(probe, (sockaddr*) &local, &size) == 0
+            && inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
+            address = text;
+        }
+    }
+    closesocket(probe);
+    return address == "0.0.0.0" ? std::string() : address;
+}
+
 /// The fallback, for a machine with no route off itself at all. Ranked, and
 /// 172.16/12 is ranked BELOW the VPN range rather than with the other private
 /// blocks: in practice a 172.x address on Windows is a virtual switch far more
@@ -7534,8 +7555,19 @@ void OfferTakeover(SOCKET client) {
 /// The reply is barely larger than the question, so this is not usable as a
 /// reflection amplifier -- but it only ever answers the exact question string,
 /// which keeps it from answering anything else at all.
-void StartDiscoveryResponder() {
-    std::thread([] {
+///
+/// `bound` is the address the control socket listens on. The questions are
+/// broadcasts, heard on every interface whatever that is, and answering them
+/// all listed this PC on Macs that were then refused: a host bound to a VPN
+/// address answered the LAN, and one on loopback answered everybody. So a
+/// host on loopback does not answer at all, and one bound to a single address
+/// answers only an asker it would reach from that address.
+void StartDiscoveryResponder(const std::string& bound) {
+    if (!solstream::AnswersDiscovery(bound, std::string())) {
+        Log("[discover] not answering discovery: listening on %s only", bound.c_str());
+        return;
+    }
+    std::thread([bound] {
         SOCKET listener = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (listener == INVALID_SOCKET) {
             return;
@@ -7591,6 +7623,10 @@ void StartDiscoveryResponder() {
             complained = false;
             buffer[n] = 0;
             if (std::string(buffer, (size_t) n) != "SOLSTREAM-DISCOVER/1") {
+                continue;
+            }
+            if (bound != "0.0.0.0"
+                && !solstream::AnswersDiscovery(bound, LocalAddressToward(from))) {
                 continue;
             }
             sendto(listener, reply.c_str(), (int) reply.size(), 0,
@@ -8584,7 +8620,7 @@ int wmain(int argc, wchar_t** argv) {
     // Mac can connect and claim them as they are.
     RestoreWindowsLeftBehind();
     StartWatcher();
-    StartDiscoveryResponder();
+    StartDiscoveryResponder(bind_address);
 
     // The accept loop moves off the main thread so the window can own it.
     //
