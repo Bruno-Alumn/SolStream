@@ -180,7 +180,10 @@ below runs from the repository root, checked out at the tag.
    `scripts\package-windows.ps1` on Windows each write theirs to `dist/`, and
    the three versioned files go into `dist/release/`. Those are not the bytes
    CI built and tested, and the Mac build number counts your checkout's
-   commits, so build from a full clone of the tag. They also carry the path
+   commits, so build from a full clone of the tag, never `--depth 1`: a
+   shallow clone counts 1, which is how 2.0.2 and 2.0.3 came to say build 1
+   after 2.0.1's 835. The script now stops there instead, unless
+   `SOLSTREAM_BUILD_NUMBER` says the number. They also carry the path
    they were built at: the Mac binary keeps its source files' full paths,
    your user name with them, and a release hands that to everyone who
    downloads it. So clone to a path that names nobody, such as

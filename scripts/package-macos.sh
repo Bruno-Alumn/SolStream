@@ -26,6 +26,9 @@
 #                    (private_key.p8, key-id.txt, issuer-id.txt), the key is
 #                    used; otherwise the profile "tuckaway-notary", which this
 #                    Mac keeps for the owner's team
+#   SOLSTREAM_BUILD_NUMBER
+#                    CFBundleVersion, for a build made without the whole
+#                    history; the commit count when unset
 #
 # Produces:
 #   macos/SolStreamClient/.build/release/SolStream.app
@@ -60,16 +63,6 @@ if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; th
     exit 1
 fi
 
-# CFBundleVersion is the build number, and it has to keep rising: it is what
-# Launch Services uses to choose between two copies of the bundle id, and what a
-# crash report carries. The commit count only ever grows on main. A shallow
-# clone counts 1, which is why the release workflow fetches the whole history;
-# outside a git checkout there is nothing to count, and 1 is honest.
-BUILD_NUMBER=$(git -C "$REPO_ROOT" rev-list --count HEAD 2>/dev/null || true)
-if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
-    BUILD_NUMBER=1
-fi
-
 ZIP_PATH="$DIST_DIR/$PRODUCT_NAME-$VERSION-macOS.zip"
 DMG_PATH="$DIST_DIR/$PRODUCT_NAME-$VERSION-macOS.dmg"
 
@@ -88,6 +81,35 @@ done
 if [ "$DEV_BUILD" = true ] && [ "$DO_NOTARIZE" = true ]; then
     echo "ERROR: --dev is ad hoc, and Apple notarizes only a Developer ID signature."
     exit 1
+fi
+
+# CFBundleVersion is the build number, and it has to keep rising: it is what
+# Launch Services uses to choose between two copies of the bundle id, and what a
+# crash report carries. The commit count only ever grows on main. A shallow
+# clone counts only the commits it has, and outside a git checkout there is
+# nothing to count: 2.0.2 and 2.0.3 went out as build 1 that way, below the 835
+# of 2.0.1. So a build that could be released -- with --universal, or without --dev
+# -- stops there, and SOLSTREAM_BUILD_NUMBER says the number when the history cannot.
+# A --dev build of one architecture is CI's packaging check, from a shallow checkout, and
+# somebody trying the script: for those 1 is honest.
+BUILD_NUMBER="${SOLSTREAM_BUILD_NUMBER:-}"
+if [ -n "$BUILD_NUMBER" ]; then
+    if ! [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ERROR: SOLSTREAM_BUILD_NUMBER must be a whole number above 0 (found \"$BUILD_NUMBER\")."
+        exit 1
+    fi
+else
+    SHALLOW=$(git -C "$REPO_ROOT" rev-parse --is-shallow-repository 2>/dev/null || true)
+    BUILD_NUMBER=$(git -C "$REPO_ROOT" rev-list --count HEAD 2>/dev/null || true)
+    if [ "$SHALLOW" != false ] || ! [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+        if [ "$DEV_BUILD" != true ] || [ "$UNIVERSAL" = true ]; then
+            echo "ERROR: the build number is the commit count, and this is not a full clone,"
+            echo "       so there is nothing to count. Fetch the history (git fetch --unshallow),"
+            echo "       or say the number: SOLSTREAM_BUILD_NUMBER=<the tag's git rev-list --count> $0 ..."
+            exit 1
+        fi
+        BUILD_NUMBER=1
+    fi
 fi
 
 echo "=== SolStream macOS Package ==="
