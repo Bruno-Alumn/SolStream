@@ -424,6 +424,14 @@ public final class AgentConnection {
     /// reconnect, before the greeting, crossed the network unencrypted.
     /// Pings alone go before it: the host answers them unauthenticated.
     private var mayTalk = false
+    /// The last `cursor` and `inputBlocked` push that came before requests
+    /// may go, by type. Pushes that early are not acted on; these two are a
+    /// state the host says once, and a host on this Mac's own loopback that
+    /// wants no token can say it ahead of its greeting. Passed on when that
+    /// greeting is taken, and at no other time.
+    private var earlyStatePushes: [String: [String: Any]] = [:]
+    /// Whether this socket's early pushes have been noted in the log.
+    private var earlyPushLogged = false
     /// Whether this socket has had a byte from the host: its greeting, or a
     /// `busy`. No ping goes out before, so a knock's one-line answer -- the
     /// host reads exactly one line before its verdict -- is never a ping, and
@@ -998,6 +1006,8 @@ public final class AgentConnection {
         // The last socket's challenge is no proof for this one's.
         authChallenge = nil
         mayTalk = false
+        earlyStatePushes.removeAll()
+        earlyPushLogged = false
         heardFromHost = false
         silentBeats = 0
         unviableSince = nil
@@ -2893,6 +2903,25 @@ public final class AgentConnection {
     private func handle(_ message: [String: Any]) {
         let type = message["type"] as? String ?? ""
 
+        // Nothing the host volunteers is acted on before requests may go:
+        // the host pushes only once the token is proved, or from the start
+        // when it wants none, so a push ahead of that is from something that
+        // has proved nothing -- and one of them opens a link in the browser,
+        // and a display list marked the session up. Returned from, never
+        // passed on: a ping may be waiting, and a push given to it would put
+        // every later reply one request out.
+        if !mayTalk, type == "displays" || Self.skippablePushes.contains(type) {
+            if type == "cursor" || type == "inputBlocked" {
+                earlyStatePushes[type] = message
+            }
+            if !earlyPushLogged {
+                earlyPushLogged = true
+                Log.error("[agent] \(self.host) sent a \(type) message before proving "
+                          + "anything; ignoring what it pushes until it has")
+            }
+            return
+        }
+
         // hello and the first displays message are pushed unprompted, so they
         // must not consume a pending reply slot.
         switch type {
@@ -3017,6 +3046,13 @@ public final class AgentConnection {
                 // A host on this Mac's own loopback -- a development agent, or
                 // one reached through a tunnel -- that wants no token.
                 mayTalk = true
+                // Such a host may push from the moment it accepts, and its
+                // cursor watcher can beat its greeting to the socket.
+                let early = earlyStatePushes
+                earlyStatePushes.removeAll()
+                for kept in ["cursor", "inputBlocked"] {
+                    if let push = early[kept] { handle(push) }
+                }
                 releaseHeldRequests()
             }
             return

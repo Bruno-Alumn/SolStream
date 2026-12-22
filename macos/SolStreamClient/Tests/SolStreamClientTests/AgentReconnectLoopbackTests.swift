@@ -497,6 +497,124 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(TokenStore.token(for: "::1"), Self.token, "a pairing no proof had tested")
     }
 
+    // MARK: - Pushes from a host that has proved nothing
+
+    private static let earlyPushes = [
+        #"{"type":"openURL","url":"https://example.invalid/early"}"#,
+        #"{"type":"fileOffer","id":7,"name":"Report.pdf","size":10}"#,
+        #"{"type":"title","id":1,"title":"Early"}"#,
+        #"{"type":"closed","id":1}"#,
+        #"{"type":"windowsChanged"}"#,
+        ScriptedHost.displays,
+    ]
+
+    /// What a connection's push callbacks were called with, in order.
+    private func recordPushes(of agent: AgentConnection) -> Observations {
+        let heard = Observations()
+        agent.onOpenLink = { heard.append("pushes", "openURL \($0)") }
+        agent.onFileOffer = { _, name, _ in heard.append("pushes", "fileOffer \(name)") }
+        agent.onWindowTitle = { _, title in heard.append("pushes", "title \(title)") }
+        agent.onWindowClosed = { heard.append("pushes", "closed \($0)") }
+        agent.onWindowsChanged = { heard.append("pushes", "windowsChanged") }
+        agent.onCursorShape = { heard.append("pushes", "cursor \($0)") }
+        agent.onDisplays = { heard.append("pushes", "displays \($0.count)") }
+        return heard
+    }
+
+    /// Ahead of the greeting, and again while the Mac's proof is unanswered,
+    /// the host pushes a link, a file, a title and a display list. None is
+    /// acted on; the sealed display list after the proof is the greeting's,
+    /// and a link pushed after it is opened.
+    func testPushesBeforeTheTokenIsProvedAreNotActedOn() throws {
+        let host = ScriptedHost { _, connection in
+            guard let greeting = connection.greetAndAuthenticate(
+                token: Self.token, early: Self.earlyPushes) else { return }
+            connection.sendRecord(#"{"type":"openURL","url":"https://example.invalid/proved"}"#,
+                                  sealedBy: greeting.channel)
+            Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        let record = StateRecord(agent)
+        let heard = recordPushes(of: agent)
+        let proved = expectation(description: "the push after the proof")
+        agent.onOpenLink = {
+            heard.append("pushes", "openURL \($0)")
+            if $0.hasSuffix("/proved") { proved.fulfill() }
+        }
+        agent.connect()
+        wait(for: [proved], timeout: 8)
+        XCTAssertEqual(heard.get("pushes") as? [String],
+                       ["displays 1", "openURL https://example.invalid/proved"])
+        XCTAssertTrue(agent.isSessionUp)
+        XCTAssertEqual(record.failures, [])
+    }
+
+    /// The same with no token to prove: the question is with the user, and a
+    /// display list sent meanwhile does not make a session or answer it.
+    func testPushesWhileATokenIsAskedForAreNotActedOn() throws {
+        let host = ScriptedHost { _, connection in
+            Self.earlyPushes.forEach(connection.send)
+            connection.send(Self.helloAskingForAToken)
+            Self.earlyPushes.forEach(connection.send)
+            Thread.sleep(forTimeInterval: 0.3)
+            connection.close()
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let heard = recordPushes(of: agent)
+        var asked = false
+        var upWhenClosed: Bool?
+        let closed = expectation(description: "closed after asking")
+        closed.assertForOverFulfill = false
+        agent.onState = { state in
+            if case .needsToken = state { asked = true }
+            // Everything the host sent has been read by the time its close is.
+            if state == .disconnected, asked {
+                if upWhenClosed == nil { upWhenClosed = agent.isSessionUp }
+                closed.fulfill()
+            }
+        }
+        agent.connect()
+        wait(for: [closed], timeout: 8)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertNil(heard.get("pushes"), "acted on a push from a host that proved nothing")
+        XCTAssertEqual(upWhenClosed, false)
+    }
+
+    /// A host on this Mac's own loopback that wants no token may push from
+    /// the moment it accepts, and its cursor can reach the socket before its
+    /// greeting does. That one state is kept and passed on with the greeting;
+    /// a link sent as early is not.
+    func testACursorAheadOfANoTokenGreetingIsKeptForIt() throws {
+        let host = ScriptedHost { _, connection in
+            connection.send(#"{"type":"cursor","shape":"arrow"}"#)
+            connection.send(#"{"type":"openURL","url":"https://example.invalid/early"}"#)
+            connection.send(#"{"type":"cursor","shape":"hidden","reportsHidden":true}"#)
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let heard = recordPushes(of: agent)
+        let greeted = expectation(description: "greeted")
+        agent.onDisplays = {
+            heard.append("pushes", "displays \($0.count)")
+            greeted.fulfill()
+        }
+        agent.connect()
+        wait(for: [greeted], timeout: 5)
+        XCTAssertEqual(heard.get("pushes") as? [String], ["cursor hidden", "displays 1"])
+        XCTAssertEqual(agent.lastCursorShape, "hidden")
+        XCTAssertTrue(agent.cursorReportsHidden)
+    }
+
     /// Back during a slow launch, and the same PC chosen again: the host is
     /// still letting go of this Mac's own session, so even a first connection
     /// waits for it rather than being told another Mac is streaming.
@@ -1197,12 +1315,18 @@ private final class ScriptedConnection {
     /// The greeting, auth v2 and the channel keys, as the agent does them, and
     /// the display list sealed under those keys. Nil, having closed nothing,
     /// when the Mac's first line is not a proof of `token`.
+    /// - Parameter early: lines to send ahead of the greeting, and again
+    ///   between the Mac's proof and the reply to it.
     @discardableResult
-    func greetAndAuthenticate(token: String) -> (auth: [String: Any], channel: ChannelCrypto)? {
+    func greetAndAuthenticate(token: String, early: [String] = [])
+        -> (auth: [String: Any], channel: ChannelCrypto)? {
         let challenge = ScriptedHost.randomHex(32)
+        early.forEach(send)
         send(#"{"type":"hello","version":2,"host":"TEST-PC","needsAuth":true,"#
              + #""challenge":"\#(challenge)","channelCrypto":2}"#)
-        guard let auth = ScriptedHost.json(readLine(timeout: 5)),
+        let proofLine = readLine(timeout: 5)
+        early.forEach(send)
+        guard let auth = ScriptedHost.json(proofLine),
               auth["cmd"] as? String == "auth",
               let nonce = auth["cnonce"] as? String,
               let clientPublic = Data(smtHex: auth["cpub"] as? String ?? ""),
