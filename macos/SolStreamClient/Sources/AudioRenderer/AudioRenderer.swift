@@ -671,6 +671,29 @@ final class AudioRingBuffer {
     /// Under `lock`.
     private var lastPlayed: UInt64 = 0
 
+    /// When samples were last written in, in mach time; 0 before. Under
+    /// `lock`.
+    private var lastWritten: UInt64 = 0
+
+    /// How long after the last write a sound that never reached the cushion
+    /// is played anyway. The host sends a sound's packets, two silent ones,
+    /// and then nothing at all, so a click shorter than the cushion sat in
+    /// the ring until the next sound arrived and was heard then, glued to its
+    /// front. Well past the longest packet (20 ms) and the jitter of a poor
+    /// network, so only a sound that has ended is played early: a shorter
+    /// wait would start every sound on its first packet, which is the click
+    /// the cushion is there to prevent.
+    static let idleFlushMilliseconds = 100
+
+    /// `idleFlushMilliseconds` in mach time, worked out once: `read` runs on
+    /// the realtime thread and must not ask for the timebase there.
+    static let idleFlushTicks: UInt64 = {
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        return UInt64(idleFlushMilliseconds) * 1_000_000
+            * UInt64(timebase.denom) / UInt64(max(timebase.numer, 1))
+    }()
+
     /// Swap the three levels on a live stream.
     ///
     /// Nothing is dropped or held here. The next `write` trims towards a lower
@@ -741,9 +764,15 @@ final class AudioRingBuffer {
     }
 
     func write(_ samples: UnsafeBufferPointer<Int16>) {
+        write(samples, now: mach_absolute_time())
+    }
+
+    /// `now` is mach time; the tests' to give.
+    func write(_ samples: UnsafeBufferPointer<Int16>, now: UInt64) {
         guard let source = samples.baseAddress, !samples.isEmpty else { return }
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
+        lastWritten = now
 
         // A packet bigger than the whole ring can only be partly kept; keep its
         // newest end, which is what dropping the oldest means at that scale.
@@ -793,8 +822,12 @@ final class AudioRingBuffer {
 
     /// Fill `destination`, padding with silence on underrun.
     func read(into destination: UnsafeMutablePointer<Int16>, count: Int) {
+        read(into: destination, count: count, now: mach_absolute_time())
+    }
+
+    /// `now` is mach time; the tests' to give.
+    func read(into destination: UnsafeMutablePointer<Int16>, count: Int, now: UInt64) {
         guard count > 0 else { return }
-        let now = mach_absolute_time()
         os_unfair_lock_lock(lock)
         // A device that asks for more at a time than the cushion holds would
         // drain it in one read and prime again, over and over, and the sound
@@ -802,6 +835,13 @@ final class AudioRingBuffer {
         // Never past the ceiling, above which the ring trims itself: a cushion
         // it can never reach would keep the sound primed, and silent, for good.
         if priming && filled >= Self.primedAt(prefill: prefill, read: count, ceiling: ceiling) {
+            priming = false
+        }
+        // Or nothing more is coming: the sound was shorter than the cushion.
+        // See `idleFlushMilliseconds`. What is left after it underruns on
+        // this read or the next, and the line below primes again.
+        if priming && filled > 0 && now > lastWritten
+            && now - lastWritten >= Self.idleFlushTicks {
             priming = false
         }
         let take = priming ? 0 : min(count, filled)

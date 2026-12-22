@@ -146,6 +146,71 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertEqual(read(2, from: ring), [0, 0], "did not re-prime after the underrun")
     }
 
+    /// The host sends a sound and then nothing, so one shorter than the
+    /// cushion waited in the ring for the next sound and played glued to its
+    /// front. Once nothing has arrived for a while it is played as it is.
+    func testASoundShorterThanTheCushionIsPlayedOnceNothingMoreComes() {
+        let ring = AudioRingBuffer(latency: .init(prefillMilliseconds: 60, targetMilliseconds: 80,
+                                                  ceilingMilliseconds: 200))
+        let idle = AudioRingBuffer.idleFlushTicks
+        XCTAssertGreaterThan(idle, 0)
+        let fortyMs = 48000 * 40 / 1000
+        let click = stereo(frames: fortyMs)
+        let start: UInt64 = 1_000_000
+        click.withUnsafeBufferPointer { ring.write($0, now: start) }
+
+        func read(_ count: Int, at now: UInt64) -> [Int16] {
+            var out = [Int16](repeating: 0, count: count)
+            out.withUnsafeMutableBufferPointer {
+                ring.read(into: $0.baseAddress!, count: count, now: now)
+            }
+            return out
+        }
+
+        // Still arriving, for all the ring knows: held for the cushion.
+        XCTAssertEqual(read(1024, at: start + idle - 1), [Int16](repeating: 0, count: 1024),
+                       "played before the sound could be known to have ended")
+        XCTAssertEqual(ring.available, click.count)
+
+        // Nothing more came. Out it goes, in order, over as many reads as it
+        // takes, with silence after its end.
+        var heard: [Int16] = []
+        var now = start + idle
+        while heard.count < click.count + 1024 {
+            heard += read(1024, at: now)
+            now += 1
+        }
+        XCTAssertEqual(Array(heard[..<click.count]), click)
+        XCTAssertEqual(Array(heard[click.count...]),
+                       [Int16](repeating: 0, count: heard.count - click.count))
+        XCTAssertEqual(ring.available, 0)
+
+        // And the next sound waits for its cushion like any other, however
+        // long after the last write it is first read.
+        let next = stereo(frames: fortyMs, startingAt: 500)
+        next.withUnsafeBufferPointer { ring.write($0, now: now + 10 * idle) }
+        XCTAssertEqual(read(1024, at: now + 10 * idle + 1), [Int16](repeating: 0, count: 1024),
+                       "did not re-prime after the short sound")
+        XCTAssertEqual(ring.available, next.count)
+    }
+
+    /// A packet that arrives inside the wait starts it again: a sound still
+    /// arriving is never played from under its cushion.
+    func testAPacketInsideTheWaitKeepsTheSoundHeld() {
+        let ring = AudioRingBuffer(latency: .init(prefillMilliseconds: 60, targetMilliseconds: 80,
+                                                  ceilingMilliseconds: 200))
+        let idle = AudioRingBuffer.idleFlushTicks
+        let tenMs = stereo(frames: 480)
+        tenMs.withUnsafeBufferPointer { ring.write($0, now: 1000) }
+        tenMs.withUnsafeBufferPointer { ring.write($0, now: 1000 + idle - 1) }
+        var out = [Int16](repeating: 7, count: 512)
+        out.withUnsafeMutableBufferPointer {
+            ring.read(into: $0.baseAddress!, count: 512, now: 1000 + idle + 5)
+        }
+        XCTAssertEqual(out, [Int16](repeating: 0, count: 512))
+        XCTAssertEqual(ring.available, tenMs.count * 2)
+    }
+
     /// Ordinary drift comes down a little per packet, not as one jump.
     func testDriftIsTrimmedGently() {
         let ring = AudioRingBuffer(capacityMilliseconds: 500, targetMilliseconds: 50,
