@@ -171,6 +171,14 @@ void Log(const char* fmt, ...) {
         return;
     }
 
+    // The elevated halves of setup never open the file below: its folder is
+    // the user's to redirect (installer.h, HostLogSink). The install log
+    // writes to stderr itself.
+    if (solstream::HostLogGoesToInstallLog()) {
+        solstream::WriteInstallLog(line);
+        return;
+    }
+
     std::fprintf(stderr, "%s\n", line);
     std::fflush(stderr);
 
@@ -8234,6 +8242,16 @@ int wmain(int argc, wchar_t** argv) {
                 g_progress_window = window;
             }
         }
+    }
+
+    // Before the first line any of them logs: the elevated halves of setup
+    // write to the install log, never through this user's %LOCALAPPDATA%. A
+    // setup window is the bare program outside Program Files, as below.
+    if (solstream::HostLogSink(solstream::IsElevated(),
+                               install || uninstall || install_driver
+                                   || (argc == 1 && !solstream::RunningInstalled()))
+        == solstream::LogSink::Install) {
+        solstream::SendHostLogToInstallLog();
     }
 
     // Every DLL from System32 and nowhere else, for the elevated roles that run

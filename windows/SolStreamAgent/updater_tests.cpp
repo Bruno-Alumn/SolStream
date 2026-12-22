@@ -586,6 +586,17 @@ void TestInstallOptions() {
     CHECK(parsed.desktop_shortcut);
 }
 
+/// The elevated halves of setup log to the install log and never through the
+/// user's %LOCALAPPDATA%; the host, and anything unelevated, keeps its own log.
+void TestHostLogSink() {
+    CHECK(HostLogSink(true, true) == LogSink::Install);
+    CHECK(HostLogSink(true, false) == LogSink::PerUser);
+    CHECK(HostLogSink(false, true) == LogSink::PerUser);
+    CHECK(HostLogSink(false, false) == LogSink::PerUser);
+    // This program is neither, and was never told otherwise.
+    CHECK(!HostLogGoesToInstallLog());
+}
+
 /// The task that starts the installed host. Task Scheduler cannot be asked
 /// here, so these read the definition it would be handed.
 void TestLogonTask() {
@@ -5461,6 +5472,7 @@ int wmain(int argc, wchar_t** argv) {
     TestCommandLine(vector, scratch);
     TestEnvironment();
     TestInstallOptions();
+    TestHostLogSink();
     TestLogonTask();
     TestLogonTaskAccounts();
     TestLogonTaskAccountOrder();

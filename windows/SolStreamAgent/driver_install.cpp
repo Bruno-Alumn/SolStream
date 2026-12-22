@@ -41,7 +41,10 @@ constexpr const char* kDeviceTrouble =
     "Windows couldn't add the virtual display. Restart this PC.";
 
 void LogDetail(const std::string& line) {
-    media::Log("[driver] %s", line.c_str());
+    // Once, where the host's log is the install log (installer.h, HostLogSink).
+    if (!HostLogGoesToInstallLog()) {
+        media::Log("[driver] %s", line.c_str());
+    }
     WriteInstallLog("display driver: " + line);
 }
 

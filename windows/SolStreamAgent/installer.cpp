@@ -13,6 +13,7 @@
 #include <taskschd.h>
 #include <wtsapi32.h>
 
+#include <atomic>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -1237,6 +1238,18 @@ std::wstring NewResultToken() {
 
 void WriteInstallLog(const std::string& line) {
     InstallLog(line);
+}
+
+namespace {
+std::atomic<bool> g_host_log_to_install_log{false};
+}  // namespace
+
+void SendHostLogToInstallLog() {
+    g_host_log_to_install_log = true;
+}
+
+bool HostLogGoesToInstallLog() {
+    return g_host_log_to_install_log;
 }
 
 std::wstring InstallLogPath() {

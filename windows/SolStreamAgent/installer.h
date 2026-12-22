@@ -133,6 +133,29 @@ std::wstring InstallLogPath();
 /// an administrator's password ran the step.
 void WriteInstallLog(const std::string& line);
 
+/// Where a line of the host's own log goes: its file beside the pairing token,
+/// or the install log.
+enum class LogSink { PerUser, Install };
+
+/// The per-user log is found through %LOCALAPPDATA%, and an elevated process
+/// takes the environment -- and the folder -- of the user who started it. So
+/// the elevated halves of setup (`setup_role`: --install, --uninstall,
+/// --install-display-driver, and a setup or uninstall window run as
+/// administrator) never open it: a program running as that user could have
+/// put a link where the folder was, and the log's create, its delete and its
+/// rename at a megabyte would then be an administrator's, wherever the link
+/// led. Their lines go to the install log, whose folder is checked. The host
+/// keeps its own log, elevated or not: it is the one "Show log" opens.
+constexpr LogSink HostLogSink(bool elevated, bool setup_role) {
+    return elevated && setup_role ? LogSink::Install : LogSink::PerUser;
+}
+
+/// Said once, at startup, by a process HostLogSink sends to the install log;
+/// and whether it was. The host's Log() asks before it goes near the per-user
+/// file, and a step that writes a line to both logs asks so as to write it once.
+void SendHostLogToInstallLog();
+bool HostLogGoesToInstallLog();
+
 /// The definition of the task that starts the installed host, as it is handed
 /// to Task Scheduler: run as `account`, from `destination`, at that account's
 /// logon when `at_logon` and otherwise only when asked to. Exposed for its
