@@ -896,6 +896,92 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(names, ["Calculator"], "the next request must not consume the older reply")
     }
 
+    // MARK: - Trying again for a PC that may have woken
+
+    /// A session is lost, the first try back gets a socket that then fails as
+    /// `failure`, and the backoff after it is `retryUnanswered`'s to cut short
+    /// or leave. Returns how long the next connection took to arrive after
+    /// the call, or nil if none came within `limit`.
+    private func arrivalAfterRetry(following failure: POSIXErrorCode,
+                                   limit: TimeInterval) throws -> TimeInterval? {
+        let lose = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { index, connection in
+            if index == 0 {
+                connection.greetWithoutAuth()
+                _ = lose.wait(timeout: .now() + 10)
+                connection.close()
+            }
+            // Later ones say nothing: the test fails the second by hand.
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        lose.signal()
+        // The first try back, after a backoff of two seconds.
+        let second = Date().addingTimeInterval(8)
+        while host.connections < 2, Date() < second { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertEqual(host.connections, 2)
+        // It stops answering: the next backoff, of four seconds, starts here.
+        agent.queue.sync { agent.connectionDidWait(.posix(failure)) }
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(host.connections, 2)
+
+        let asked = Date()
+        agent.retryUnanswered()
+        while host.connections < 3, Date().timeIntervalSince(asked) < limit {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return host.connections >= 3 ? Date().timeIntervalSince(asked) : nil
+    }
+
+    /// The PC stopped answering, as one asleep does, and may have woken: it
+    /// is tried now, not when the backoff comes round.
+    func testARetryCutsShortTheBackoffAfterNoAnswer() throws {
+        let took = try arrivalAfterRetry(following: .ETIMEDOUT, limit: 2)
+        XCTAssertNotNil(took, "the backoff ran on although the PC was asked for again")
+    }
+
+    /// A PC that refuses the connection is awake: its backoff is left alone.
+    func testARetryLeavesTheBackoffAfterARefusalAlone() throws {
+        let took = try arrivalAfterRetry(following: .ECONNREFUSED, limit: 2)
+        XCTAssertNil(took, "a backoff that was not for a PC asleep was cut short")
+    }
+
+    /// Nor is the wait a busy host asked for: the host said when to come back.
+    func testARetryLeavesTheWaitABusyHostAskedForAlone() throws {
+        AgentConnection.busyTimingOverride = AgentConnection.BusyTiming(
+            patience: 30, firstRetry: 3, longestRetry: 6)
+        let host = ScriptedHost { index, connection in
+            if index == 0 {
+                connection.send(ScriptedHost.busy(holder: "self"))
+                Thread.sleep(forTimeInterval: 0.2)
+                connection.close()
+            } else {
+                connection.greetWithoutAuth()
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let record = StateRecord(agent)
+        let waiting = expectation(description: "waiting")
+        waiting.assertForOverFulfill = false
+        let previous = agent.onState
+        agent.onState = { state in
+            previous?(state)
+            if case .waiting = state { waiting.fulfill() }
+        }
+        agent.connect()
+        wait(for: [waiting], timeout: 5)
+        agent.retryUnanswered()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(host.connections, 1, "knocked again before the wait was up")
+        XCTAssertEqual(record.failures, [])
+    }
+
     // MARK: - Helpers
 
     /// Connect, and wait for the host's first display list.

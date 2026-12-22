@@ -958,13 +958,26 @@ public final class AgentConnection {
     ///
     /// A first connection to a host that cannot be reached sits waiting, and
     /// NWConnection tries it again only when this Mac's network changes, not
-    /// when the PC comes back; one that failed outright waits out a backoff
-    /// of up to half a minute. Nothing while a socket is connecting or up.
+    /// when the PC comes back; one that lost its session and found nothing
+    /// answering waits out a backoff of up to half a minute. Nothing while a
+    /// socket is connecting or up.
     public func retryUnanswered() {
         queue.async { [weak self] in
-            // A reconnect already due -- a backoff, or the wait a busy host
-            // asked for -- is left to come.
-            guard let self, self.wantsConnection, !self.reconnectPending else { return }
+            guard let self, self.wantsConnection else { return }
+            if self.reconnectPending {
+                // A backoff is cut short only when the last try got no
+                // answer, which is what a PC asleep gives: this used to
+                // return for every backoff, so a PC woken for a launcher was
+                // not tried until the backoff's own timer came round. Any
+                // other reconnect already due is left to come -- the wait a
+                // busy host asked for, and the backoff from a host that takes
+                // the connection and closes it, which knocking faster only
+                // feeds. Both follow a socket that came up, which clears
+                // the mark.
+                guard self.connection == nil, self.lastFailureMightBeAsleep else { return }
+                self.reconnectGeneration += 1
+                self.reconnectPending = false
+            }
             if let stale = self.connection {
                 // Only one that is stuck: one still connecting, or up, is left
                 // to finish.
