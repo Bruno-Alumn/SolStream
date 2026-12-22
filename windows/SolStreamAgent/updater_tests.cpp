@@ -4823,7 +4823,18 @@ void TestTransferNames() {
     CHECK(SafeFileName(std::wstring(118, L'a') + L" ." + std::wstring(25, L'x'))
           == std::wstring(118, L'a'));
     CHECK(SafeFileName(L"notes. ") == L"notes");
-    CHECK(SafeFileName(L".hidden") == L"hidden");
+    // A leading dot is part of the name on Windows, where it hides nothing.
+    CHECK(SafeFileName(L".gitignore") == L".gitignore");
+    CHECK(SafeFileName(L"  .env") == L".env");
+    CHECK(SafeFileName(L"..foo") == L"..foo");
+    CHECK(SafeFileName(L".") == L"file");
+    CHECK(SafeFileName(L". .") == L"file");
+    CHECK(SafeFileName(L".con") == L".con");
+    CHECK(solstream::UniqueFilePath(L"C:\\D", L".env",
+                                    [](const std::wstring& path) {
+                                        return path == L"C:\\D\\.env";
+                                    })
+          == L"C:\\D\\.env (2)");
     CHECK(SafeFileName(L"CON.txt") == L"_CON.txt");
     CHECK(SafeFileName(L"com1") == L"_com1");
     {

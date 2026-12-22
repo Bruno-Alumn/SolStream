@@ -600,11 +600,13 @@ std::wstring SafeFileName(const std::wstring& name) {
             cleaned += c;
         }
     }
-    // Windows drops trailing dots and spaces, and a leading dot hides it.
+    // Windows drops trailing dots and spaces, and leading spaces are only
+    // ever a mistake. A leading dot stays: it hides nothing on Windows, and
+    // .gitignore without it is not the file its tools look for.
     while (!cleaned.empty() && (cleaned.back() == L'.' || cleaned.back() == L' ')) {
         cleaned.pop_back();
     }
-    while (!cleaned.empty() && (cleaned.front() == L'.' || cleaned.front() == L' ')) {
+    while (!cleaned.empty() && cleaned.front() == L' ') {
         cleaned.erase(cleaned.begin());
     }
     if (cleaned.empty()) {
