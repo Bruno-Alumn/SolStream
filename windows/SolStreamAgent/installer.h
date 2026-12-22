@@ -69,12 +69,16 @@ bool IsElevated();
 /// `may_prompt`: the elevated half may raise a prompt of Windows' own -- the
 /// driver install's "install this device software?" -- so it is started shown
 /// rather than hidden, and allowed to take the foreground.
+///
+/// `started` is called once Windows' own permission prompt has been answered
+/// Yes and the elevated half is running, before the wait for it: until then
+/// the window that asked is waiting for the person, after it for the work.
 /// Hold this program's own file open, refusing anyone a rename or a delete,
 /// for as long as the process runs. Called first thing: see RelaunchElevated.
 void PinOwnExecutable();
 
 bool RelaunchElevated(const std::wstring& arguments, std::string& error,
-                      bool may_prompt = false);
+                      bool may_prompt = false, const std::function<void()>& started = {});
 
 /// Copy this program into Program Files, open the ports it needs, register it to
 /// start at logon and make the shortcuts asked for. Returns false and fills

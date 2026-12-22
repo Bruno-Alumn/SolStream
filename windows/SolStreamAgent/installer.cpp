@@ -1607,7 +1607,8 @@ void PinOwnExecutable() {
     }
 }
 
-bool RelaunchElevated(const std::wstring& arguments, std::string& error, bool may_prompt) {
+bool RelaunchElevated(const std::wstring& arguments, std::string& error, bool may_prompt,
+                      const std::function<void()>& started) {
     // By where the held file really is: the same path, since nothing can
     // rename it, but said by the file rather than by a name. Not held -- or
     // held and not this program -- it is not asked for at all, outside
@@ -1679,6 +1680,9 @@ bool RelaunchElevated(const std::wstring& arguments, std::string& error, bool ma
         // --quiet, no window either, so this is the only place the reason exists.
         InstallLog("could not elevate: " + error);
         return false;
+    }
+    if (started) {
+        started();
     }
     if (execute.hProcess) {
         // And allowed to come to the front: the prompt belongs to a process

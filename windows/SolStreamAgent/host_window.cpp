@@ -2523,8 +2523,12 @@ void StartInstallJob(HWND window) {
             // its reason in a file, and posts its progress to this window.
             const std::wstring progress = L" --progress-window "
                 + std::to_wstring((unsigned long long) (uintptr_t) window);
+            // The prompt answered, the sentence stops saying it is waiting
+            // for that: an install with no display to set up posts no step
+            // of its own until it has finished.
             if (RelaunchElevated(L"--install" + OptionArguments(options) + progress, error,
-                                 options.display_driver)) {
+                                 options.display_driver,
+                                 [window] { PostStep(window, L"Installing SolStream…"); })) {
                 ok = ReadInstallResult(error, &display);
             }
         }
@@ -2554,7 +2558,9 @@ void StartUninstallJob(HWND window) {
         bool ok = false;
         if (IsElevated()) {
             ok = UninstallSelf(error, left);
-        } else if (RelaunchElevated(L"--uninstall --now", error)) {
+        } else if (RelaunchElevated(L"--uninstall --now", error, false, [window] {
+                       PostStep(window, L"Removing SolStream…");
+                   })) {
             // Carried as the warning on an uninstall that went through.
             ok = ReadInstallResult(error);
             if (ok) {
