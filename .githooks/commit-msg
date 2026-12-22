@@ -1,6 +1,7 @@
 #!/bin/sh
 # Every commit is the owner's alone; see CLAUDE.md. Strips co-author lines
-# and AI credits from the message, and refuses another author or committer.
+# and AI credits from the message, and refuses another author or committer,
+# or a date that is not in UTC.
 # Enabled per clone with: git config core.hooksPath .githooks
 owner="171815746+Bruno-Alumn@users.noreply.github.com"
 msg="$1"
@@ -17,4 +18,13 @@ for who in AUTHOR COMMITTER; do
         echo "  git config user.name Bruno-Alumn && git config user.email $owner" >&2
         exit 1
     fi
+    # Dates at +0000, so none says where it was made (docs/releasing.md).
+    # `git commit --amend` keeps the author's date, zone included.
+    case "$(git var "GIT_${who}_IDENT")" in
+        *' +0000') ;;
+        *)
+            echo "commit-msg: the $who date is not at +0000; commit with TZ=UTC." >&2
+            echo "  TZ=UTC git commit ...   (amending a commit dated elsewhere: add --date=now)" >&2
+            exit 1 ;;
+    esac
 done

@@ -42,8 +42,12 @@ jobs:
       # Every commit is the owner's alone (CLAUDE.md): no other author or
       # committer, and no co-author lines or AI credits. GitHub itself may
       # commit a merge made in its web interface, so its address is allowed
-      # as committer only.
-      - name: Only the owner, and no co-authors
+      # as committer only. Every date is at +0000 too, so none says where it
+      # was made (docs/releasing.md); a rebase runs no hook, so this is what
+      # catches one made without TZ=UTC. Only for the commits being added:
+      # with no base to count from the whole history is read, and four
+      # commits already on main carry +0100.
+      - name: Only the owner, no co-authors, and dates in UTC
         env:
           OWNER: 171815746+Bruno-Alumn@users.noreply.github.com
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -51,8 +55,10 @@ jobs:
         run: |
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             range="$HEAD"
+            dates=0
           else
             range="$BASE..$HEAD"
+            dates=1
           fi
           bad=0
           for c in $(git rev-list "$range"); do
@@ -66,6 +72,12 @@ jobs:
             fi
             if git log -1 --format=%B "$c" | grep -Eiq '^co-authored-by:|generated with \[?claude'; then
               echo "::error::$c carries a co-author line or an AI credit"; bad=1
+            fi
+            if [ "$dates" = 1 ]; then
+              case "$(git log -1 --format='%ai/%ci' "$c")" in
+                *' +0000/'*' +0000') ;;
+                *) echo "::error::$c has a date that is not at +0000 (commit with TZ=UTC): $(git log -1 --format='author %ai, committer %ci' "$c")"; bad=1 ;;
+              esac
             fi
           done
           exit $bad
