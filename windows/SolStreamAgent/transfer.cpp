@@ -570,16 +570,38 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
          + std::to_string(GetClipboardSequenceNumber()) + "}";
 }
 
+std::wstring UploadFolderIn(const std::wstring& downloads) {
+    std::wstring parent = downloads;
+    while (!parent.empty() && (parent.back() == L'\\' || parent.back() == L'/')) {
+        parent.pop_back();
+    }
+    return parent.empty() ? std::wstring() : parent + L"\\SolStream";
+}
+
 std::wstring UploadFolder() {
-    // The environment rather than SHGetKnownFolderPath, whose folder ids the
-    // mingw cross-build does not link (see InstallDirectory). A Downloads
-    // moved elsewhere is not followed; the profile's own is always there.
+    // Where Downloads is now: moved to another drive (Properties > Location),
+    // the profile's own is a folder Explorer's Downloads does not show, on a
+    // drive whose free space is not the one that counts. Windows' folder is
+    // not made here -- it fails when it is not there, an unplugged drive.
+    PWSTR known = nullptr;
+    std::wstring folder;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, KF_FLAG_DEFAULT, nullptr, &known))
+        && known) {
+        folder = UploadFolderIn(known);
+    }
+    CoTaskMemFree(known);
+    if (!folder.empty()
+        && (CreateDirectoryW(folder.c_str(), nullptr)
+            || GetLastError() == ERROR_ALREADY_EXISTS)) {
+        return folder;
+    }
+    // Otherwise the profile's own, which is always there.
     wchar_t profile[MAX_PATH] = {0};
     if (GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH) == 0) {
         return {};
     }
     const std::wstring downloads = std::wstring(profile) + L"\\Downloads";
-    const std::wstring folder = downloads + L"\\SolStream";
+    folder = UploadFolderIn(downloads);
     CreateDirectoryW(downloads.c_str(), nullptr);
     CreateDirectoryW(folder.c_str(), nullptr);
     return folder;

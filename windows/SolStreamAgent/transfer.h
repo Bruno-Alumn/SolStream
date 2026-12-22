@@ -88,8 +88,13 @@ void AbandonTransfers();
 /// clipboard, to paste, if every one is in UploadFolder().
 std::string ClipboardFilesJson(const std::string& paths);
 
-/// Downloads\SolStream in the user's profile, made if it is not there.
+/// SolStream in the user's Downloads, wherever they keep it, made if it is not
+/// there; in the profile's own Downloads when Windows cannot say.
 std::wstring UploadFolder();
+
+/// The folder for uploads inside `downloads`, which may end in a separator
+/// (a Downloads moved to the top of a drive is "E:\"). Empty for nothing.
+std::wstring UploadFolderIn(const std::wstring& downloads);
 
 /// A name to write a file under: no path, nothing Windows refuses in a name,
 /// not a device name, and not endless.

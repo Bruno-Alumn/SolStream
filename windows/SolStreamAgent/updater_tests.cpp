@@ -4871,6 +4871,14 @@ void TestTransferNames() {
     CHECK(solstream::UniqueFilePath(L"C:\\D", L"b", exists) == L"C:\\D\\b (2)");
     CHECK(solstream::UniqueFilePath(L"C:\\D", L"c.txt", exists) == L"C:\\D\\c.txt");
 
+    // Inside Downloads wherever it is, and one separator when that is the
+    // top of a drive.
+    using solstream::UploadFolderIn;
+    CHECK(UploadFolderIn(L"C:\\Users\\u\\Downloads") == L"C:\\Users\\u\\Downloads\\SolStream");
+    CHECK(UploadFolderIn(L"E:\\") == L"E:\\SolStream");
+    CHECK(UploadFolderIn(L"\\\\nas\\home\\Downloads\\") == L"\\\\nas\\home\\Downloads\\SolStream");
+    CHECK(UploadFolderIn(L"").empty());
+
     using solstream::IsDirectlyInside;
     const std::wstring folder = L"C:\\Users\\u\\Downloads\\SolStream";
     CHECK(IsDirectlyInside(folder + L"\\a.pdf", folder));
