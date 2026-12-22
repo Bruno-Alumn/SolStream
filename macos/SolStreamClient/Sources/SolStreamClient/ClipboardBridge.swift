@@ -141,6 +141,8 @@ final class ClipboardBridge {
     /// The host sequence whose picture failed to come once and was asked for
     /// again; see `pullImage`.
     private var retriedImageSequence: Int?
+    /// A picture the host named is on its way here; see `remember`.
+    private var fetchingPicture = false { didSet { remember() } }
     /// The Mac copy that the host failed to take once and is sent again; see
     /// `sendAgainOnce`.
     private var retriedChangeCount: Int?
@@ -170,10 +172,13 @@ final class ClipboardBridge {
     /// that is stopped has sync off or is being replaced, and an answer that
     /// reaches it then is not what the next bridge starts from. And only a
     /// sequence that has been looked at: one still to be adopted as a
-    /// baseline says nothing of what the Mac holds.
+    /// baseline says nothing of what the Mac holds, and neither does one
+    /// whose picture is still being fetched -- a bridge replaced before it
+    /// came would have the next one told "unchanged", and the picture would
+    /// never come.
     private func remember() {
         guard isRunning, let name = host.name else { return }
-        guard let sequence = lastRemoteSequence, !adoptsRemoteBaseline else {
+        guard let sequence = lastRemoteSequence, !adoptsRemoteBaseline, !fetchingPicture else {
             Self.carried[pasteboard.name] = nil
             return
         }
@@ -946,10 +951,14 @@ final class ClipboardBridge {
     /// The PC's picture to the Mac, unless the Mac copied something since the
     /// poll that named it.
     private func pullImage(sequence: Int, changeCountAsked: Int) {
+        fetchingPicture = true
         host.readImage(sequence) { [weak self] png in
             DispatchQueue.main.async {
                 guard let self else { return }
-                defer { self.settle() }
+                defer {
+                    self.fetchingPicture = false
+                    self.settle()
+                }
                 guard let png else {
                     // Asked again at the next poll, once: most often another
                     // program had the PC's clipboard open. A picture the host

@@ -1079,6 +1079,34 @@ final class ClipboardBridgeTests: XCTestCase {
         XCTAssertEqual(pasteboard.changeCount, brought)
     }
 
+    /// A picture the PC named but that had not come when the bridge was
+    /// replaced: the next one asks for the PC's clipboard in full, and
+    /// fetches it. Going on from the number that named it, it was told
+    /// "unchanged" and the picture never came.
+    func testAPCPictureStillOnItsWayAtAStopIsFetchedByTheNextBridge() {
+        bringThePCsTextOver()
+        bridge.syncNow()
+        fake.answerRead(sequence: 7, hasImage: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [7])
+        bridge.stop()
+        fake.answerImageRead(png())
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "old PC text")
+
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, .some(nil), "the new bridge went on from the picture's number")
+        fake.answerRead(sequence: 7, hasImage: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [7, 7])
+        let picture = png()
+        fake.answerImageRead(picture)
+        settle()
+        XCTAssertEqual(pasteboard.data(forType: .png), picture)
+    }
+
     /// A picture sent just before the bridge was replaced: the next one
     /// knows the PC's report of it for what it is.
     func testAPictureSentUnderTheLastBridgeIsNotBroughtBackByTheNext() {
