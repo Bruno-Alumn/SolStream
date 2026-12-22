@@ -1940,7 +1940,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The watchdog speaks once frames have been arriving and then stop, or
         // once a new session has gone a few seconds without its first picture
         // -- "Waiting for video" says so until then.
-        session.onLiveness = { [weak self, weak agent] liveness in
+        session.onLiveness = { [weak self, weak agent, weak session] liveness in
             guard let self else { return }
             switch liveness {
             case .live:
@@ -1965,10 +1965,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // (`.streaming`), so this is a stream that cannot be got
                     // back by restarting it, and Try Again is the honest offer
                     // rather than a fourth "Reconnecting…" and a fifth.
+                    // Whether this session heard the PC at all decides what
+                    // to check; held weakly, since the session holds this.
                     self.showEnded("Lost the stream",
-                                   detail: "No picture from \(pcLabel(host)). Check the PC isn't locked "
-                                       + "or showing a Windows prompt, and that nothing on the "
-                                       + "network blocks SolStream, then choose Try Again.")
+                                   detail: StreamSession.lostDetail(
+                                       pc: pcLabel(host),
+                                       heardHost: session?.hasHeardHost ?? true,
+                                       port: session?.mediaPort ?? 0))
                     return
                 }
                 // With the agent channel down too, `onReconnected` recovers.

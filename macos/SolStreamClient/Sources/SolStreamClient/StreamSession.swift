@@ -128,6 +128,13 @@ final class StreamSession {
         return renderer?.failure
     }
 
+    /// The UDP port the stream runs on, as the host gave it; for saying which
+    /// one to look at when nothing arrives.
+    let mediaPort: UInt16
+
+    /// Whether anything from the host has arrived on that port this session.
+    var hasHeardHost: Bool { media.hasHeardHost }
+
     /// Whether the PC's sound has been above silence in the last two seconds:
     /// what "Playing from the PC" means.
     var soundIsAudible: Bool {
@@ -228,6 +235,7 @@ final class StreamSession {
         // The address the agent's connection reached, when there is one: see
         // `MediaSession.address`.
         self.reachedAddress = session.address
+        self.mediaPort = session.port
         self.media = MediaClient(keys: session.keys, host: session.address ?? host,
                                  port: session.port,
                                  videoCodec: session.videoCodec)
@@ -315,7 +323,8 @@ final class StreamSession {
                 // same as it going quiet, and the second is the network's.
                 guard let self else { return }
                 self.onPhase?(.failed(StreamSession.endedMessage(reason,
-                                                                 reopens: self.retryReopensApp)))
+                                                                 reopens: self.retryReopensApp,
+                                                                 port: self.mediaPort)))
             }
         }
         // Holding as well as asking: until the IDR, every P-frame would only
@@ -752,10 +761,39 @@ extension StreamSession {
     /// Why the stream ended, and what Try Again does about it: it opens the
     /// app again, through the app list, which says why when it can't; a whole
     /// display, with no app to open, goes back to the list.
-    static func endedMessage(_ reason: MediaClient.EndReason, reopens: Bool) -> String {
-        let ended = reason == .hostEnded ? "The PC ended the stream."
-                                         : "The PC stopped sending the picture."
+    static func endedMessage(_ reason: MediaClient.EndReason, reopens: Bool,
+                             port: UInt16? = nil) -> String {
+        let ended: String
+        switch reason {
+        case .hostEnded: ended = "The PC ended the stream."
+        case .silent: ended = "The PC stopped sending the picture."
+        case .neverHeard: ended = nothingArrived(from: "the PC", port: port)
+        }
         return ended + (reopens ? " Try Again opens the app again."
                                 : " Try Again goes back to the app list.")
+    }
+
+    /// What to say of a stream that opened and then heard nothing at all: not
+    /// that the PC stopped, which it may not have, but that nothing arrived,
+    /// and the port to look at. A firewall is the likely cause and not the
+    /// only one -- a PC that went to sleep just then hears nothing either --
+    /// so it is offered, not asserted.
+    static func nothingArrived(from pc: String, port: UInt16?) -> String {
+        let named = port.map { "UDP port \($0)" } ?? "the stream's UDP port"
+        return "Nothing from \(pc) reached this Mac. A firewall, a VPN or the network "
+            + "between them may be blocking \(named)."
+    }
+
+    /// The card for a stream that restarting has not brought back: see
+    /// `AppDelegate.wire`. One that never heard the PC names the port; one
+    /// that did hear it has a PC that is answering and showing nothing.
+    static func lostDetail(pc: String, heardHost: Bool, port: UInt16) -> String {
+        guard heardHost else {
+            return nothingArrived(from: pc, port: port)
+                + " Check the PC is awake too, then choose Try Again."
+        }
+        return "No picture from \(pc). Check the PC isn't locked "
+            + "or showing a Windows prompt, and that nothing on the "
+            + "network blocks SolStream, then choose Try Again."
     }
 }

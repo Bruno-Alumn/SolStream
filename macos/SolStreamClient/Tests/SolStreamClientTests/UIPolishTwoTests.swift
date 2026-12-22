@@ -30,7 +30,7 @@ final class UIPolishTwoTests: XCTestCase {
     /// Try Again opens an app again, and says so; a whole display has none,
     /// and goes back to the app list.
     func testTheEndedMessageSaysWhatTryAgainDoes() {
-        for reason in [MediaClient.EndReason.hostEnded, .silent] {
+        for reason in [MediaClient.EndReason.hostEnded, .silent, .neverHeard] {
             XCTAssertTrue(StreamSession.endedMessage(reason, reopens: true)
                 .hasSuffix("Try Again opens the app again."))
             XCTAssertTrue(StreamSession.endedMessage(reason, reopens: false)
@@ -38,6 +38,32 @@ final class UIPolishTwoTests: XCTestCase {
         }
         XCTAssertTrue(StreamSession.endedMessage(.hostEnded, reopens: true)
             .hasPrefix("The PC ended the stream."))
+        XCTAssertTrue(StreamSession.endedMessage(.silent, reopens: true)
+            .hasPrefix("The PC stopped sending the picture."))
+    }
+
+    /// A stream that heard nothing at all says so, and names the port the PC
+    /// gave for it: the control connection worked, so the PC is there.
+    func testAStreamThatNeverHeardThePCNamesThePort() {
+        let ended = StreamSession.endedMessage(.neverHeard, reopens: true, port: 50123)
+        XCTAssertTrue(ended.hasPrefix("Nothing from the PC reached this Mac."), ended)
+        XCTAssertTrue(ended.contains("UDP port 50123"), ended)
+        XCTAssertFalse(ended.contains("stopped sending"), ended)
+
+        let lost = StreamSession.lostDetail(pc: "DESKTOP", heardHost: false, port: 47631)
+        XCTAssertTrue(lost.hasPrefix("Nothing from DESKTOP reached this Mac."), lost)
+        XCTAssertTrue(lost.contains("UDP port 47631"), lost)
+        XCTAssertTrue(lost.hasSuffix("then choose Try Again."), lost)
+
+        // One that did hear it keeps the card it had.
+        let quiet = StreamSession.lostDetail(pc: "DESKTOP", heardHost: true, port: 47631)
+        XCTAssertTrue(quiet.hasPrefix("No picture from DESKTOP."), quiet)
+        XCTAssertFalse(quiet.contains("47631"), quiet)
+    }
+
+    func testSilenceWithNothingEverHeardIsItsOwnReason() {
+        XCTAssertEqual(MediaClient.silenceReason(datagramsReceived: 0), .neverHeard)
+        XCTAssertEqual(MediaClient.silenceReason(datagramsReceived: 1), .silent)
     }
 
     func testQuitRemembersWhatIsOnScreenOrStillOpening() {

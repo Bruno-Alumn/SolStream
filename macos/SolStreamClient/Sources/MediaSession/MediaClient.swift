@@ -41,8 +41,25 @@ public final class MediaClient {
     /// Called when the session gives up: the host stopped answering.
     public var onEnded: ((EndReason) -> Void)?
 
-    /// Why a stream ended by itself: the host said so, or it went quiet.
-    public enum EndReason: Equatable { case hostEnded, silent }
+    /// Why a stream ended by itself: the host said so, it went quiet, or not
+    /// one datagram from it ever arrived.
+    public enum EndReason: Equatable { case hostEnded, silent, neverHeard }
+
+    /// What five seconds of silence are called. A session that never heard
+    /// the host ended like one that had been streaming and went quiet, and
+    /// the two want different advice: nothing at all arriving, over a control
+    /// connection that works, is most often the media port being blocked.
+    static func silenceReason(datagramsReceived: UInt64) -> EndReason {
+        datagramsReceived == 0 ? .neverHeard : .silent
+    }
+
+    /// Whether a datagram from the host has ever arrived and opened with this
+    /// session's key. Any thread.
+    public var hasHeardHost: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return stats.datagramsReceived > 0
+    }
 
     /// Why `start()` returned false, for words that say what to do: a name
     /// that does not resolve is not an address with no IPv4, and neither is
@@ -767,8 +784,11 @@ public final class MediaClient {
 
             let silentMs = Self.millis(since: heardAt)
             if silentMs > 5000 {
-                Log.error("[media] the host has been silent for 5 s")
-                self.endedByItself(.silent)
+                let reason = Self.silenceReason(datagramsReceived: snapshot.datagramsReceived)
+                Log.error(reason == .neverHeard
+                    ? "[media] nothing from the host on UDP port \(self.port) in 5 s"
+                    : "[media] the host has been silent for 5 s")
+                self.endedByItself(reason)
             }
             if ticks % 5 == 0 { self.onStats?(snapshot) }
         }
