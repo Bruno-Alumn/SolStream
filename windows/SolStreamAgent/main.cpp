@@ -1777,11 +1777,12 @@ bool g_require_auth = true;
 /// start from zero again, with the same RNG stream, and repeat the keys.
 unsigned long long g_media_count = 0;
 
-std::string LoadOrCreateToken() {
+std::string LoadOrCreateToken(bool may_replace) {
     const std::wstring path = LocalDataPath(L"agent.token");
     const size_t slash = path.find_last_of(L'\\');
     return solstream::LoadOrCreateToken(slash == std::wstring::npos ? std::wstring()
-                                                                    : path.substr(0, slash));
+                                                                    : path.substr(0, slash),
+                                        may_replace);
 }
 
 /// The counter as it stood when this machine last opened a media session.
@@ -8244,10 +8245,16 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
 
-    g_token = LoadOrCreateToken();
+    // --print-token only asks: a saved token it cannot decrypt -- in a session
+    // logged on with a key, over SSH, Windows opens nothing sealed for the
+    // account -- is not its to replace. It used to be set aside for a new one,
+    // which the running host refused and then adopted at its next start, with
+    // every paired Mac turned away.
+    g_token = LoadOrCreateToken(!print_token);
     if (print_token) {
         if (g_token.empty()) {
-            std::fputs("Could not read or create the agent token.\n", stderr);
+            std::fputs("Could not read or create the agent token. If SolStream is "
+                       "running, its window on the PC shows it.\n", stderr);
             return 1;
         }
         std::fprintf(stdout, "%s\n", g_token.c_str());

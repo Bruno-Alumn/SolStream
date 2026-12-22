@@ -118,7 +118,7 @@ bool UnprotectToken(const std::string& blob, std::string& token) {
     return true;
 }
 
-std::string LoadOrCreateToken(const std::wstring& folder) {
+std::string LoadOrCreateToken(const std::wstring& folder, bool may_replace) {
     if (folder.empty()) {
         return {};
     }
@@ -126,6 +126,8 @@ std::string LoadOrCreateToken(const std::wstring& folder) {
     const std::wstring plain_path = folder + L"\\" + kPlainName;
 
     std::string blob, token;
+    bool unreadable = false;
+    DWORD why = 0;
     // There but not readable this moment -- a virus scanner holding it -- is
     // not the same as not there: answered as that, a new token would replace
     // it and every paired Mac would have to pair again. Waited on, and then
@@ -153,15 +155,16 @@ std::string LoadOrCreateToken(const std::wstring& folder) {
             return token;
         }
         // Another account's, damaged, or -- after an administrator reset this
-        // account's password -- no longer openable. Not this host's to read,
-        // and kept aside under a name of its own rather than overwritten, in
-        // case it is the account that is wrong.
-        const DWORD why = GetLastError();
-        const std::wstring aside = protected_path + L".unreadable-"
-                                 + std::to_wstring(GetTickCount64());
-        media::Log("[token] could not decrypt the saved pairing token (error %lu); kept it "
-                   "aside and made a new one -- paired Macs will ask for the new token", why);
-        MoveFileExW(protected_path.c_str(), aside.c_str(), 0);
+        // account's password -- no longer openable. Not this host's to read.
+        // Whether it is replaced is decided below, once it is known that this
+        // session can seal a token at all.
+        unreadable = true;
+        why = GetLastError();
+        if (!may_replace) {
+            media::Log("[token] could not decrypt the saved pairing token (error %lu); "
+                       "left as it is", why);
+            return {};
+        }
     }
 
     // A plain token from before: moved in, so this PC's pairings carry over.
@@ -175,7 +178,29 @@ std::string LoadOrCreateToken(const std::wstring& folder) {
             return {};
         }
     }
-    if (ProtectToken(token, blob) && WriteAtomically(protected_path, blob)) {
+    const bool sealed = ProtectToken(token, blob);
+    if (unreadable) {
+        // A session with no DPAPI at all -- one logged on with a key and no
+        // password, as over SSH -- can neither open the blob nor seal another.
+        // The blob is then very likely fine and the session is what is wrong:
+        // setting it aside here cost every pairing the PC had, at the host's
+        // next start, for a copy that was only asked what the token is. Left
+        // where it is, with no token answered, as for a file that is busy.
+        if (!sealed) {
+            media::Log("[token] could not decrypt the saved pairing token (error %lu), nor "
+                       "encrypt one here; not replacing it", why);
+            return {};
+        }
+        // Sealing works and opening does not: the blob is the trouble. Kept
+        // aside under a name of its own rather than overwritten, in case it
+        // is the account that is wrong.
+        const std::wstring aside = protected_path + L".unreadable-"
+                                 + std::to_wstring(GetTickCount64());
+        media::Log("[token] could not decrypt the saved pairing token (error %lu); kept it "
+                   "aside and made a new one -- paired Macs will ask for the new token", why);
+        MoveFileExW(protected_path.c_str(), aside.c_str(), 0);
+    }
+    if (sealed && WriteAtomically(protected_path, blob)) {
         if (had_plain) {
             Shred(plain_path, plain.size());
         }

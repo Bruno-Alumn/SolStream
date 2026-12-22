@@ -2122,8 +2122,25 @@ void TestTokenStore() {
     CHECK(exists(sealed) && !exists(plain));
     CHECK(LoadOrCreateToken(folder) == "fedcba9876543210fedcba9876543210");
 
-    // Damaged: set aside, not read as a token, and a new one made.
+    // Damaged, and only asked what the token is: nothing answered, and the
+    // file, which may be fine in another session, left exactly as it was.
     CHECK(WriteWholeFile(sealed, "damaged"));
+    auto set_aside = [&sealed] {
+        WIN32_FIND_DATAW aside{};
+        HANDLE any = FindFirstFileW((sealed + L".unreadable-*").c_str(), &aside);
+        if (any == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        FindClose(any);
+        return true;
+    };
+    const bool aside_before = set_aside();
+    CHECK(LoadOrCreateToken(folder, false).empty());
+    std::string untouched;
+    CHECK(ReadSmallFile(sealed, 4096, untouched) && untouched == "damaged");
+    CHECK(set_aside() == aside_before && !exists(plain));
+
+    // Damaged: set aside, not read as a token, and a new one made.
     const std::string fresh = LoadOrCreateToken(folder);
     CHECK(IsTokenText(fresh) && fresh != "fedcba9876543210fedcba9876543210");
     WIN32_FIND_DATAW found{};
