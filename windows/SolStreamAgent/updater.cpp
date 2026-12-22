@@ -1068,7 +1068,11 @@ bool PrepareInstaller(const Release& release,
             step(L"Finishing the download already under way.");
         }
         if (waited >= 120000) {
-            error = kUpdateNotSaved;
+            // Not kUpdateNotSaved: nothing is wrong with the drive. The
+            // other download is simply still going, on a slow connection.
+            Log("[update] another download of the update was still running after "
+                "two minutes; not waiting longer");
+            error = "The update is still downloading. Choose Install again in a minute.";
             return false;
         }
         Sleep(250);
