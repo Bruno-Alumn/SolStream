@@ -388,9 +388,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         streaming ?? waitingToOpen
     }
 
+    /// The apps on screen, the one to open again first. Worked out from the
+    /// windows when it is asked, not kept: `streamLink` is set when a stream
+    /// opens and outlives the window it was opened for, so with an app added
+    /// beside it and its own window closed, quitting remembered the app that
+    /// had been closed and the Dock menu left it out as "on screen".
+    ///
+    /// The app the stream was opened for counts while a window of its is
+    /// left, or one with no app of its own -- another program's, which its
+    /// click opened; then each other window's app.
+    /// - Parameter windowLinks: each stream window's app, nil where it has none.
+    static func appsOnScreen(windowLinks: [AppLink?], streamLink: AppLink?) -> [AppLink] {
+        var apps: [AppLink] = []
+        if let streamLink,
+           windowLinks.contains(where: { $0.map { $0.likelySameApp(as: streamLink) } ?? true }) {
+            apps.append(streamLink)
+        }
+        for link in windowLinks.compactMap({ $0 })
+            where !apps.contains(where: { $0.likelySameApp(as: link) }) {
+            apps.append(link)
+        }
+        return apps
+    }
+
+    private var appsOnScreen: [AppLink] {
+        Self.appsOnScreen(windowLinks: appWindows.map(\.link), streamLink: streamLink)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if !commandLineSession, !testMode, !forgotPairings {
-            AppLink.setLast(Self.linkToRemember(streaming: appWindows.isEmpty ? nil : streamLink,
+            AppLink.setLast(Self.linkToRemember(streaming: appsOnScreen.first,
                                                 waitingToOpen: pendingOpen))
         }
         // Synchronous: the process is about to exit and the host needs to see
@@ -463,9 +490,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Whichever window it is: one added beside the first is on screen
         // too, and opened again it was added twice. And the stream's own app
         // with its first window closed is on screen still in the windows it
-        // opened: switching to it would end the stream it is in.
+        // opened: switching to it would end the stream it is in. Those have
+        // no app of their own; a window that has one is another app's, added
+        // beside it, and brought forward it answered a click on this app's
+        // launcher with that other app.
         if let window = (appWindows.first(where: { $0.link?.likelySameApp(as: link) == true })
-            ?? (streamLink?.likelySameApp(as: link) == true ? appWindows.first : nil))?.window {
+            ?? (streamLink?.likelySameApp(as: link) == true
+                ? appWindows.first(where: { $0.link == nil }) : nil))?.window {
             Log.info("[app] \"\(link.name)\" is on screen already; bringing it forward")
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
@@ -3627,7 +3658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let entries = Self.dockOpenEntries(launchers: Self.dockLaunchers(),
                                            last: lastStreamed ?? AppLink.last(),
-                                           streaming: appWindows.isEmpty ? nil : streamLink)
+                                           streaming: appsOnScreen)
         for entry in entries {
             let item = NSMenuItem(title: entry.title, action: #selector(dockOpen(_:)),
                                   keyEquivalent: "")
@@ -3657,11 +3688,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The apps the Dock menu offers to open: the last one opened first, as
     /// Reopen, unless it is among the launchers; then every launcher by name.
-    /// Not the app on screen now, which is there already. Named with its PC
+    /// Not the apps on screen now, which are there already. Named with its PC
     /// where two PCs have an app of the same name.
     static func dockOpenEntries(launchers: [AppLink], last: AppLink?,
-                                streaming: AppLink?) -> [(title: String, link: AppLink)] {
-        let onScreen = { (link: AppLink) in streaming.map { $0.likelySameApp(as: link) } ?? false }
+                                streaming: [AppLink]) -> [(title: String, link: AppLink)] {
+        let onScreen = { (link: AppLink) in streaming.contains { $0.likelySameApp(as: link) } }
         // Each app once, whatever repeats the folder holds.
         var unique: [AppLink] = []
         for link in launchers where !onScreen(link) && !unique.contains(where: { $0.likelySameApp(as: link) }) {
