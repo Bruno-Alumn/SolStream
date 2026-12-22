@@ -896,6 +896,16 @@ void MediaSession::Impl::RunCapture() {
 
 void MediaSession::Impl::SenderLoop() {
     timeBeginPeriod(1);
+    // The PC and its display stay awake for as long as the session runs, as
+    // the Mac's does (StayAwake.swift). Input from the Mac resets Windows'
+    // idle timers, so this only matters to a stream that is watched and not
+    // touched -- a build log, a film in an app that asks for nothing itself:
+    // at the display timeout Windows stopped composing, so no new frame came
+    // and the Mac showed the last one with nothing to say why, and at the
+    // sleep timeout the stream was lost with the PC. The request belongs to
+    // this thread, which lives exactly as long as a session and takes it back
+    // below; Windows drops it with the thread in any case.
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
     // High resolution, or it rounds to the 1 ms tick and pacing degrades to
     // bursts. Windows 10 1803 and later; on anything older this is null and
     // WaitUntil falls back to Sleep(1).
@@ -1037,6 +1047,7 @@ void MediaSession::Impl::SenderLoop() {
         CloseHandle(pacingTimer);
         pacingTimer = nullptr;
     }
+    SetThreadExecutionState(ES_CONTINUOUS);
     timeEndPeriod(1);
 }
 
