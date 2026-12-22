@@ -841,7 +841,17 @@ void MediaSession::Impl::RunCapture() {
         // before the screen goes still is still the picture that goes out. A
         // keyframe being waited for goes now.
         if (current.isNew && !encoder->IdrPending() && Now() < nextDue - slackTicks) {
-            WaitOnTimer(frameTimer, nextDue);
+            // Under a cap, in steps of the session's own slot: a capped slot
+            // is up to a fifth of a second, this wait looks at nothing else,
+            // and a cap lifted during it was only seen -- and the keyframe
+            // only asked for -- when the old slot ran out. Going round reads
+            // the cap again at the top.
+            long long until = nextDue;
+            if (passCap != 0) {
+                until = (std::min)(nextDue,
+                                   Now() + g_frequency.QuadPart / (long long) sessionFps);
+            }
+            WaitOnTimer(frameTimer, until);
             continue;
         }
         lastSerial = current.serial;
