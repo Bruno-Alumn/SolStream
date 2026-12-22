@@ -62,6 +62,9 @@ final class Updater {
         static let lastCheck = "SolStream.update.lastCheck"
         static let lastResult = "SolStream.update.lastResult"
         static let replacedBundle = "SolStream.update.replacedBundle"
+        /// The version and path of an archive "Show download" moved to the
+        /// person's Downloads.
+        static let revealedDownload = "SolStream.update.revealedDownload"
     }
 
     /// Seconds, not a minute: the Mac app is often opened for one stream and
@@ -506,6 +509,18 @@ final class Updater {
             Log.info("[update] \(version) is already downloaded and still verifies")
             return (file, expected)
         }
+        // Or where "Show download" moved it: the next launch looked only in
+        // its own folder, fetched the whole release again, and the next
+        // press put a second copy beside the first.
+        if let revealed = revealedDownload(of: version) {
+            let moved = await Task.detached(priority: .utility) { Self.sha256(of: revealed) }.value
+            if moved == expected {
+                Log.info("[update] \(version) is already downloaded, at \(revealed.path), "
+                         + "and still verifies")
+                return (revealed, expected)
+            }
+            defaults.removeObject(forKey: Key.revealedDownload)
+        }
         // Whole percents only: a byte count per packet would be thousands of
         // trips to the main thread to redraw the same figure.
         var shown = -1
@@ -686,7 +701,18 @@ final class Updater {
     /// For a copy that cannot replace itself: put the download in Downloads,
     /// where somebody installing by hand would look for it, and show it.
     func revealDownload() {
-        guard let downloaded, FileManager.default.fileExists(atPath: downloaded.zip.path) else { return }
+        guard let downloaded else { return }
+        // Gone -- unzipped and binned, or emptied out of Caches -- it is
+        // downloaded again, as the install does, rather than leave the one
+        // button this copy has doing nothing and saying nothing.
+        guard FileManager.default.fileExists(atPath: downloaded.zip.path) else {
+            Log.info("[update] the download of \(downloaded.version) has gone; downloading it again")
+            self.downloaded = nil
+            defaults.removeObject(forKey: Key.revealedDownload)
+            state = .available(downloaded.version)
+            Task { await download() }
+            return
+        }
         var shown = downloaded.zip
         // Moved once; pressed again, it is shown where it already is, not
         // renamed to a "2" beside itself.
@@ -694,19 +720,52 @@ final class Updater {
            downloaded.zip.deletingLastPathComponent().resolvingSymlinksInPath().path
             != folder.resolvingSymlinksInPath().path {
             var destination = folder.appendingPathComponent(downloaded.zip.lastPathComponent)
-            var copy = 2
-            while FileManager.default.fileExists(atPath: destination.path) {
-                destination = folder.appendingPathComponent(
-                    "SolStream-\(downloaded.version)-macOS \(copy).zip")
-                copy += 1
-            }
-            if (try? FileManager.default.moveItem(at: downloaded.zip, to: destination)) != nil {
+            if FileManager.default.fileExists(atPath: destination.path),
+               Self.sha256(of: destination) == downloaded.sha256 {
+                // The same archive, moved there by an earlier run: that one
+                // is shown, and this one is not kept as well.
+                removeIfOurs(downloaded.zip)
                 shown = destination
-                self.downloaded = (downloaded.version, destination, downloaded.sha256)
+            } else {
+                var copy = 2
+                while FileManager.default.fileExists(atPath: destination.path) {
+                    destination = folder.appendingPathComponent(
+                        "SolStream-\(downloaded.version)-macOS \(copy).zip")
+                    copy += 1
+                }
+                if (try? FileManager.default.moveItem(at: downloaded.zip, to: destination)) != nil {
+                    shown = destination
+                }
+            }
+            if shown != downloaded.zip {
+                self.downloaded = (downloaded.version, shown, downloaded.sha256)
+                // So the next launch finds it there. Only what was recorded
+                // here is ever looked for in Downloads: reading that folder
+                // unasked is what macOS asks the person's leave for.
+                defaults.set([downloaded.version, shown.path], forKey: Key.revealedDownload)
             }
         }
         Log.info("[update] showing the download of \(downloaded.version) at \(shown.path)")
         showInFinder([shown])
+    }
+
+    /// Where "Show download" put the archive of `version`, if this updater
+    /// recorded doing so and it is still a file in that folder. What is
+    /// there is hashed against the signed sums before it is used.
+    private func revealedDownload(of version: String) -> URL? {
+        guard let record = defaults.stringArray(forKey: Key.revealedDownload) else { return nil }
+        guard record.count == 2, record[0] == version, let folder = revealFolder else {
+            defaults.removeObject(forKey: Key.revealedDownload)
+            return nil
+        }
+        let file = URL(fileURLWithPath: record[1])
+        guard file.pathExtension == "zip",
+              file.deletingLastPathComponent().resolvingSymlinksInPath().path
+                == folder.resolvingSymlinksInPath().path else {
+            defaults.removeObject(forKey: Key.revealedDownload)
+            return nil
+        }
+        return file
     }
 
     /// The copy an update set aside, deleted now that its replacement is the

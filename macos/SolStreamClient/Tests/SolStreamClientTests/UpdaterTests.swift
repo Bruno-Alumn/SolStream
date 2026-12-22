@@ -770,6 +770,106 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(try installedVersion(target), "1.0.0")
     }
 
+    /// A copy that cannot replace itself, with its download made and shown.
+    @MainActor
+    private func makeUpdaterShowingItsDownload(_ release: Published, target: URL) async throws -> Updater {
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+        guard case .manualInstall = updater.state else {
+            XCTFail("\(updater.state)")
+            return updater
+        }
+        try FileManager.default.createDirectory(at: revealFolder, withIntermediateDirectories: true)
+        updater.showInFinder = { _ in }
+        updater.revealDownload()
+        return updater
+    }
+
+    /// The archive unzipped and binned, or emptied out of Caches: the button
+    /// fetches it again, where it used to do nothing and say nothing.
+    @MainActor
+    func testShowingADownloadThatHasGoneFetchesItAgain() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555],
+                                              ofItemAtPath: target.deletingLastPathComponent().path)
+        let updater = try await makeUpdaterShowingItsDownload(release, target: target)
+        let moved = try XCTUnwrap(updater.downloaded?.zip)
+        try FileManager.default.removeItem(at: moved)
+
+        var shown: [URL] = []
+        updater.showInFinder = { shown += $0 }
+        let requestsBefore = StubProtocol.requests.count
+        updater.revealDownload()
+        XCTAssertTrue(shown.isEmpty, "showed a file that is not there")
+        await waitFor(updater) { if case .manualInstall = $0 { return true } else { return false } }
+        XCTAssertTrue(StubProtocol.requests.dropFirst(requestsBefore)
+            .contains { $0.url?.absoluteString == release.zipAddress })
+        updater.revealDownload()
+        XCTAssertEqual(shown.map(\.path), [revealFolder.appendingPathComponent("SolStream-1.1.0-macOS.zip").path])
+    }
+
+    /// The next launch finds the archive where "Show download" put it: not
+    /// fetched again, and not copied to a "2" beside itself.
+    @MainActor
+    func testADownloadShownByAnEarlierLaunchIsUsedAgain() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555],
+                                              ofItemAtPath: target.deletingLastPathComponent().path)
+        _ = try await makeUpdaterShowingItsDownload(release, target: target)
+
+        let second = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        second.cleanUpAfterUpdate()
+        let requestsBefore = StubProtocol.requests.count
+        await second.check()
+        XCTAssertEqual(second.state, .manualInstall("1.1.0", reason: "Move SolStream to Applications to update it."))
+        XCTAssertFalse(StubProtocol.requests.dropFirst(requestsBefore)
+            .contains { $0.url?.absoluteString == release.zipAddress }, "downloaded the archive again")
+        var shown: [URL] = []
+        second.showInFinder = { shown += $0 }
+        second.revealDownload()
+        let expected = revealFolder.appendingPathComponent("SolStream-1.1.0-macOS.zip").path
+        XCTAssertEqual(shown.map(\.path), [expected])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: revealFolder.path),
+                       ["SolStream-1.1.0-macOS.zip"])
+    }
+
+    /// Nothing recorded -- the defaults were reset, or the archive in
+    /// Downloads is somebody's own -- and the launch fetches again; the
+    /// press then shows the copy already there, when it is the same bytes.
+    @MainActor
+    func testTheSameArchiveAlreadyInDownloadsIsShownNotNumbered() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555],
+                                              ofItemAtPath: target.deletingLastPathComponent().path)
+        try FileManager.default.createDirectory(at: revealFolder, withIntermediateDirectories: true)
+        let there = revealFolder.appendingPathComponent("SolStream-1.1.0-macOS.zip")
+        try release.archive.write(to: there)
+
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+        XCTAssertTrue(StubProtocol.requested(release.zipAddress), "looked in Downloads unasked")
+        var shown: [URL] = []
+        updater.showInFinder = { shown += $0 }
+        updater.revealDownload()
+        XCTAssertEqual(shown.map(\.path), [there.path])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: revealFolder.path),
+                       ["SolStream-1.1.0-macOS.zip"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: downloadsFolder.path), [])
+
+        // Something else under that name is left alone, and numbered beside.
+        try Data("mine".utf8).write(to: there)
+        let other = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await other.check()
+        other.showInFinder = { _ in }
+        other.revealDownload()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: revealFolder.path).sorted(),
+                       ["SolStream-1.1.0-macOS 2.zip", "SolStream-1.1.0-macOS.zip"])
+        XCTAssertEqual(try Data(contentsOf: there), Data("mine".utf8))
+    }
+
     // MARK: - Installing
 
     @MainActor
