@@ -924,6 +924,54 @@ final class GamingCursorTests: XCTestCase {
         XCTAssertFalse(mouse.locked)
     }
 
+    // MARK: - The band a window is resized from
+
+    func testTheResizeBandIsTheSidesAndTheBottom() {
+        let size = CGSize(width: 400, height: 300)
+        func inBand(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            InputCapture.inResizeBand(windowPoint: CGPoint(x: x, y: y), windowSize: size)
+        }
+        XCTAssertTrue(inBand(398, 150))
+        XCTAssertTrue(inBand(2, 150))
+        XCTAssertTrue(inBand(200, 3))
+        XCTAssertTrue(inBand(390, 10), "the corners are wider than the edges")
+        XCTAssertFalse(inBand(200, 150))
+        XCTAssertFalse(inBand(380, 150))
+        XCTAssertFalse(inBand(200, 298), "the title bar is above the top edge")
+    }
+
+    /// A pointer coming in over the edge of a window that can be resized is
+    /// not frozen there, where every left click would resize the window.
+    func testAFollowedGameDoesNotTakeTheMouseOnTheResizeBand() {
+        InputCapture.pointerMode = .gaming
+        let mouse = Mouse(resizable: true)
+        mouse.capture.hostReportsCursorVisibility = true
+        mouse.pointer = nil
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        mouse.pointer = CGPoint(x: 0.5, y: 0.5)
+
+        mouse.hover(at: NSPoint(x: 398, y: 150))
+        XCTAssertFalse(mouse.locked, "the mouse was taken on the window's resize band")
+        mouse.hover(at: NSPoint(x: 200, y: 4))
+        XCTAssertFalse(mouse.locked)
+        XCTAssertEqual(mouse.packets, [], "the game is reading motion: no position either")
+
+        mouse.hover(at: NSPoint(x: 380, y: 150))
+        XCTAssertTrue(mouse.locked, "further in, the mouse is the game's")
+    }
+
+    /// A window that cannot be resized has no such band.
+    func testAWindowThatCannotBeResizedTakesTheMouseAtItsEdge() {
+        InputCapture.pointerMode = .gaming
+        let mouse = Mouse()
+        mouse.capture.hostReportsCursorVisibility = true
+        mouse.pointer = nil
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        mouse.pointer = CGPoint(x: 0.5, y: 0.5)
+        mouse.hover(at: NSPoint(x: 398, y: 150))
+        XCTAssertTrue(mouse.locked)
+    }
+
     // MARK: - The note
 
     func testTheCaptureNoteFitsTheNarrowestWindow() throws {

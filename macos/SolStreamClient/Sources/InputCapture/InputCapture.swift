@@ -545,7 +545,7 @@ public final class InputCapture {
                 // menu does too. Asked of the pointer as it is, which is over
                 // whatever control changed the setting, not the picture.
                 self.apply(self.policy.wantsCapture(after: .reconsider,
-                                                    self.moment(pointerInside: self.pointerIsOverPicture())),
+                                                    self.moment(pointerInside: self.pointerCanBeTaken())),
                            because: "the mouse settings changed")
             }
         }
@@ -571,7 +571,7 @@ public final class InputCapture {
         // A game that already has its cursor hidden gets the mouse back as the
         // window comes forward, as one running on this Mac would -- if the
         // pointer is over the picture. Never after ⌃⌥, until a click.
-        apply(policy.wantsCapture(after: .reconsider, moment(pointerInside: pointerIsOverPicture())),
+        apply(policy.wantsCapture(after: .reconsider, moment(pointerInside: pointerCanBeTaken())),
               because: "the window became key with the PC's cursor hidden")
     }
 
@@ -1913,7 +1913,7 @@ public final class InputCapture {
         // carried past the window's edge or onto the title bar -- the hidden
         // cursor stays frozen there, and every click after goes to whatever
         // is under it: the title bar, another application.
-        let inside = isCapturing && mode == .gaming && pointerIsOverPicture()
+        let inside = isCapturing && mode == .gaming && pointerCanBeTaken()
         apply(policy.wantsCapture(after: .hostCursor(hidden: hidden), moment(pointerInside: inside)),
               because: hidden ? "the PC hid its cursor" : "the PC showed its cursor")
         guard wasHidden, !hidden, isCapturing, !isPointerCaptured, mode == .gaming,
@@ -1978,8 +1978,10 @@ public final class InputCapture {
         // Not over SolStream's own card, though it sits in the picture: a
         // card with a button -- Back to Apps -- had the mouse taken back the
         // moment it moved towards it.
+        // Nor on the band the window is resized from; see `inResizeBand`.
         let inside = pictureUnitPoint(for: event, in: view) != nil
             && isOverOwnUI?(event.locationInWindow) != true
+            && !isInResizeBand(event.locationInWindow, of: view)
         guard policy.wantsCapture(after: isClick ? .click : .pointerMoved,
                                   moment(pointerInside: inside)) else { return false }
         // The key window hears every move, wherever the pointer is -- over
@@ -2025,6 +2027,43 @@ public final class InputCapture {
 
     private func pointerIsOverPicture() -> Bool {
         pointerUnitPoint() != nil
+    }
+
+    /// How far in from the left, right and bottom edges of a window that can
+    /// be resized the mouse is not taken. AppKit's band is about 5 points at
+    /// an edge and wider at the rounded corners.
+    static let resizeBand: CGFloat = 16
+
+    /// Whether a point in a window that can be resized, in the window's own
+    /// coordinates, is where a left press may start a resize.
+    ///
+    /// Capturing freezes the Mac's cursor where it is. Frozen on that band --
+    /// a pointer coming in from the side or up from the Dock is within a step
+    /// of the edge at its first move over the picture -- every left click
+    /// after began a resize of the window instead of reaching the game, and
+    /// the camera stopped while the button was down. So the mouse is not
+    /// taken there: the next move further in takes it. Not the top edge,
+    /// which the title bar lies above.
+    static func inResizeBand(windowPoint: CGPoint, windowSize: CGSize) -> Bool {
+        windowPoint.x < resizeBand || windowPoint.x > windowSize.width - resizeBand
+            || windowPoint.y < resizeBand
+    }
+
+    private func isInResizeBand(_ windowPoint: NSPoint, of view: NSView) -> Bool {
+        guard let window = view.window, window.styleMask.contains(.resizable),
+              !window.styleMask.contains(.fullScreen) else { return false }
+        return Self.inResizeBand(windowPoint: windowPoint, windowSize: window.frame.size)
+    }
+
+    /// Whether the mouse may be taken where the pointer is now: over the
+    /// picture, and not on the band the window is resized from.
+    private func pointerCanBeTaken() -> Bool {
+        guard pointerIsOverPicture() else { return false }
+        // A test says where the pointer is in the picture, not in the window.
+        guard pointerStandIn == nil, let view = targetView, let window = view.window else {
+            return true
+        }
+        return !isInResizeBand(window.convertPoint(fromScreen: NSEvent.mouseLocation), of: view)
     }
 
     /// Where an event falls in the picture, or nil when it is outside it.
