@@ -14,7 +14,7 @@ import DesignSystem
 /// the control with the selected row aligned to it, so choosing a host does not
 /// make the thing you chose appear to jump. NSPopover always anchors with an
 /// arrow beside its target, which cannot express that. A borderless panel can.
-final class HostDropdown: DS.Box {
+final class HostDropdown: DS.Box, NSTextFieldDelegate {
     /// One part of a row's second line: words, or an address or number. The two
     /// are set differently — see `DS.detail` — so the row has to know which is
     /// which rather than being handed one joined string.
@@ -253,6 +253,34 @@ final class HostDropdown: DS.Box {
                      yRadius: DS.Metric.fieldRadius).fill()
     }
 
+    /// ⌘K from the connect window, whatever has the focus there: the list
+    /// opens with the caret in its address field. The chip beside that field
+    /// has always said ⌘K, but the key worked only in a list already open,
+    /// and the control takes focus only with Full Keyboard Access on -- so
+    /// with the system's defaults an address could not be typed without the
+    /// mouse.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard Self.isAddressShortcut(event), let window, window.isKeyWindow,
+              window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor
+        else { return super.performKeyEquivalent(with: event) }
+        return focusAddressField()
+    }
+
+    /// ⌘K and nothing else with it: ⌃⌘K mutes the sound.
+    static func isAddressShortcut(_ event: NSEvent) -> Bool {
+        event.type == .keyDown
+            && event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command
+            && event.charactersIgnoringModifiers?.lowercased() == "k"
+    }
+
+    /// Open the list if it is not, and put the caret in its address field.
+    @discardableResult
+    func focusAddressField() -> Bool {
+        if !isOpen { openList() }
+        guard let panel, let field = manualField else { return false }
+        return panel.makeFirstResponder(field)
+    }
+
     override func keyDown(with event: NSEvent) {
         // Space, ↓ and ↑ open it, as they do a pop-up button. Not Return: that
         // is the default button's, and Connect is what it should press.
@@ -436,6 +464,7 @@ final class HostDropdown: DS.Box {
         field.setAccessibilityLabel("PC address")
         field.target = self
         field.action = #selector(manualCommitted)
+        field.delegate = self
         manualField = field
 
         let chip = DS.Chip("⌘K")
@@ -527,6 +556,33 @@ final class HostDropdown: DS.Box {
         guard !typed.isEmpty else { return }
         selectedAddress = typed
         closeList(commit: true)
+    }
+
+    /// The list's keys while the caret is in its address field. The field's
+    /// editor takes them there, and `handle` never saw them: Escape did
+    /// nothing once an address had been started -- or ⌘K pressed -- and the
+    /// list could be closed only with the mouse.
+    ///
+    /// ↓ and ↑ go back to the rows from an empty field only. With an address
+    /// typed they stay the field's: Return on a row would then choose the
+    /// row, over an address left sitting in the field.
+    func control(_ control: NSControl, textView: NSTextView,
+                 doCommandBy selector: Selector) -> Bool {
+        guard control === manualField else { return false }
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            // The field and its editor go with the list: nothing of them is
+            // touched after this.
+            closeList(commit: false)
+            return true
+        case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
+            guard control.stringValue.isEmpty, let listView, !rows.isEmpty else { return false }
+            panel?.makeFirstResponder(listView)
+            applyHighlight()
+            return true
+        default:
+            return false
+        }
     }
 
     private func closeList(commit: Bool) {

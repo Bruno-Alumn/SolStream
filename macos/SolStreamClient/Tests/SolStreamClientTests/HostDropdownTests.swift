@@ -151,4 +151,100 @@ final class HostDropdownTests: XCTestCase {
         XCTAssertEqual(field.stringValue, "")
         XCTAssertNil(field.currentEditor())
     }
+    // MARK: - Keys in the address field
+
+    /// Escape with the caret in the address field closes the list and
+    /// chooses nothing: the field's editor took the key, and the list could
+    /// only be closed with the mouse.
+    func testEscapeInTheAddressFieldClosesTheList() throws {
+        let (dropdown, _) = makeDropdown()
+        dropdown.setSelection(address: "192.168.1.20", name: nil, detail: [], dotState: .live)
+        var picked: [String] = []
+        dropdown.onPick = { picked.append($0) }
+        let (_, field) = try typeIntoTheList(dropdown, "10.0")
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertNil(dropdown.listWindow, "the list is still open")
+        XCTAssertTrue(picked.isEmpty)
+        XCTAssertEqual(dropdown.selectedAddress, "192.168.1.20", "the half-typed address was taken")
+    }
+
+    /// ↓ and ↑ in the empty field go back to the rows, where Return chooses
+    /// the highlighted one. With an address typed they are the field's.
+    func testTheArrowsLeaveAnEmptyAddressFieldForTheRows() throws {
+        let (dropdown, _) = makeDropdown()
+        var picked: [String] = []
+        dropdown.onPick = { picked.append($0) }
+        let (panel, field) = try typeIntoTheList(dropdown, "10")
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        let up = #selector(NSResponder.moveUp(_:))
+
+        XCTAssertFalse(dropdown.control(field, textView: editor, doCommandBy: up))
+        XCTAssertNotNil(field.currentEditor(), "an address being typed keeps the caret")
+
+        editor.selectAll(nil)
+        editor.deleteBackward(nil)
+        XCTAssertTrue(dropdown.control(field, textView: editor, doCommandBy: up))
+        XCTAssertTrue(panel.firstResponder === panel.contentView, "the rows have the keys again")
+        panel.contentView?.keyDown(with: returnKey(in: panel))
+        XCTAssertEqual(picked, ["192.168.1.20"])
+    }
+
+    /// Return and the rest are still the field's own.
+    func testOtherKeysInTheAddressFieldAreLeftToIt() throws {
+        let (dropdown, _) = makeDropdown()
+        let (_, field) = try typeIntoTheList(dropdown, "10.0")
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        for selector in [#selector(NSResponder.insertNewline(_:)),
+                         #selector(NSResponder.deleteBackward(_:)),
+                         #selector(NSResponder.moveLeft(_:))] {
+            XCTAssertFalse(dropdown.control(field, textView: editor, doCommandBy: selector))
+        }
+        XCTAssertNotNil(dropdown.listWindow)
+    }
+
+    // MARK: - ⌘K
+
+    private func key(_ characters: String, _ flags: NSEvent.ModifierFlags, in window: NSWindow) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                         windowNumber: window.windowNumber, context: nil, characters: characters,
+                         charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 40)!
+    }
+
+    /// ⌘K alone is the address field's; ⌃⌘K is Mute Sound, and a plain k is
+    /// a letter.
+    func testOnlyCommandKIsTheAddressShortcut() {
+        let (_, window) = makeDropdown()
+        XCTAssertTrue(HostDropdown.isAddressShortcut(key("k", .command, in: window)))
+        XCTAssertTrue(HostDropdown.isAddressShortcut(key("K", [.command, .capsLock], in: window)))
+        XCTAssertFalse(HostDropdown.isAddressShortcut(key("k", [.command, .control], in: window)))
+        XCTAssertFalse(HostDropdown.isAddressShortcut(key("k", [.command, .shift], in: window)))
+        XCTAssertFalse(HostDropdown.isAddressShortcut(key("k", [.command, .option], in: window)))
+        XCTAssertFalse(HostDropdown.isAddressShortcut(key("k", [], in: window)))
+        XCTAssertFalse(HostDropdown.isAddressShortcut(key("j", .command, in: window)))
+    }
+
+    /// What ⌘K does from the connect window: the list open, and the caret
+    /// in its address field. Again with the list open, it only moves there.
+    func testTheShortcutOpensTheListInItsAddressField() throws {
+        let (dropdown, _) = makeDropdown()
+        XCTAssertNil(dropdown.listWindow)
+        XCTAssertTrue(dropdown.focusAddressField())
+        let panel = try XCTUnwrap(dropdown.listWindow)
+        let field = try XCTUnwrap(find(DS.Field.self, in: panel.contentView))
+        XCTAssertNotNil(field.currentEditor(), "the caret is not in the address field")
+
+        XCTAssertTrue(dropdown.focusAddressField())
+        XCTAssertTrue(dropdown.listWindow === panel, "not opened a second time")
+    }
+
+    /// A window that is not in front leaves the key alone: the shortcut is
+    /// for the window the person is typing in.
+    func testAWindowBehindLeavesTheShortcutAlone() {
+        let (dropdown, window) = makeDropdown()
+        XCTAssertFalse(window.isKeyWindow)
+        XCTAssertFalse(dropdown.performKeyEquivalent(with: key("k", .command, in: window)))
+        XCTAssertNil(dropdown.listWindow)
+    }
 }
