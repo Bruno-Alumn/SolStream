@@ -90,39 +90,47 @@ public enum VideoNAL {
 
     /// Split an Annex-B byte stream into NAL units, dropping the start codes.
     /// The ranges are indices into `data` itself, so nothing is copied.
+    ///
+    /// A start code is 00 00 01, or 00 00 00 01 when the byte before it is a
+    /// zero that no earlier start code has used. Found by looking for the 01
+    /// with `memchr` and checking the bytes before it: this runs over every
+    /// picture, and asking each byte in turn whether a start code began there
+    /// cost ten times as much.
     public static func splitAnnexB(_ data: Data) -> [Range<Int>] {
         let base = data.startIndex
         return data.withUnsafeBytes { bytes -> [Range<Int>] in
             var units: [Range<Int>] = []
             let count = bytes.count
-            guard count > 4 else { return units }
+            guard count > 4, let start = bytes.baseAddress else { return units }
 
-            /// Returns the length of the start code at `index`, or 0.
-            func startCodeLength(at index: Int) -> Int {
-                guard index + 3 <= count else { return 0 }
-                if bytes[index] == 0 && bytes[index + 1] == 0 {
-                    if bytes[index + 2] == 1 { return 3 }
-                    if index + 4 <= count && bytes[index + 2] == 0 && bytes[index + 3] == 1 { return 4 }
+            /// The first start code that begins at or after `from`: where it
+            /// begins, and where the unit after it does.
+            func nextStartCode(from: Int) -> (begin: Int, end: Int)? {
+                var search = from + 2
+                while search < count {
+                    guard let hit = memchr(start + search, 1, count - search) else { return nil }
+                    let one = start.distance(to: UnsafeRawPointer(hit))
+                    if bytes[one - 1] == 0 && bytes[one - 2] == 0 {
+                        let four = one - 3 >= from && bytes[one - 3] == 0
+                        return (four ? one - 3 : one - 2, one + 1)
+                    }
+                    search = one + 1
                 }
-                return 0
+                return nil
             }
 
-            var index = 0
-            // Skip to the first start code.
-            while index < count, startCodeLength(at: index) == 0 { index += 1 }
-
-            while index < count {
-                let prefix = startCodeLength(at: index)
-                guard prefix > 0 else { break }
-                let nalStart = index + prefix
-                var nalEnd = nalStart
-                while nalEnd < count, startCodeLength(at: nalEnd) == 0 { nalEnd += 1 }
-                if nalEnd > nalStart {
-                    units.append((base + nalStart)..<(base + nalEnd))
+            guard var code = nextStartCode(from: 0) else { return units }
+            while true {
+                let nalStart = code.end
+                guard let next = nextStartCode(from: nalStart) else {
+                    if count > nalStart { units.append((base + nalStart)..<(base + count)) }
+                    return units
                 }
-                index = nalEnd
+                if next.begin > nalStart {
+                    units.append((base + nalStart)..<(base + next.begin))
+                }
+                code = next
             }
-            return units
         }
     }
 }
