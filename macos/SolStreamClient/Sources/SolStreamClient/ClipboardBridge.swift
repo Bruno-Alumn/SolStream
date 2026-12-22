@@ -77,13 +77,19 @@ final class ClipboardBridge {
         var readImage: (_ sequence: Int, _ completion: @escaping (Data?) -> Void) -> Void
         /// A PNG onto the host's clipboard; the sequence that made.
         var writeImage: (_ png: Data, _ completion: @escaping (Int?) -> Void) -> Void
+        /// Which PC this is, as the person named it. What a bridge learned
+        /// of a PC's clipboard is passed to the next bridge only for the
+        /// same name; with none, nothing is passed on.
+        var name: String?
 
         init(read: @escaping (Int?, @escaping (AgentConnection.RemoteClipboard?) -> Void) -> Void,
              write: @escaping (String, @escaping (Int?) -> Void) -> Void,
              readImage: @escaping (Int, @escaping (Data?) -> Void) -> Void = { $1(nil) },
              writeImage: @escaping (Data, @escaping (Int?) -> Void) -> Void = { $1(nil) },
              writeRich: ((String, AgentConnection.RichText,
-                          @escaping (Int?) -> Void) -> Void)? = nil) {
+                          @escaping (Int?) -> Void) -> Void)? = nil,
+             name: String? = nil) {
+            self.name = name
             self.read = read
             self.write = write
             self.writeRich = writeRich
@@ -96,7 +102,8 @@ final class ClipboardBridge {
                       write: { agent.setClipboard($0, completion: $1) },
                       readImage: { agent.clipboardImage(sequence: $0, completion: $1) },
                       writeImage: { agent.setClipboardImage($0, completion: $1) },
-                      writeRich: { agent.setClipboard($0, rich: $1, completion: $2) })
+                      writeRich: { agent.setClipboard($0, rich: $1, completion: $2) },
+                      name: agent.hostName)
         }
     }
 
@@ -105,13 +112,16 @@ final class ClipboardBridge {
 
     private var timer: Timer?
     private var lastLocalChangeCount: Int {
-        didSet { Self.handledChangeCounts[pasteboard.name] = lastLocalChangeCount }
+        didSet {
+            Self.handledChangeCounts[pasteboard.name] = lastLocalChangeCount
+            remember()
+        }
     }
     /// The Mac copy the last bridge on each pasteboard had dealt with. A
     /// bridge is built for every stream, every Switch App and every Retry;
     /// see `init`.
     private static var handledChangeCounts: [NSPasteboard.Name: Int] = [:]
-    private var lastRemoteSequence: Int?
+    private var lastRemoteSequence: Int? { didSet { remember() } }
     /// The last value this bridge put on either clipboard, while both still
     /// hold it. An echo of it is ours, not the user's. Kept in the Mac's line
     /// endings, so the PC's copy of the same text is recognised as the same.
@@ -120,14 +130,14 @@ final class ClipboardBridge {
     /// password, an image, a copy made while sync was off. Kept, it would turn
     /// away the same text copied again, and the paste would get what the
     /// other machine has instead.
-    private var lastSyncedText: String?
+    private var lastSyncedText: String? { didSet { remember() } }
     /// The same for a picture, by its PNG's digest. At most one of the two is
     /// set: each is what both clipboards hold.
-    private var lastSyncedImage: String?
+    private var lastSyncedImage: String? { didSet { remember() } }
     /// The picture this bridge has just put on the PC's clipboard, until the
     /// host next answers a read: the Mac copy it was, and the sequence the
     /// host gave for it. See `isEchoOfPushedPicture`.
-    private var pushedPicture: (changeCount: Int, sequence: Int)?
+    private var pushedPicture: (changeCount: Int, sequence: Int)? { didSet { remember() } }
     /// The host sequence whose picture failed to come once and was asked for
     /// again; see `pullImage`.
     private var retriedImageSequence: Int?
@@ -140,7 +150,37 @@ final class ClipboardBridge {
     private var syncAgain = false
     /// The next answer from the host is a baseline to remember, not a change
     /// to copy over.
-    private var adoptsRemoteBaseline = false
+    private var adoptsRemoteBaseline = false { didSet { remember() } }
+
+    /// What a running bridge knows of the PC's clipboard, for the next bridge
+    /// on the same pasteboard and the same PC; see `init`.
+    private struct Carried {
+        let host: String
+        /// The Mac copy it goes with.
+        let changeCount: Int
+        let sequence: Int
+        let text: String?
+        let image: String?
+        let pushedPicture: (changeCount: Int, sequence: Int)?
+    }
+    /// In memory only, as `handledChangeCounts` is.
+    private static var carried: [NSPasteboard.Name: Carried] = [:]
+
+    /// Keep what this bridge knows for the next one. Only while running: one
+    /// that is stopped has sync off or is being replaced, and an answer that
+    /// reaches it then is not what the next bridge starts from. And only a
+    /// sequence that has been looked at: one still to be adopted as a
+    /// baseline says nothing of what the Mac holds.
+    private func remember() {
+        guard isRunning, let name = host.name else { return }
+        guard let sequence = lastRemoteSequence, !adoptsRemoteBaseline else {
+            Self.carried[pasteboard.name] = nil
+            return
+        }
+        Self.carried[pasteboard.name] = Carried(
+            host: name, changeCount: lastLocalChangeCount, sequence: sequence,
+            text: lastSyncedText, image: lastSyncedImage, pushedPicture: pushedPicture)
+    }
     /// Whether a Mac copy may go to the PC right now: one of the stream's
     /// windows has the keyboard.
     private let mayPush: () -> Bool
@@ -256,6 +296,24 @@ final class ClipboardBridge {
             self.adoptsRemoteBaseline = true
         } else {
             self.lastLocalChangeCount = pasteboard.changeCount
+            // Nothing copied here since the last bridge, and the same PC:
+            // this one goes on from where that one was. Starting from
+            // nothing, its first read was answered in full whether or not
+            // the PC had copied anything, and written over the Mac's
+            // clipboard: files, a password or a picture too big to send, all
+            // rightly kept here, became the text the PC had held all along
+            // at every Switch App and Retry; a copy that had crossed was
+            // replaced by its own round trip, plain text and little else;
+            // and a picture from the PC was fetched whole again. Asked from
+            // the sequence the last bridge saw, the PC answers "unchanged"
+            // unless something was copied there since.
+            if let name = host.name, let carried = Self.carried[pasteboard.name],
+               carried.host == name, carried.changeCount == pasteboard.changeCount {
+                self.lastRemoteSequence = carried.sequence
+                self.lastSyncedText = carried.text
+                self.lastSyncedImage = carried.image
+                self.pushedPicture = carried.pushedPicture
+            }
             noteFilesAtBaseline()
         }
         Self.handledChangeCounts[pasteboard.name] = self.lastLocalChangeCount
@@ -302,6 +360,8 @@ final class ClipboardBridge {
             lastSyncedText = nil
             lastSyncedImage = nil
             pushedPicture = nil
+            // Nor does the next bridge go on from before sync was off.
+            Self.carried[pasteboard.name] = nil
         }
         schedule(every: Self.idleInterval)
         Log.info("[clipboard] syncing with the host")
@@ -313,6 +373,7 @@ final class ClipboardBridge {
     /// with it off.
     func forgetHandledCopies() {
         Self.handledChangeCounts[pasteboard.name] = nil
+        Self.carried[pasteboard.name] = nil
     }
 
     func stop() {

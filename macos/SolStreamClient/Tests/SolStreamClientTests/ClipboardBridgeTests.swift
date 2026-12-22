@@ -16,6 +16,8 @@ final class ClipboardBridgeTests: XCTestCase {
         var richWrites: [AgentConnection.RichText] = []
         var imageReads: [Int] = []
         var imageWrites: [Data] = []
+        /// Which PC it is; with none, a bridge passes nothing to the next.
+        var name: String?
         private var pendingReads: [(AgentConnection.RemoteClipboard?) -> Void] = []
         private var pendingWrites: [(Int?) -> Void] = []
         private var pendingImageReads: [(Data?) -> Void] = []
@@ -43,7 +45,8 @@ final class ClipboardBridgeTests: XCTestCase {
                     self.writes.append(text)
                     self.richWrites.append(rich)
                     self.pendingWrites.append(completion)
-                })
+                },
+                name: name)
         }
 
         var isWaiting: Bool {
@@ -832,6 +835,192 @@ final class ClipboardBridgeTests: XCTestCase {
         fake.answerRead(text: "copied on the PC", sequence: 9)
         settle()
         XCTAssertEqual(pasteboard.string(forType: .string), "copied on the PC")
+    }
+
+    // MARK: - From one bridge to the next
+
+    private func copyFilesOnTheMac() {
+        pasteboard.clearContents()
+        let item = NSPasteboardItem()
+        item.setString("file:///Users/someone/report.pdf", forType: .fileURL)
+        item.setString("report.pdf", forType: .string)
+        pasteboard.writeObjects([item])
+    }
+
+    /// The first bridge of these tests: the PC's text has come over at
+    /// sequence 3.
+    private func bringThePCsTextOver() {
+        fake.name = "office-pc"
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        fake.answerRead(text: "old PC text", sequence: 3)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "old PC text")
+    }
+
+    /// Files copied on the Mac stay on the Mac. Switch App or Retry builds a
+    /// new bridge, whose first read used to be answered in full and written
+    /// over them, though the PC had copied nothing.
+    func testFilesKeptOnTheMacAreNotOverwrittenByTheNextBridge() {
+        bringThePCsTextOver()
+        copyFilesOnTheMac()
+        streamHasKeyboard = true
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes, [])
+        fake.answerRead(sequence: 3, unchanged: true)
+        settle()
+        bridge.stop()
+
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 3, "the new bridge asked for the PC's clipboard in full")
+        fake.answerRead(sequence: 3, unchanged: true)
+        settle()
+        XCTAssertEqual(pasteboard.types?.contains(.fileURL), true)
+
+        // What the PC copies after that comes over, as within one bridge.
+        bridge.syncNow()
+        fake.answerRead(text: "copied on the PC later", sequence: 4)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "copied on the PC later")
+    }
+
+    /// The same for a password, which is kept here at the next tick whether
+    /// or not the stream has the keyboard.
+    func testAPasswordKeptOnTheMacIsNotOverwrittenByTheNextBridge() {
+        bringThePCsTextOver()
+        copyAPasswordOnTheMac("hunter2")
+        bridge.syncNow()
+        settle()
+        bridge.stop()
+
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 3)
+        fake.answerRead(sequence: 3, unchanged: true)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "hunter2")
+        XCTAssertEqual(fake.writes, [])
+    }
+
+    /// A Mac copy that crossed is still the Mac's own, with every flavour it
+    /// had, after the next bridge reads its text back from the PC -- even when
+    /// the first was stopped before it learned the number the PC ended on.
+    func testACopyThatCrossedKeepsItsFlavoursUnderTheNextBridge() {
+        let flavour = NSPasteboard.PasteboardType("com.example.cells")
+        fake.name = "office-pc"
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        pasteboard.clearContents()
+        pasteboard.setString("a\tb", forType: .string)
+        pasteboard.setData(Data([1, 2, 3]), forType: flavour)
+        let copied = pasteboard.changeCount
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes, ["a\tb"])
+        fake.answerWrite(sequence: 4)
+        settle()
+        bridge.stop()
+
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 4)
+        fake.answerRead(text: "a\tb", sequence: 5)
+        settle()
+        XCTAssertEqual(pasteboard.changeCount, copied, "its own text was written over it")
+        XCTAssertEqual(pasteboard.data(forType: flavour), Data([1, 2, 3]))
+    }
+
+    /// A picture from the PC, already here, is not fetched again by every
+    /// bridge after the one that brought it.
+    func testAPCPictureAlreadyHereIsNotFetchedAgainByTheNextBridge() {
+        fake.name = "office-pc"
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        fake.answerRead(sequence: 7, hasImage: true)
+        settle()
+        let picture = png()
+        fake.answerImageRead(picture)
+        settle()
+        let brought = pasteboard.changeCount
+        bridge.stop()
+
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 7)
+        fake.answerRead(sequence: 7, unchanged: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [7])
+        XCTAssertEqual(pasteboard.changeCount, brought)
+    }
+
+    /// A picture sent just before the bridge was replaced: the next one
+    /// knows the PC's report of it for what it is.
+    func testAPictureSentUnderTheLastBridgeIsNotBroughtBackByTheNext() {
+        fake.name = "office-pc"
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        pasteboard.clearContents()
+        pasteboard.setData(png(), forType: .png)
+        bridge.syncNow()
+        fake.answerImageWrite(sequence: 4)
+        settle()
+        bridge.stop()
+
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 4)
+        fake.answerRead(sequence: 5, hasImage: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [])
+    }
+
+    /// Another PC's numbers mean nothing here: its clipboard comes over as
+    /// a first stream's does.
+    func testWhatWasLearnedOfOnePCIsNotUsedForAnother() {
+        bringThePCsTextOver()
+        bridge.stop()
+
+        fake.name = "den-pc"
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, .some(nil))
+        fake.answerRead(text: "the other PC's text", sequence: 3)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "the other PC's text")
+    }
+
+    /// Sync turned off and on again: nothing from before it was off is
+    /// passed on, as nothing is within the bridge that was resumed.
+    func testNothingIsPassedOnAcrossSyncBeingOff() {
+        bringThePCsTextOver()
+        bridge.stop()
+        bridge.forgetHandledCopies()
+
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, .some(nil))
+        fake.answerRead(text: "copied on the PC", sequence: 9)
+        settle()
+
+        // And a bridge resumed mid-stream passes on only what it sees after.
+        bridge.stop()
+        bridge.start(resuming: true)
+        bridge.stop()
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, .some(nil))
     }
 
     func testAPCPictureComesToTheMac() {
