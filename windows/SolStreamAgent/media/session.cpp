@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <mstcpip.h>
+#include <iphlpapi.h>
 
 #include "capture.h"
 #include "encoder.h"
@@ -12,6 +13,7 @@
 #include "log.h"
 #include "overflow_gate.h"
 #include "receive_errors.h"
+#include "video_payload.h"
 
 // The Windows SDK's mstcpip.h has it; mingw's, which only checks the syntax
 // here, does not.
@@ -43,6 +45,7 @@ static_assert(solstream::media::kWsaTimedOut == WSAETIMEDOUT);
 #include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfuuid.lib")
 #pragma comment(lib, "strmiids.lib")
@@ -86,8 +89,28 @@ HMONITOR MonitorByDevice(const std::wstring& device) {
     return search.found;
 }
 
-constexpr int kVideoHeader = 16;
-constexpr int kVideoPayload = smt::kMaxPlaintext - kVideoHeader;   // 1432
+// video_payload.h has no Windows in it, so its numbers are checked here.
+static_assert(kMaxVideoPayload == smt::kMaxPlaintext - kVideoHeader);
+static_assert(kVideoDatagramOverhead == 28 + smt::kOverhead + kVideoHeader);
+
+/// The MTU of the interface Windows would send to `to` through, or 0 when it
+/// cannot be told.
+unsigned long InterfaceMtuTowards(const sockaddr_in& to) {
+    sockaddr_in destination = to;
+    DWORD index = 0;
+    if (GetBestInterfaceEx((sockaddr*) &destination, &index) != NO_ERROR) {
+        return 0;
+    }
+    MIB_IPINTERFACE_ROW row;
+    InitializeIpInterfaceEntry(&row);
+    row.Family = AF_INET;
+    row.InterfaceIndex = index;
+    if (GetIpInterfaceEntry(&row) != NO_ERROR) {
+        return 0;
+    }
+    return row.NlMtu;
+}
+
 constexpr size_t kSendQueueDepth = 24;
 /// Silence from the client for this long ends the session. Without it a Mac
 /// that goes away leaves an encoder running and a window being captured, with
@@ -203,6 +226,10 @@ struct MediaSession::Impl {
     std::atomic<unsigned> rateCap{0};
     long long nextSlot = 0;
     double ticksPerByte = 0;
+    /// The picture bytes in one video datagram; see video_payload.h. Written
+    /// by the receive thread when it learns where the client is, read by the
+    /// sender for each picture.
+    std::atomic<int> videoPayload{kMaxVideoPayload};
 
     std::atomic<uint64_t> datagramsSent{0}, bytesSent{0};
     std::atomic<uint64_t> picturesSent{0}, picturesDropped{0};
@@ -418,10 +445,13 @@ void MediaSession::Impl::SendPicture(const Picture& picture) {
     const long long now = Now();
     if (nextSlot < now) { nextSlot = now; }
 
+    // One size for the whole picture. Never more than the plaintext buffer
+    // below has room for, whatever was stored.
+    const size_t payload = (size_t) (std::clamp)(videoPayload.load(), kMinVideoPayload,
+                                                 kMaxVideoPayload);
     unsigned char plaintext[smt::kMaxPlaintext];
-    for (size_t offset = 0; offset < size; offset += kVideoPayload) {
-        const size_t chunk = size - offset < (size_t) kVideoPayload
-                                 ? size - offset : (size_t) kVideoPayload;
+    for (size_t offset = 0; offset < size; offset += payload) {
+        const size_t chunk = size - offset < payload ? size - offset : payload;
         plaintext[0] = smt::kTypeVideo;
         unsigned char flags = 0;
         if (offset == 0) { flags |= smt::kFlagFrameStart; }
@@ -1215,16 +1245,29 @@ void MediaSession::Impl::ReceiveLoop() {
         // that merely arrived. A host that starts sending video to whatever
         // address spoke to it first is a reflector.
         bool firstContact = false;
+        bool peerChanged = false;
         {
             std::lock_guard<std::mutex> guard(peerLock);
             if (!havePeer || (newest && (from.sin_addr.s_addr != peer.sin_addr.s_addr
                                          || from.sin_port != peer.sin_port))) {
                 firstContact = !havePeer;
+                peerChanged = true;
                 peer = from;
                 havePeer = true;
                 char who[64] = {};
                 inet_ntop(AF_INET, &from.sin_addr, who, sizeof(who));
                 Log("[media] client at %s:%u", who, ntohs(from.sin_port));
+            }
+        }
+        if (peerChanged) {
+            // Video fragments that fit the interface this client is reached
+            // through, looked up here because this is where the address is
+            // learned, and again whenever it moves; see video_payload.h.
+            const unsigned long mtu = InterfaceMtuTowards(from);
+            const int payload = VideoPayloadForMtu(mtu);
+            if (videoPayload.exchange(payload) != payload) {
+                Log("[media] the interface to the client has an MTU of %lu; "
+                    "video in %d-byte fragments", mtu, payload);
             }
         }
         if (firstContact) {
@@ -1412,6 +1455,8 @@ bool MediaSession::Start(const unsigned char* okm, const MediaConfig& config,
     // shows nothing.
     s.rateCap.store(0);
     s.nextSlot = s.startedAt;
+    // The 1500-byte fragment until the client's address is known.
+    s.videoPayload.store(kMaxVideoPayload);
     // Pace at twice the encoder's target. Metering at exactly the bitrate makes
     // every IDR late by construction, and metering at line rate is what loses
     // their fragments.

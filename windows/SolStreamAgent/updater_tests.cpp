@@ -60,6 +60,7 @@
 #include "media/receive_errors.h"
 #include "media/smt.h"
 #include "media/video_codec.h"
+#include "media/video_payload.h"
 #include "quit_app.h"
 #include "links.h"
 #include "send_to_mac.h"
@@ -2830,6 +2831,31 @@ void TestFeedLedgerAcrossPasses() {
     CHECK(third.NextFrameId() == 302);
 }
 
+// The picture bytes in one video datagram, for the interface's MTU.
+void TestVideoPayload() {
+    using namespace media;
+    // What every host before this sent, and what smt.h has room for.
+    static_assert(kMaxVideoPayload == 1432);
+    static_assert(kMaxVideoPayload == smt::kMaxPlaintext - kVideoHeader);
+    static_assert(kVideoDatagramOverhead == 28 + smt::kOverhead + kVideoHeader);
+    // Ethernet and Wi-Fi are unchanged, and so is an MTU nobody could read.
+    CHECK(VideoPayloadForMtu(1500) == 1432);
+    CHECK(VideoPayloadForMtu(0) == 1432);
+    // Tailscale: the whole datagram is one 1280-byte packet.
+    CHECK(VideoPayloadForMtu(1280) == 1212);
+    CHECK(VideoPayloadForMtu(1280) + kVideoDatagramOverhead == 1280);
+    CHECK(VideoPayloadForMtu(1499) == 1431);
+    // Never more than the plaintext holds: jumbo frames, and loopback's
+    // 4294967295.
+    CHECK(VideoPayloadForMtu(9000) == 1432);
+    CHECK(VideoPayloadForMtu(0xFFFFFFFFul) == 1432);
+    // And never less than IPv4's 576, whatever an interface claims.
+    CHECK(VideoPayloadForMtu(576) == 508);
+    CHECK(VideoPayloadForMtu(577) == 509);
+    CHECK(VideoPayloadForMtu(68) == 508);
+    CHECK(VideoPayloadForMtu(1) == 508);
+}
+
 void TestOverflowGate() {
     using Gate = media::OverflowGate;
     {
@@ -5482,6 +5508,7 @@ int wmain(int argc, wchar_t** argv) {
     TestFeedLedger();
     TestFeedLedgerAcrossPasses();
     TestOverflowGate();
+    TestVideoPayload();
     TestTakeoverProof();
     TestClientId();
     TestDecideTakeover();
