@@ -430,6 +430,9 @@ public final class InputCapture {
     /// axis. A trackpad reports fractions of a point, and rounding each event
     /// on its own threw slow scrolls away entirely.
     private var scrollResidual = CGPoint.zero
+    /// ⇧⌃⌥⌘ as they were when the fingers last scrolled; see
+    /// `coastGoesOn`. Nil until a scroll with fingers on it has been seen.
+    private var scrollModifiers: NSEvent.ModifierFlags?
     /// What a pinch has moved since its last whole notch; see `pinchUnits`.
     private var pinchResidual: CGFloat = 0
 
@@ -585,6 +588,7 @@ public final class InputCapture {
         releaseHeldInput()
         removeMonitors()
         scrollResidual = .zero
+        scrollModifiers = nil
         pinchResidual = 0
     }
 
@@ -1703,6 +1707,11 @@ public final class InputCapture {
         // the lock screen or a menu is still down on the PC, and every
         // scroll after it would be Ctrl+wheel -- a zoom.
         syncModifiers(to: event.modifierFlags)
+        let coast = Self.coastGoesOn(phase: event.phase, momentumPhase: event.momentumPhase,
+                                     modifiers: event.modifierFlags, scrolledWith: scrollModifiers)
+        scrollModifiers = coast.scrolledWith
+        // Dropped whole: what it would have left over is not carried either.
+        guard coast.sends else { return }
         // macOS turns Shift and a mouse wheel into a horizontal scroll before
         // the app sees it. Windows leaves that to the app -- a game's sprint
         // and weapon wheel, a spreadsheet's own Shift+wheel -- so a wheel's
@@ -1721,6 +1730,36 @@ public final class InputCapture {
         scrollResidual = wheel.residual
         if wheel.vertical != 0 { emit(SMTInput.scroll(amount: wheel.vertical)) }
         if wheel.horizontal != 0 { emit(SMTInput.horizontalScroll(amount: wheel.horizontal)) }
+    }
+
+    /// The modifiers that change what a turn of the wheel means on the PC.
+    static let scrollModifierKeys: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
+
+    /// Whether a scroll event is sent, and the modifiers the fingers last
+    /// scrolled with, for the next one.
+    ///
+    /// A trackpad or a Magic Mouse goes on scrolling after the fingers have
+    /// left it, and macOS stamps each of those events with the modifiers held
+    /// as it is made, not as the scroll began. Flick a page and reach for ⌘F
+    /// while it coasts, and the rest of the coast reached the PC as Ctrl and
+    /// the wheel: a zoom, several steps of it. So a coast is sent only while
+    /// ⇧⌃⌥⌘ are as they were when the fingers left; pressing or letting go of
+    /// one ends it, as far as the PC is concerned.
+    ///
+    /// A coast whose scroll was never seen -- begun before the window had the
+    /// keyboard -- is measured against its own first event. A wheel mouse has
+    /// neither phase, and every notch of it is sent.
+    static func coastGoesOn(phase: NSEvent.Phase, momentumPhase: NSEvent.Phase,
+                            modifiers: NSEvent.ModifierFlags,
+                            scrolledWith: NSEvent.ModifierFlags?)
+        -> (sends: Bool, scrolledWith: NSEvent.ModifierFlags?) {
+        let held = modifiers.intersection(scrollModifierKeys)
+        if !phase.isEmpty { return (true, held) }
+        guard !momentumPhase.isEmpty else { return (true, scrolledWith) }
+        let before = scrolledWith ?? held
+        // Over, and the next coast may be one whose scroll is not seen.
+        let over = momentumPhase.contains(.ended) || momentumPhase.contains(.cancelled)
+        return (held == before, over ? nil : before)
     }
 
     // MARK: - Following the host's cursor

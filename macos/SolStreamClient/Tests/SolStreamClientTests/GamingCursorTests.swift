@@ -741,6 +741,76 @@ final class GamingCursorTests: XCTestCase {
         XCTAssertEqual(mouse.packets, [.abs(400, 300)])
     }
 
+    // MARK: - A scroll that coasts
+
+    private typealias Flags = NSEvent.ModifierFlags
+
+    func testACoastEndsWhenAModifierChanges() {
+        func coast(_ momentum: NSEvent.Phase, _ modifiers: Flags, after: Flags?)
+            -> (sends: Bool, scrolledWith: Flags?) {
+            InputCapture.coastGoesOn(phase: [], momentumPhase: momentum,
+                                     modifiers: modifiers, scrolledWith: after)
+        }
+        // Fingers on the trackpad: always sent, and what is held is noted.
+        let fingers = InputCapture.coastGoesOn(phase: .changed, momentumPhase: [],
+                                               modifiers: [.command, .capsLock], scrolledWith: [])
+        XCTAssertTrue(fingers.sends, "⌘ and two fingers is a zoom that was asked for")
+        XCTAssertEqual(fingers.scrolledWith, .command)
+
+        XCTAssertTrue(coast(.changed, [], after: []).sends)
+        XCTAssertFalse(coast(.changed, .command, after: []).sends,
+                       "⌘ pressed while a scroll coasted zoomed the PC application")
+        XCTAssertFalse(coast(.changed, .control, after: []).sends)
+        XCTAssertFalse(coast(.changed, .shift, after: []).sends)
+        XCTAssertFalse(coast(.changed, .option, after: []).sends)
+        XCTAssertTrue(coast(.changed, .command, after: .command).sends)
+        XCTAssertFalse(coast(.changed, [], after: .command).sends,
+                       "the tail of a zoom, with ⌘ let go, became a scroll")
+        XCTAssertEqual(coast(.changed, .command, after: []).scrolledWith, [],
+                       "a dropped event must not become what the rest is measured against")
+
+        // A coast whose scroll was never seen goes by its own first event.
+        let unseen = coast(.began, .shift, after: nil)
+        XCTAssertTrue(unseen.sends)
+        XCTAssertEqual(unseen.scrolledWith, .shift)
+        // And the end of one forgets it.
+        XCTAssertNil(coast(.ended, [], after: []).scrolledWith)
+
+        // A wheel mouse has no phases: every notch goes, whatever is held.
+        let wheel = InputCapture.coastGoesOn(phase: [], momentumPhase: [],
+                                             modifiers: .control, scrolledWith: [])
+        XCTAssertTrue(wheel.sends)
+    }
+
+    /// Through real events, with the mouse held so that no position is asked
+    /// for: a flick, then ⌘ while it coasts.
+    func testCommandDuringACoastSendsNoMoreWheel() {
+        InputCapture.pointerMode = .gaming
+        InputCapture.followsHostCursor = false
+        let mouse = Mouse()
+        mouse.press()
+        XCTAssertTrue(mouse.locked)
+        mouse.packets.removeAll()
+
+        mouse.scroll(phase: 2)
+        mouse.scroll(phase: 4)
+        mouse.scroll(momentum: 1)
+        XCTAssertEqual(mouse.packets, [.scroll, .scroll, .scroll],
+                       "the scroll and its coast are sent")
+        mouse.packets.removeAll()
+
+        let command: CGEventFlags = .maskCommand
+        mouse.scroll(momentum: 2, flags: command)
+        mouse.scroll(momentum: 2, flags: command)
+        mouse.scroll(momentum: 3, flags: command)
+        XCTAssertEqual(mouse.packets, [], "the coast went on as Ctrl and the wheel: a zoom")
+
+        // The next scroll with ⌘ held and fingers down is a zoom, and is sent.
+        mouse.scroll(phase: 1, flags: command)
+        mouse.scroll(phase: 2, flags: command)
+        XCTAssertEqual(mouse.packets, [.scroll, .scroll])
+    }
+
     // MARK: - The note
 
     func testTheCaptureNoteFitsTheNarrowestWindow() throws {
@@ -893,6 +963,20 @@ private final class Mouse {
         guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
                                wheel1: 1, wheel2: 0, wheel3: 0),
               let event = NSEvent(cgEvent: cg) else { return XCTFail("could not build a scroll") }
+        capture.handleMouseEvent(event)
+    }
+
+    /// A trackpad's scroll, by CoreGraphics' own numbers: `phase` 1 began,
+    /// 2 changed, 4 ended; `momentum` 1 began, 2 going on, 3 ended.
+    func scroll(phase: Int64 = 0, momentum: Int64 = 0, flags: CGEventFlags = []) {
+        guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                               wheel1: -40, wheel2: 0, wheel3: 0) else {
+            return XCTFail("could not build a scroll")
+        }
+        cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        cg.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+        cg.flags = flags
+        guard let event = NSEvent(cgEvent: cg) else { return XCTFail("could not build a scroll") }
         capture.handleMouseEvent(event)
     }
 
