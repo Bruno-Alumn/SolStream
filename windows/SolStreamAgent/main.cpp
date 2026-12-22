@@ -3064,6 +3064,9 @@ void FollowNewWindows() {
     };
     static std::map<HWND, Pending> pending;
     static std::map<HWND, Follower> followers;
+    /// The tenancies (WindowLock::generation) whose application has been
+    /// looked over for windows that were open already: see below.
+    static std::set<uint64_t> swept;
     static LONG epoch = 0;
 
     std::vector<std::pair<HWND, ULONGLONG>> shown;
@@ -3076,12 +3079,17 @@ void FollowNewWindows() {
         epoch = now_epoch;
         pending.clear();
         followers.clear();
+        swept.clear();
     }
     HWND held[kMaxLocks] = {};
+    uint64_t held_generation[kMaxLocks] = {};
+    bool held_in_place[kMaxLocks] = {};
     int held_count = 0;
     EnterCriticalSection(&g_lock_cs);
     for (int i = 0; i < kMaxLocks; ++i) {
         if (g_locks[i].active && g_locks[i].window) {
+            held_generation[held_count] = g_locks[i].generation;
+            held_in_place[held_count] = g_locks[i].geometry_locked;
             held[held_count++] = g_locks[i].window;
         }
     }
@@ -3092,6 +3100,7 @@ void FollowNewWindows() {
                == 0) {
         pending.clear();
         followers.clear();
+        swept.clear();
         return;
     }
     auto is_held = [&](HWND window) {
@@ -3155,6 +3164,69 @@ void FollowNewWindows() {
             Pending first;
             first.shown_at = at;
             pending.emplace(window, first);  // the first sighting stands
+        }
+    }
+
+    // What was open before the window was held. Everything above comes from a
+    // window being shown while something is streamed, and a dialog that was
+    // up already -- "Save changes?" on an application the Mac attaches to, or
+    // one a launched application opened before the Mac had placed its window
+    // -- is never shown again: it stayed on the PC's own monitor, its
+    // application ignored every click, and keys typed at the Mac went into it
+    // unseen. So once per tenancy, when the Mac has locked the window in
+    // place, the windows open now whose owner chain reaches it are looked at
+    // as if just shown. Enumerated and asked of Windows only: no window is
+    // sent a message.
+    {
+        HWND fresh[kMaxLocks] = {};
+        int fresh_count = 0;
+        for (auto it = swept.begin(); it != swept.end();) {
+            bool current = false;
+            for (int i = 0; i < held_count; ++i) {
+                current = current || held_generation[i] == *it;
+            }
+            it = current ? std::next(it) : swept.erase(it);
+        }
+        for (int i = 0; i < held_count; ++i) {
+            if (held_in_place[i] && swept.insert(held_generation[i]).second) {
+                fresh[fresh_count++] = held[i];
+            }
+        }
+        if (fresh_count > 0) {
+            std::vector<HWND> open;
+            EnumWindows([](HWND window, LPARAM param) -> BOOL {
+                reinterpret_cast<std::vector<HWND>*>(param)->push_back(window);
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&open));
+            for (HWND window : open) {
+                if (pending.size() >= 32) {
+                    break;
+                }
+                if (is_held(window) || followers.count(window) != 0
+                    || pending.count(window) != 0 || !IsWindowVisible(window)
+                    || IsCloaked(window)) {
+                    continue;
+                }
+                HWND reached = nullptr;
+                HWND owner = GetWindow(window, GW_OWNER);
+                for (int depth = 0; owner && !reached && depth < 16; ++depth) {
+                    for (int i = 0; i < fresh_count; ++i) {
+                        if (fresh[i] == owner) {
+                            reached = owner;
+                        }
+                    }
+                    owner = GetWindow(owner, GW_OWNER);
+                }
+                if (!reached) {
+                    continue;
+                }
+                Log("[follow] window %llu was open already when window %llu was taken on",
+                    (unsigned long long) IdFromWindow(window),
+                    (unsigned long long) IdFromWindow(reached));
+                Pending first;
+                first.shown_at = now;
+                pending.emplace(window, first);
+            }
         }
     }
     if (pending.empty()) {
