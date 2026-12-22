@@ -74,6 +74,7 @@
 #include "media/keys.h"
 #include "media/pointer_math.h"
 #include "mouse_fence.h"
+#include "agent_rules.h"
 #include "tailscale.h"
 #include "vdd.h"
 #include "window_restore.h"
@@ -3894,6 +3895,36 @@ void TestMouseFence() {
     CHECK(to.x == 0 && to.y == 0);
     to = ClampInto(RECT{}, POINT{3500, 33});
     CHECK(to.x == 3500 && to.y == 33);
+
+    // Only what the host sent for the Mac says the Mac is driving: the fence's
+    // own re-sent click is injected too, and so is any macro tool's.
+    CHECK(IsMacInjected(LLMHF_INJECTED, kMacInputSignature));
+    CHECK(IsMacInjected(LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED, kMacInputSignature));
+    CHECK(!IsMacInjected(LLMHF_INJECTED, 0));
+    CHECK(!IsMacInjected(LLMHF_INJECTED, 0x12345678));
+    CHECK(!IsMacInjected(0, kMacInputSignature));
+    {
+        // A click on the fence, sent again by the fence itself, and another
+        // 400 ms later: the hook's bookkeeping, as FenceHookProc keeps it.
+        FenceState replay;
+        uint64_t mac_at = 0;
+        auto driving = [&mac_at](uint64_t now) { return mac_at != 0 && now - mac_at < 1000; };
+        FenceAction first = DecideFence(false, WM_LBUTTONDOWN, 0, true, driving(5000), replay);
+        CHECK(first.clamp && first.swallow);
+        if (IsMacInjected(LLMHF_INJECTED, 0)) {  // the re-sent click, at 5010
+            mac_at = 5010;
+        }
+        FenceAction again = DecideFence(false, WM_LBUTTONDOWN, 0, true, driving(5400), replay);
+        CHECK(again.clamp && again.swallow);
+        // The Mac's own click does hold it open, for a second.
+        if (IsMacInjected(LLMHF_INJECTED, kMacInputSignature)) {
+            mac_at = 6000;
+        }
+        again = DecideFence(false, WM_MOUSEMOVE, 0, true, driving(6400), replay);
+        CHECK(!again.clamp && !again.swallow);
+        again = DecideFence(false, WM_MOUSEMOVE, 0, true, driving(7100), replay);
+        CHECK(again.clamp);
+    }
 
     // The Mac's input is never touched, nor anything off the fence.
     FenceState state;

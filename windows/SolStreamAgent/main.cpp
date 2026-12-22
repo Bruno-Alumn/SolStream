@@ -77,6 +77,7 @@
 #include "foreground.h"
 #include "full_screen.h"
 #include "mouse_fence.h"
+#include "agent_rules.h"
 #include "tailscale.h"
 #include "transfer.h"
 #include "wake.h"
@@ -3244,7 +3245,12 @@ LRESULT CALLBACK FenceHookProc(int code, WPARAM wparam, LPARAM lparam) {
         const bool injected = (info->flags & LLMHF_INJECTED) != 0;
         const ULONGLONG now = GetTickCount64();
         if (injected) {
-            g_fence_injected_at = now;
+            // Only the Mac's own input says the Mac is driving. The click
+            // FenceClamp sends again is injected too, and stamped here it
+            // opened the fence for a second after every click held back.
+            if (solstream::IsMacInjected(info->flags, info->dwExtraInfo)) {
+                g_fence_injected_at = now;
+            }
             return CallNextHookEx(nullptr, code, wparam, lparam);
         }
         const bool inside = solstream::InFence(FenceNow(nullptr), info->pt);
