@@ -856,6 +856,45 @@ final class GamingCursorTests: XCTestCase {
         XCTAssertTrue(mouse.locked)
     }
 
+    /// A left click on the status card is handed to the stream view, nothing
+    /// in the card taking it, and is not the PC's.
+    func testALeftClickOnTheCardIsNotSent() {
+        InputCapture.pointerMode = .desktop
+        let mouse = Mouse()
+        var overCard = true
+        mouse.capture.isOverOwnUI = { _ in overCard }
+        let middle = NSPoint(x: 200, y: 150)
+        mouse.viewPress(at: middle, time: 1)
+        mouse.lift(at: middle)
+        XCTAssertEqual(mouse.packets, [],
+                       "a click on the card pressed whatever was under it on the PC")
+
+        // The click that made the window key, on the card, likewise.
+        mouse.viewPress(at: 2)
+        mouse.lift(at: middle)
+        XCTAssertEqual(mouse.packets, [])
+
+        overCard = false
+        mouse.viewPress(at: middle, time: 3)
+        mouse.lift(at: middle)
+        XCTAssertEqual(mouse.packets, [.abs(400, 300), .press(1), .abs(400, 300), .release(1)])
+    }
+
+    /// Captured, the point is where the cursor was frozen, which may be under
+    /// a card: the click is still the game's.
+    func testACapturedClickUnderACardIsTheGames() {
+        InputCapture.pointerMode = .gaming
+        InputCapture.followsHostCursor = false
+        let mouse = Mouse()
+        mouse.press()
+        XCTAssertTrue(mouse.locked)
+        mouse.lift()
+        mouse.packets.removeAll()
+        mouse.capture.isOverOwnUI = { _ in true }
+        mouse.viewPress(at: NSPoint(x: 200, y: 150), time: 5)
+        XCTAssertEqual(mouse.packets, [.press(1)])
+    }
+
     // MARK: - The note
 
     func testTheCaptureNoteFitsTheNarrowestWindow() throws {

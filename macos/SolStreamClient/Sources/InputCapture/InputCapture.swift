@@ -1390,9 +1390,10 @@ public final class InputCapture {
 
     /// Whether a point in the window is over the Mac's own controls drawn on
     /// the picture -- the status card -- rather than the PC's. The left button
-    /// reaches the card through AppKit, but this monitor sees every other
-    /// button and the wheel by window, not by view: a right-click or a scroll
-    /// over "Waiting for video" went on to the PC application under it.
+    /// reaches the card through AppKit, and is stopped in `handleViewPress`
+    /// when the card hands it on; this monitor sees every other button and
+    /// the wheel by window, not by view: a right-click or a scroll over
+    /// "Waiting for video" went on to the PC application under it.
     public var isOverOwnUI: ((NSPoint) -> Bool)?
 
     /// Buttons whose press was kept from the PC: their drags and release go
@@ -1449,6 +1450,12 @@ public final class InputCapture {
         let monitored = press == lastMonitoredPress
         // The monitor has already sent the other buttons' presses.
         guard event.type == .leftMouseDown || !monitored else { return }
+        // A press on the status card comes here too: nothing in the card
+        // takes it, so AppKit passes it up to the stream view, and it went on
+        // to the PC application under the card. Its release finds no button
+        // held and sends nothing. Not while the mouse is captured, when the
+        // point is where capture froze it and the click is the game's.
+        if !isPointerCaptured, isOverOwnUI?(event.locationInWindow) == true { return }
         handleMouseEvent(event, firstMouse: !monitored)
     }
 
