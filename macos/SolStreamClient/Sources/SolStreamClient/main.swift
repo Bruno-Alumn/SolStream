@@ -70,6 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The agent channel's final failure is on the stream windows, and the
     /// picture's own troubles must not paint over it. See `notice(for:)`.
     private var connectionLostShown = false
+    /// Try Again was pressed, and the windows are closing for it: the picker
+    /// that follows connects again if the connection has ended for good.
+    private var retryAsked = false
     /// Every window says the stream has ended (`showEnded`), until a picture
     /// comes again. Nothing is added to it meanwhile; see `addToStream`.
     private var streamEnded = false
@@ -522,6 +525,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // the picker comes back over the same connection, and opens this.
             pendingOpen = link
             switchApp()
+            return
+        }
+        if let picker, let agent, let host = pickerHost, AppLink.sameHost(host, link.host),
+           !agent.willReconnect {
+            // A picker over a connection that has ended for good -- the PC
+            // went to another Mac, or refused this one -- has nothing coming:
+            // it sat there with its old failure and the launcher did nothing.
+            // The click asks again, over a new connection. Not `leaveHost`:
+            // the session an update may be waiting on is the same one still.
+            Log.info("[app] the connection to \(host) has ended; connecting again")
+            picker.close()
+            forgetPicker()
+            agent.disconnect()
+            self.agent = nil
+            pendingOpen = link
+            showPicker(host: host)
+            self.picker?.showWaiting("Connecting to \(pcLabel(host)) to open \(link.name)…")
             return
         }
         if let picker, let agent, AppLink.sameHost(pickerHost, link.host) {
@@ -1921,7 +1941,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // tell a new connection from the last one's teardown still
             // running, and answers "busy". Nothing needs the disconnect: the
             // close path already sent `lock off`, which restores the window.
-            if !self.testMode {
+            let redial = self.retryAsked && !agent.willReconnect
+            self.retryAsked = false
+            guard !self.testMode else { return }
+            if redial {
+                // Try Again on a connection that has ended for good -- the PC
+                // went to another Mac, or refused this one. Carried into the
+                // picker it could only show its old failure, with the app
+                // still to be found again after Back and the PC list. A new
+                // connection asks the PC afresh, and the picker opens the app
+                // when it answers or says why it will not. Only for the
+                // button: a window merely closed asks for nothing.
+                Log.info("[app] the connection to \(host) has ended; Try Again connects again")
+                agent.disconnect()
+                self.showPicker(host: host)
+            } else {
                 self.showPicker(host: host, reusing: agent)
             }
         }
@@ -1964,6 +1998,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 Log.info("[app] retry after a lost stream; returning to the picker")
             }
+            self.retryAsked = true
             self.appWindows.forEach { $0.close() }
         }
         appWindows.append(appWindow)
@@ -3375,6 +3410,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             $0.onClose = nil
             $0.close()
         }
+        // With the callbacks goes the picker a Try Again was closing them for.
+        retryAsked = false
 
         endStream()
         agent?.disconnect()
