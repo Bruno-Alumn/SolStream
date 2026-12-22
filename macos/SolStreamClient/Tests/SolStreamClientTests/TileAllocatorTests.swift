@@ -33,6 +33,34 @@ final class TileAllocatorTests: XCTestCase {
         }
     }
 
+    /// Any number of tiles on any size of display: none shares a pixel with
+    /// another, none leaves the display, and a full row spans it. Five across
+    /// 1280 overlapped by a pixel, and two across 1001 ended at 1002.
+    func testGridTilesNeverOverlapOrLeaveTheDisplay() {
+        let sizes = [(1280, 800), (1001, 700), (1365, 767), (3024, 1964), (3456, 2234), (3600, 2338)]
+        for (width, height) in sizes {
+            let display = RemoteDisplay(name: #"\\.\DISPLAY13"#, adapter: "Virtual Display Driver",
+                                        x: 3440, y: -7, width: width, height: height,
+                                        isPrimary: false, isCaptured: true)
+            let whole = AppDelegate.displayRect(display)
+            for count in 1...12 {
+                let tiles = AppDelegate.tileLayout(count: count, on: display)
+                let what = "\(count) on \(width)x\(height)"
+                XCTAssertEqual(tiles.count, count, what)
+                assertApart(tiles)
+                for tile in tiles {
+                    XCTAssertTrue(whole.contains(tile), "\(tile) leaves the display, \(what)")
+                    XCTAssertGreaterThan(tile.width, 0, what)
+                    XCTAssertGreaterThan(tile.height, 0, what)
+                    XCTAssertEqual(tile, tile.integral, "not whole pixels, \(what)")
+                }
+                let topRow = tiles.filter { $0.minY == whole.minY }
+                XCTAssertEqual(topRow.map(\.minX).min(), whole.minX, what)
+                XCTAssertEqual(topRow.reduce(0) { $0 + $1.width }, whole.width, what)
+            }
+        }
+    }
+
     // MARK: - One window, as before
 
     func testOneWindowStillHasTheWholeDisplay() {

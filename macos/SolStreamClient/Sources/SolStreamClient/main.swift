@@ -2464,16 +2464,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard count > 0 else { return [] }
         let columns = Int(ceil(Double(count).squareRoot()))
         let rows = Int(ceil(Double(count) / Double(columns)))
-        let width = CGFloat(display.width) / CGFloat(columns)
-        let height = CGFloat(display.height) / CGFloat(rows)
+        // Each edge rounded once, and a tile's size the distance between its
+        // own two. Rounding the origin and the size apart let a tile end a
+        // pixel inside the next (five across 1280) or past the display (two
+        // across 1001).
+        let xs = (0...columns).map {
+            (CGFloat(display.x) + CGFloat($0) * CGFloat(display.width) / CGFloat(columns)).rounded()
+        }
+        let ys = (0...rows).map {
+            (CGFloat(display.y) + CGFloat($0) * CGFloat(display.height) / CGFloat(rows)).rounded()
+        }
 
         return (0..<count).map { index in
             let column = index % columns
             let row = index / columns
-            return CGRect(x: (CGFloat(display.x) + CGFloat(column) * width).rounded(),
-                          y: (CGFloat(display.y) + CGFloat(row) * height).rounded(),
-                          width: width.rounded(),
-                          height: height.rounded())
+            return CGRect(x: xs[column], y: ys[row],
+                          width: xs[column + 1] - xs[column],
+                          height: ys[row + 1] - ys[row])
         }
     }
 
