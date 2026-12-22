@@ -39,7 +39,7 @@ where you’re working.
     <td>
       <h3>Feels like a Mac app</h3>
       <ul>
-        <li>Stream any Windows app in its own window; switch to another with <b>Host › Switch App…</b> (<kbd>⌘</kbd><kbd>O</kbd>).</li>
+        <li>Stream any Windows app in its own window; switch to another with <b>Host › Switch App…</b> (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>O</kbd>).</li>
         <li>Resize a window and the app re-lays itself out on the PC instead of being scaled.</li>
         <li>Add a Windows app to the Dock and Spotlight.</li>
         <li>Apps run on a virtual display, leaving the PC’s own monitor untouched.</li>
@@ -97,10 +97,20 @@ With [Homebrew](https://brew.sh), step 2 is one command instead:
 brew install --cask bruno-alumn/solstream/solstream
 ```
 
-On the PC, with [Chocolatey](https://chocolatey.org), step 1 is one command:
+On the PC, with [Chocolatey](https://chocolatey.org), step 3 is one command
+instead:
 
 ```powershell
 choco install solstream
+```
+
+That leaves out the virtual display, and SolStream streams the PC’s main
+display until you choose **Set up** in its window. To set it up during the
+install, with somebody at the PC to answer when Windows asks once whether to
+trust the driver’s publisher:
+
+```powershell
+choco install solstream --params "'/DisplayDriver'"
 ```
 
 > **A note about signing:** the Mac app is signed with a Developer ID and
@@ -126,7 +136,10 @@ choco install solstream
 | Drop files on a window | Save them in `Downloads\SolStream` on the PC and put them on its clipboard; paste with <kbd>⌘</kbd><kbd>V</kbd> |
 | Right-click an app › **Add to Dock** | Open it from the Dock or Spotlight |
 | **Title bar › Hide** | Remove the title bar an app draws itself |
-| **Host › Switch App…** (<kbd>⌘</kbd><kbd>O</kbd>) | Stream a different app; **Host › Disconnect** (<kbd>⌘</kbd><kbd>D</kbd>) leaves the PC |
+| **Host › Switch App…** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>O</kbd>) | Stream a different app; **Host › Disconnect** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>D</kbd>) leaves the PC |
+| **Host › Add App…** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>N</kbd>) | Open another app beside the ones already streaming |
+| On the PC, right-click a file › **Send to Mac** (on Windows 11, under **Show more options**) | Save it in `Downloads/SolStream` on the Mac |
+| On the PC, choose SolStream for web and email links in Settings › Apps › Default apps | Open links clicked on the PC on the Mac. With no Mac connected, a web link opens in Edge |
 
 SolStream reopens the app you were streaming when you quit, and keeps the
 Mac’s display awake during a stream. Everything else is in
@@ -195,7 +208,8 @@ starts again when you sign back in. Locking the PC doesn't stop it.
 - **Mac:** quit SolStream and move it to the Trash. Pairings are stored in
   `~/Library/Application Support/SolStream`; delete that folder to remove them.
   Apps added to the Dock are in `~/Applications/SolStream Apps`; delete that
-  folder too.
+  folder too. Files sent from the PC stay in `~/Downloads/SolStream`, and
+  logs in `~/Library/Logs/SolStream`.
 - **PC:** Settings › Apps › SolStream › **Uninstall**. This removes the host,
   its firewall rules, its sign-in task and the virtual display it installed.
   It keeps the pairing token, so a reinstall pairs with the same Macs, and
