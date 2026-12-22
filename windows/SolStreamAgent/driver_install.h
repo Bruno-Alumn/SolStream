@@ -104,6 +104,18 @@ enum class PinnedFailure;
 /// however often it is tried, so those say where to get the driver by hand.
 std::string DriverDownloadFailure(update::PinnedFailure why);
 
+/// The failure of the window's Set up, as it is shown. "Then choose Set up
+/// again." is added only to a failure that leaves that as the next step:
+/// not when the Windows prompt was never passed (`asked` false -- the text
+/// is then the prompt's own, and says to try again), and not when the text
+/// already says when to choose Set up.
+inline std::string SetUpFailureText(const std::string& failure, bool asked) {
+    if (!asked || failure.empty() || failure.find("Set up") != std::string::npos) {
+        return failure;
+    }
+    return failure + " Then choose Set up again.";
+}
+
 std::string DisplayDriverResult(bool ok, bool already, bool restart, const std::string& note,
                                 const std::string& error);
 

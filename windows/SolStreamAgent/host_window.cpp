@@ -2615,6 +2615,8 @@ void StartDisplayJob(HWND window) {
         // driver's settings are as they were -- but the display it attached
         // is there to capture.
         bool in_place = false;
+        // Whether Windows' permission prompt was passed, when it was needed.
+        bool asked = true;
         if (running && !IsElevated()) {
             std::string note;
             bool settings_refused = false;
@@ -2653,6 +2655,7 @@ void StartDisplayJob(HWND window) {
             if (RelaunchElevated(progress, error, true)) {
                 ReadInstallResult(error, &display);
             } else {
+                asked = false;
                 display = "failed " + error;
             }
         }
@@ -2678,7 +2681,7 @@ void StartDisplayJob(HWND window) {
                                  L"that, choose Set up."
                                : L"Your Mac gets a screen of its own from the next time it "
                                  L"connects.")
-                    : ToWide(display.substr(7)) + L" Then choose Set up again.");
+                    : ToWide(SetUpFailureText(display.substr(7), asked)));
     }).detach();
 }
 

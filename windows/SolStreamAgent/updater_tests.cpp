@@ -614,6 +614,23 @@ void TestDriverDownloadFailure() {
           != DriverDownloadFailure(PinnedFailure::WrongBytes));
 }
 
+/// "Then choose Set up again." only after a failure that leaves it to say.
+void TestSetUpFailureText() {
+    // The prompt was closed: its own words already say to try again.
+    const std::string closed = "Nothing changed, because Windows' permission prompt was "
+                               "closed. Try again, and choose Yes when Windows asks.";
+    CHECK(SetUpFailureText(closed, false) == closed);
+    // The text says when to choose Set up.
+    const std::string restart = "Windows hasn't started the virtual display yet. Restart "
+                                "this PC, then choose Set up in SolStream if it still "
+                                "streams your main display.";
+    CHECK(SetUpFailureText(restart, true) == restart);
+    CHECK(SetUpFailureText("Couldn't unpack the virtual display driver. Restart this PC.", true)
+          == "Couldn't unpack the virtual display driver. Restart this PC. Then choose Set "
+             "up again.");
+    CHECK(SetUpFailureText("", true).empty());
+}
+
 /// The task that starts the installed host. Task Scheduler cannot be asked
 /// here, so these read the definition it would be handed.
 void TestLogonTask() {
@@ -5510,6 +5527,7 @@ int wmain(int argc, wchar_t** argv) {
     TestInstallOptions();
     TestHostLogSink();
     TestDriverDownloadFailure();
+    TestSetUpFailureText();
     TestLogonTask();
     TestLogonTaskAccounts();
     TestLogonTaskAccountOrder();
