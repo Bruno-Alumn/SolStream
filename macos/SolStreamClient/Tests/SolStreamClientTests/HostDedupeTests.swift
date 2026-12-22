@@ -92,6 +92,24 @@ final class RecentsAgainstDiscoveryTests: XCTestCase {
         XCTAssertTrue(rows.isEmpty)
     }
 
+    /// The PC's bare name, as a router's DNS or MagicDNS answers to it, is
+    /// the PC that discovery found under that name; and a trailing dot is the
+    /// same name.
+    func testABareNameAndATrailingDotAreTheSameMachine() {
+        let rows = HostBrowser.recentsWorthShowing(
+            ["gaming-pc", "gaming-pc.local.", "GAMING-PC.", "192.168.1.40."],
+            discovered: [host("GAMING-PC", "192.168.1.40")])
+        XCTAssertTrue(rows.isEmpty, "\(rows)")
+    }
+
+    /// A name that only starts the same is another machine.
+    func testANameThatOnlyStartsTheSameSurvives() {
+        let rows = HostBrowser.recentsWorthShowing(
+            ["gaming-pc-2", "gaming-pc.example.com"],
+            discovered: [host("GAMING-PC", "192.168.1.40")])
+        XCTAssertEqual(rows, ["gaming-pc-2", "gaming-pc.example.com"])
+    }
+
     /// A remembered host that is genuinely elsewhere keeps its row — that is the
     /// whole point of remembering it, since mDNS does not cross subnets.
     func testAnUnrelatedRecentSurvives() {

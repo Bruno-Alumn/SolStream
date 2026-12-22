@@ -374,9 +374,17 @@ public final class HostBrowser {
     /// to rename, since "PC(1)" is still PC.
     public static func recentsWorthShowing(_ recents: [String],
                                            discovered: [DiscoveredHost]) -> [String] {
+        // A name's case means nothing and a trailing dot is the same name,
+        // as `TokenStore.sameHost` has it.
+        func plain(_ host: String) -> String {
+            host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        }
         var known: Set<String> = []
         for host in discovered {
-            known.insert(host.address.lowercased())
+            known.insert(plain(host.address))
+            // The bare name too: it is what a router's DNS or MagicDNS
+            // answers to, and what a person types.
+            known.insert(host.name.lowercased())
             known.insert("\(host.name).local".lowercased())
 
             if let base = baseName(of: host.name) {
@@ -384,7 +392,7 @@ public final class HostBrowser {
                 known.insert("\(base).local".lowercased())
             }
         }
-        return recents.filter { !known.contains($0.lowercased()) }
+        return recents.filter { !known.contains(plain($0)) }
     }
 
     /// "DESKTOP-PC(1)" -> "DESKTOP-PC", or nil when the name carries no
