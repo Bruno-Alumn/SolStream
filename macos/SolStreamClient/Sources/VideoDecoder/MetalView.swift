@@ -236,6 +236,7 @@ public final class MetalView: NSView {
     /// Show a terminal error, with a Retry button if a handler is provided.
     public func setError(_ title: String, detail: String? = nil) {
         bumpStatusEpoch()
+        if !showingError { errorShownAt = ProcessInfo.processInfo.systemUptime }
         showingError = true
         overlay.update(title: title, detail: detail, busy: false, isError: true)
     }
@@ -249,6 +250,25 @@ public final class MetalView: NSView {
     public var onRetry: (() -> Void)? {
         get { overlay.onRetry }
         set { overlay.onRetry = newValue }
+    }
+
+    /// When the error card went up, on the uptime clock.
+    private var errorShownAt: TimeInterval = 0
+    /// How long an error card is up before Return presses its button: a
+    /// Return typed into the app as the stream dropped is not an answer to a
+    /// card that was not there yet.
+    public static let errorKeyDelay: TimeInterval = 0.5
+
+    /// Return was pressed: do what the error card's Try Again does, and say
+    /// so -- or nothing, and false, with no error card up, none with a
+    /// button, or one that has only just appeared. Never for the busy card's
+    /// Back to Apps, which is not what Return in an app waiting to come back
+    /// was meant for.
+    public func pressErrorButton(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard showingError, !overlay.isHidden, let retry = onRetry,
+              now - errorShownAt >= Self.errorKeyDelay else { return false }
+        retry()
+        return true
     }
 
     public func hideStatus() {

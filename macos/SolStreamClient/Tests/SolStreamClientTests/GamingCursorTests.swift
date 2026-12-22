@@ -972,6 +972,48 @@ final class GamingCursorTests: XCTestCase {
         XCTAssertTrue(mouse.locked)
     }
 
+    // MARK: - Return on SolStream's own card
+
+    func testReturnPressesTheCardsButtonWhenThereIsOne() {
+        InputCapture.pointerMode = .desktop
+        let mouse = Mouse()
+        var presses = 0
+        var cardIsUp = false
+        mouse.capture.pressesOwnButton = {
+            guard cardIsUp else { return false }
+            presses += 1
+            return true
+        }
+        let returnKey = Mouse.Packet.key(0x0D, true)
+
+        // No card: Return is the PC's, as ever.
+        mouse.key(0x24, down: true)
+        mouse.key(0x24, down: false)
+        XCTAssertEqual(mouse.withKeys.filter { $0 == returnKey }.count, 1)
+        XCTAssertEqual(presses, 0)
+        mouse.withKeys.removeAll()
+
+        cardIsUp = true
+        XCTAssertTrue(mouse.key(0x24, down: true), "Return on the card must not also act here")
+        XCTAssertTrue(mouse.key(0x24, down: true, isARepeat: true))
+        XCTAssertTrue(mouse.key(0x24, down: false))
+        XCTAssertEqual(presses, 1, "one press of Return is one press of the button")
+        XCTAssertEqual(mouse.withKeys, [], "and none of it goes to the PC")
+
+        // The keypad's Enter too; not with a modifier, which is a chord.
+        mouse.key(0x4C, down: true)
+        mouse.key(0x4C, down: false)
+        XCTAssertEqual(presses, 2)
+        mouse.key(0x24, down: true, flags: .shift)
+        mouse.key(0x24, down: false, flags: .shift)
+        XCTAssertEqual(presses, 2)
+
+        // Another key is not asked about at all.
+        mouse.key(0x31, down: true)
+        mouse.key(0x31, down: false)
+        XCTAssertEqual(presses, 2)
+    }
+
     // MARK: - The note
 
     func testTheCaptureNoteFitsTheNarrowestWindow() throws {
@@ -1139,6 +1181,20 @@ private final class Mouse {
         cg.flags = flags
         guard let event = NSEvent(cgEvent: cg) else { return XCTFail("could not build a scroll") }
         capture.handleMouseEvent(event)
+    }
+
+    /// A key by macOS key code, down or up; whether it was consumed.
+    @discardableResult
+    func key(_ code: UInt16, down: Bool, isARepeat: Bool = false,
+             flags: NSEvent.ModifierFlags = []) -> Bool {
+        guard let event = NSEvent.keyEvent(
+            with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: isARepeat, keyCode: code) else {
+            XCTFail("could not build a key")
+            return false
+        }
+        return capture.handleKeyEvent(event)
     }
 
     /// ⌃⌥, as the left Control and Option keys send it.

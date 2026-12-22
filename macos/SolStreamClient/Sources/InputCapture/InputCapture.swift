@@ -466,6 +466,14 @@ public final class InputCapture {
     /// Whether a composing input method is selected; `inputMethodSelected`,
     /// other than in the tests, which cannot select one.
     var inputMethodIsSelected: () -> Bool = InputCapture.inputMethodSelected
+    /// Asked when Return or Enter goes down with no modifier: presses the
+    /// button of SolStream's own card, if one is up that a key may press,
+    /// and says whether it did. Set by the window; nil leaves Return to the
+    /// PC, as does false.
+    public var pressesOwnButton: (() -> Bool)?
+    /// Return, and Enter on the keypad.
+    static let returnKeyCodes: Set<UInt16> = [0x24, 0x4C]
+
     /// Keys whose press went to AppKit as a SolStream shortcut, until they
     /// come up; see `handleKeyEvent`. One set for every stream window: ⌃⌘`
     /// moves the keyboard to another window with ` still held, and that
@@ -738,6 +746,18 @@ public final class InputCapture {
                 if event.type == .keyUp { shortcutKeys.remove(event.keyCode) }
                 if event.isARepeat || event.type == .keyUp { return true }
                 shortcutKeys.remove(event.keyCode)
+            }
+            // Return, alone, presses the button of SolStream's own card when
+            // the owner says one is up to be pressed: the stream has ended,
+            // and Try Again had no key at all -- every key still went to a
+            // PC that was no longer listening. Its repeats and its release
+            // are dropped with it, as a shortcut's are.
+            if held == nil, event.type == .keyDown, !event.isARepeat,
+               Self.returnKeyCodes.contains(event.keyCode),
+               event.modifierFlags.isDisjoint(with: Self.scrollModifierKeys),
+               pressesOwnButton?() == true {
+                shortcutKeys.insert(event.keyCode)
+                return true
             }
             if held == nil, routeToInputMethod(event) { return true }
             // A dead key, while this Mac's characters go with keys: AppKit

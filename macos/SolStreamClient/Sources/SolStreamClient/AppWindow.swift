@@ -845,6 +845,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             self?.pointerCaptureChanged(captured)
         }
         capture.isOverOwnUI = { [weak view] point in view?.isOverStatusCard(point) ?? false }
+        capture.pressesOwnButton = { [weak view] in view?.pressErrorButton() ?? false }
         inputCapture = capture
         // Left clicks in the picture, which AppKit hands the view only when
         // they do not start a resize or a move of the window, and the click
