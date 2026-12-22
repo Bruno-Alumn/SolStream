@@ -285,8 +285,11 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     func show() {
         // Centred the first time only: a Dock launcher for the PC already
         // shown called this on a picker someone had moved, and it jumped back.
+        // And where the last list was put, when there was one: each return
+        // from a stream is a new picker, and centring every one of them
+        // undid the move just the same.
         if !hasBeenShown {
-            window.center()
+            if !WindowPlace.restore(window, as: place) { window.center() }
             hasBeenShown = true
         }
         window.makeKeyAndOrderFront(nil)
@@ -295,7 +298,14 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     func close() {
+        WindowPlace.remember(window, as: place)
         window.orderOut(nil)
+    }
+
+    private var place: WindowPlace.Slot { adding ? .addApp : .appList }
+
+    func windowDidMove(_ notification: Notification) {
+        WindowPlace.remember(window, as: place)
     }
 
     // MARK: - Contents

@@ -378,7 +378,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
     func show() {
         installEscapeToQuit()
-        window.center()
+        // Where the last connect window was, when it had been moved: each
+        // one is new, and was centred again.
+        if !WindowPlace.restore(window, as: .connect) { window.center() }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         startDiscovery()
@@ -409,8 +411,13 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        WindowPlace.remember(window, as: .connect)
         tearDown()
         window.orderOut(nil)
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        WindowPlace.remember(window, as: .connect)
     }
 
     /// Stop everything that would go on refreshing a window nobody sees.
