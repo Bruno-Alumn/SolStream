@@ -1566,6 +1566,15 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
     ULONGLONG fallback_seen = 0;
     while (GetTickCount64() < deadline) {
         Sleep(250);
+        // The first new window may be a splash screen or an updater's, closed
+        // again before it is answered with: its id then named a window that
+        // was gone, and the Mac was told nothing had opened while the
+        // application's real window stood there. Forgotten once it has gone,
+        // for the next new window to take its place. The wait still counts
+        // from the first one seen.
+        if (fallback && !(IsWindow(fallback) && IsUserWindow(fallback))) {
+            fallback = nullptr;
+        }
         for (const OpenWindow& window : OpenUserWindows()) {
             if (before.count(window.handle)) {
                 continue;
@@ -1575,7 +1584,9 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
             }
             if (!fallback) {
                 fallback = window.handle;
-                fallback_seen = GetTickCount64();
+                if (fallback_seen == 0) {
+                    fallback_seen = GetTickCount64();
+                }
             }
         }
         // Give the exact match a moment to show up, then take what we have
@@ -1599,7 +1610,7 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
             }
         }
     }
-    return fallback ? IdFromWindow(fallback) : 0;
+    return fallback && IsWindow(fallback) && IsUserWindow(fallback) ? IdFromWindow(fallback) : 0;
 }
 
 // ── Clipboard ────────────────────────────────────────────────────────────────
