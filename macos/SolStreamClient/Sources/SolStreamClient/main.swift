@@ -1970,13 +1970,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.streamEnded = false
                 self.pictureLive = true
                 self.appWindows.forEach { $0.hideStatus() }
-                // Pictures again after an error said the stream had ended.
-                self.stayAwake.hold()
+                // Pictures again after an error said the stream had ended,
+                // or after they had been gone long enough to let go.
+                self.stayAwake.pictureBack()
             case .stalled(let seconds):
                 self.pictureLive = false
+                self.stayAwake.pictureLost()
                 self.show(self.notice(for: .stalled(seconds: seconds), agent: agent, host: host))
             case .lost:
                 self.pictureLive = false
+                self.stayAwake.pictureLost()
                 if self.mediaRecoveryAttempts >= 3 {
                     // Three restarts in a row and not one picture from any of
                     // them. A restart that shows one starts the count again
@@ -2015,8 +2018,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.streamEnded = false
                 self.pictureLive = true
                 self.appWindows.forEach { $0.hideStatus() }
+                // As `.live` does, and for the same stream: a fresh session
+                // never reports `.live`, so one that came back after an error
+                // card, or after its picture had been gone long enough to let
+                // go, let the display sleep in the middle of a film.
+                self.stayAwake.pictureBack()
             case .failed(let message):
                 self.pictureLive = false
+                self.stayAwake.pictureLost()
                 let notice = self.notice(for: .failed(message), agent: agent, host: host)
                 if case .restart = notice, let agent {
                     Log.info("[app] stream failed (\(message)); restarting it")
@@ -2174,6 +2183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         recoveringMedia = true
         pictureLive = false
+        // No session, so no watchdog, until the PC answers: a channel that
+        // drops under this leaves "Reconnecting…" up with nothing else to
+        // say the picture has gone.
+        stayAwake.pictureLost()
         mediaRecoveryAttempts += 1
         let attempt = mediaRecoveryAttempts
         Log.info("[app] restarting the stream from \(host) (attempt \(attempt))")
