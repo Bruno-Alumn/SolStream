@@ -492,6 +492,13 @@ final class ClipboardBridge {
             // tick sees what it has become.
             guard pasteboard.changeCount == changeCount,
                   !Self.isPrivate(types: pasteboard.types) else { return }
+            // A picture offered only as TIFF has to be made a PNG first, and
+            // not here: see `encodeThenPush`.
+            if local == nil, !isFiles, pasteboard.types?.contains(.png) != true,
+               let tiff = pasteboard.data(forType: .tiff) {
+                encodeThenPush(tiff, changeCount: changeCount)
+                return
+            }
             lastLocalChangeCount = changeCount
             // Nothing to send is not the same as nothing to say, and neither is
             // sent: a Mac clipboard holding an image has no string on it at all
@@ -776,23 +783,32 @@ final class ClipboardBridge {
             tooLarge = true
             return nil
         }
-        let png = direct
-            ?? pasteboard.data(forType: .tiff).flatMap { tiff -> Data? in
-                guard let picture = NSBitmapImageRep(data: tiff) else { return nil }
-                // Encoded on the main thread, as the stream takes the keyboard:
-                // a photo of tens of megapixels held the whole app for seconds,
-                // only for the PNG to come out over the limit and be dropped.
-                // Its size is read from the header first, which costs nothing.
-                let pixels = picture.pixelsWide * picture.pixelsHigh
-                guard pixels <= maxPicturePixels else {
-                    Log.info("[clipboard] a \(picture.pixelsWide)x\(picture.pixelsHigh) picture "
-                             + "is too large to send to the host")
-                    tooLarge = true
-                    return nil
-                }
-                return picture.representation(using: .png, properties: [:])
-            }
-        guard let png, !png.isEmpty else { return nil }
+        if let direct { return sendable(direct, tooLarge: &tooLarge) }
+        return pasteboard.data(forType: .tiff).flatMap { png(fromTIFF: $0, tooLarge: &tooLarge) }
+    }
+
+    /// A TIFF as a PNG the host takes; `tooLarge` says when it is too big to
+    /// be one. This is the slow part: a third of a second for a photo, more
+    /// for a larger one.
+    static func png(fromTIFF tiff: Data, tooLarge: inout Bool) -> Data? {
+        guard let picture = NSBitmapImageRep(data: tiff) else { return nil }
+        // A photo of tens of megapixels took seconds to encode, only for
+        // the PNG to come out over the limit and be dropped. Its size is
+        // read from the header first, which costs nothing.
+        let pixels = picture.pixelsWide * picture.pixelsHigh
+        guard pixels <= maxPicturePixels else {
+            Log.info("[clipboard] a \(picture.pixelsWide)x\(picture.pixelsHigh) picture "
+                     + "is too large to send to the host")
+            tooLarge = true
+            return nil
+        }
+        return picture.representation(using: .png, properties: [:])
+            .flatMap { sendable($0, tooLarge: &tooLarge) }
+    }
+
+    /// `png` if it is one the host takes: not empty, and within its limit.
+    private static func sendable(_ png: Data, tooLarge: inout Bool) -> Data? {
+        guard !png.isEmpty else { return nil }
         guard png.count <= AgentConnection.maxClipboardImageBytes else {
             // Said, not skipped in silence: otherwise ⌘V on the PC pastes
             // what was there before, and nothing anywhere says why.
@@ -807,6 +823,59 @@ final class ClipboardBridge {
 
     static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Makes the PNG of a picture copied as TIFF; replaced in the tests.
+    var encodesTIFF: (_ tiff: Data, _ tooLarge: inout Bool) -> Data? = {
+        ClipboardBridge.png(fromTIFF: $0, tooLarge: &$1)
+    }
+
+    /// A Mac picture copied as TIFF -- what Safari's Copy Image, Preview and
+    /// anything that writes an NSImage give -- to the PC, once it is a PNG.
+    ///
+    /// Encoded off the main thread. Done in `tick`, as the stream took the
+    /// keyboard, it held the whole app for a third of a second for a photo
+    /// and for seconds for a large one, just as the person clicked in to
+    /// paste. The copy counts as dealt with only when the PNG is back: a
+    /// bridge stopped meanwhile leaves it for the next one, and a newer copy
+    /// made meanwhile is seen at the next tick in its place.
+    private func encodeThenPush(_ tiff: Data, changeCount: Int) {
+        inFlight = true
+        let encode = encodesTIFF
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var tooLarge = false
+            let png = encode(tiff, &tooLarge)
+            let digest = png.map(Self.digest)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // Still the copy that was read, still not private, and not
+                // one `adopt` has said is not to go.
+                guard self.isRunning, self.pasteboard.changeCount == changeCount,
+                      self.lastLocalChangeCount != changeCount,
+                      !Self.isPrivate(types: self.pasteboard.types) else {
+                    return self.settle()
+                }
+                self.lastLocalChangeCount = changeCount
+                // The Mac no longer holds the text that crossed last.
+                self.lastSyncedText = nil
+                if let png, let digest {
+                    if digest != self.lastSyncedImage {
+                        return self.pushImage(png, digest: digest, changeCount: changeCount)
+                    }
+                } else {
+                    self.lastSyncedImage = nil
+                    if tooLarge, self.toldTooLarge != changeCount {
+                        self.toldTooLarge = changeCount
+                        self.onPictureTooLarge?()
+                    }
+                }
+                // Nothing to send: on to asking the host, as the tick would
+                // have gone had there been nothing to encode.
+                self.inFlight = false
+                self.syncAgain = false
+                self.tick()
+            }
+        }
     }
 
     /// The Mac's picture to the PC.

@@ -675,8 +675,127 @@ final class ClipboardBridgeTests: XCTestCase {
         pasteboard.clearContents()
         pasteboard.setData(tiff, forType: .tiff)
         bridge.syncNow()
-        XCTAssertEqual(fake.imageWrites.count, 1)
+        waitUntil("the picture went") { self.fake.imageWrites.count == 1 }
         XCTAssertEqual(fake.imageWrites.first?.prefix(4), Data([0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    /// Turn the main run loop until `condition` holds: the encode of a TIFF
+    /// is off the main thread and answers on it.
+    private func waitUntil(_ what: String, _ condition: () -> Bool,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertTrue(condition(), "waited in vain: \(what)", file: file, line: line)
+    }
+
+    private func copyATiffOnTheMac() {
+        pasteboard.clearContents()
+        pasteboard.setData(NSImage(data: png())!.tiffRepresentation!, forType: .tiff)
+    }
+
+    /// Making the PNG of a photo takes a third of a second and more, and it
+    /// was done on the main thread as the stream took the keyboard.
+    func testATiffIsEncodedOffTheMainThread() {
+        var onMain: Bool?
+        let lock = NSLock()
+        bridge.encodesTIFF = { tiff, tooLarge in
+            lock.lock()
+            onMain = Thread.isMainThread
+            lock.unlock()
+            return ClipboardBridge.png(fromTIFF: tiff, tooLarge: &tooLarge)
+        }
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyATiffOnTheMac()
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads, [], "the host was asked while a copy was still to go")
+        waitUntil("the picture went") { self.fake.imageWrites.count == 1 }
+        lock.lock()
+        XCTAssertEqual(onMain, false)
+        lock.unlock()
+        fake.answerImageWrite(sequence: 3)
+        settle()
+
+        // Counted as sent: the same picture copied again does not go again,
+        // and the host is asked next.
+        copyATiffOnTheMac()
+        bridge.syncNow()
+        waitUntil("the host was asked") { self.fake.reads.count == 1 }
+        XCTAssertEqual(fake.imageWrites.count, 1, "the same picture went twice")
+        XCTAssertEqual(fake.reads, [3])
+    }
+
+    /// Something copied while the PNG was being made is the newer copy: it
+    /// goes, and the picture does not.
+    func testACopyMadeWhileATiffWasEncodedWins() {
+        let started = DispatchSemaphore(value: 0)
+        let mayFinish = DispatchSemaphore(value: 0)
+        bridge.encodesTIFF = { tiff, tooLarge in
+            started.signal()
+            mayFinish.wait()
+            return ClipboardBridge.png(fromTIFF: tiff, tooLarge: &tooLarge)
+        }
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyATiffOnTheMac()
+        bridge.syncNow()
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        copyOnTheMac("copied while the picture was encoded")
+        bridge.syncNow()
+        mayFinish.signal()
+        waitUntil("the newer copy went") { self.fake.writes.count == 1 }
+        XCTAssertEqual(fake.writes, ["copied while the picture was encoded"])
+        XCTAssertEqual(fake.imageWrites, [])
+    }
+
+    /// A bridge stopped while the PNG was being made has not sent the
+    /// picture, so the next one does.
+    func testATiffStillBeingEncodedAtAStopGoesUnderTheNextBridge() {
+        let started = DispatchSemaphore(value: 0)
+        let mayFinish = DispatchSemaphore(value: 0)
+        bridge.encodesTIFF = { tiff, tooLarge in
+            started.signal()
+            mayFinish.wait()
+            return ClipboardBridge.png(fromTIFF: tiff, tooLarge: &tooLarge)
+        }
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyATiffOnTheMac()
+        bridge.syncNow()
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        bridge.stop()
+        mayFinish.signal()
+        settle()
+        XCTAssertEqual(fake.imageWrites, [])
+
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        bridge.syncNow()
+        waitUntil("the picture went") { self.fake.imageWrites.count == 1 }
+    }
+
+    /// A TIFF too big to send is said, as a PNG is, once the header is read.
+    func testATiffTooLargeForThePCIsSaid() {
+        var told = 0
+        bridge.onPictureTooLarge = { told += 1 }
+        bridge.encodesTIFF = { _, tooLarge in
+            tooLarge = true
+            return nil
+        }
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyATiffOnTheMac()
+        bridge.syncNow()
+        waitUntil("it was said") { told == 1 }
+        XCTAssertEqual(fake.imageWrites, [])
+        // And the host is asked, as after any copy that does not go.
+        waitUntil("the host was asked") { self.fake.reads.count == 1 }
+        fake.answerRead(sequence: 1, unchanged: true)
+        settle()
+        bridge.syncNow()
+        XCTAssertEqual(told, 1)
     }
 
     /// Finder puts a copied file's icon beside it; the icon is not the copy.
