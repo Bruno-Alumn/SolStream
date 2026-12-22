@@ -466,6 +466,14 @@ public final class AgentConnection {
     /// The PC's name from its greeting, cleaned: recorded beside the token
     /// once proved, so the PC is known by name at its next address.
     private var greetedName: String?
+    /// What the PC is called in anything said to the person: the name it
+    /// proved at pairing, then the one this greeting gave, then the address
+    /// dialled. The proved one first -- the greeting's is whatever answered,
+    /// and several of these messages say it may not be the PC. For words
+    /// only: every stored token and name is kept under `host`.
+    private var shownName: String {
+        TokenStore.name(for: host) ?? greetedName ?? host
+    }
     /// The token found by that name, not stored for this address, while it
     /// is being proved. Compared with the token at the refusal, so one typed
     /// since is never taken for it: refused, a token found by name is "not
@@ -553,7 +561,7 @@ public final class AgentConnection {
             guard Data(smtHex: trimmed) != nil else {
                 Log.error("[agent] the token typed for \(self.host) is not hexadecimal; "
                           + "asking again rather than dropping the connection")
-                self.report(.needsToken(host: self.host, rejected: true))
+                self.report(.needsToken(host: self.shownName, rejected: true))
                 return
             }
             self.token = trimmed
@@ -570,7 +578,7 @@ public final class AgentConnection {
             if !self.authenticate(with: trimmed) {
                 Log.error("[agent] \(self.host) offered no auth challenge; refusing to send the token")
                 self.wantsConnection = false
-                self.report(.failed("\(self.host) is running an older version of SolStream, or "
+                self.report(.failed("\(self.shownName) is running an older version of SolStream, or "
                                     + "something is impersonating it. Update SolStream on that PC."))
                 self.dropConnection(AgentError.unexpectedDowngrade, reconnect: false)
             }
@@ -827,7 +835,7 @@ public final class AgentConnection {
     /// The host is serving somebody and has said so, before any greeting.
     private func handleBusy(_ message: [String: Any]) {
         let text = message["message"] as? String
-            ?? "\(host) is already streaming to another Mac."
+            ?? "\(shownName) is already streaming to another Mac."
         // A host that can tell its sessions apart offers to hand back one this
         // Mac left there. A host that predates the offer never makes it.
         if !takeoverAsked, (message["takeover"] as? NSNumber)?.intValue == 1,
@@ -847,7 +855,7 @@ public final class AgentConnection {
             busyRetries += 1
             Log.info("[agent] \(host) is still holding a session (\(holder)); "
                      + "trying again in \(String(format: "%.1f", delay))s")
-            report(.waiting("Waiting for \(host) to let go of the last connection…"))
+            report(.waiting("Waiting for \(shownName) to let go of the last connection…"))
             // A wait of its own, at its own pace: not counted into the backoff a
             // plain failure after it starts from.
             reconnectAttempt = 0
@@ -856,7 +864,7 @@ public final class AgentConnection {
             // The host's words for its own session are about a wait in
             // progress -- "still letting go" -- and nothing will try again
             // after this, so they are not the ones to leave on screen.
-            let shown = holder == .thisMac ? Self.heldByThisMacMessage(host: host) : text
+            let shown = holder == .thisMac ? Self.heldByThisMacMessage(host: shownName) : text
             Log.error("[agent] \(text)")
             // Before the report, so whoever hears it already finds
             // `willReconnect` false.
@@ -1150,9 +1158,10 @@ public final class AgentConnection {
                 // connection that never got going is told what went wrong
                 // instead: there was nothing to reconnect to.
                 if !self.socketWasReady && self.reconnectAttempt == 0 {
-                    self.report(.failed(Self.explain(error, host: self.host, port: self.port)))
+                    self.report(.failed(Self.explain(error, host: self.host,
+                                                     called: self.shownName)))
                 } else {
-                    self.report(.failed("The connection to \(self.host) dropped. "
+                    self.report(.failed("The connection to \(self.shownName) dropped. "
                                         + "SolStream is reconnecting."))
                 }
                 self.failPending(error)
@@ -1186,7 +1195,7 @@ public final class AgentConnection {
         Log.error("[agent] cannot reach \(host):\(port): \(error). "
                   + "If SolStream is running there, it may be bound to one "
                   + "address only, or a firewall may be blocking the port.")
-        report(.failed(Self.explain(error, host: host, port: port)))
+        report(.failed(Self.explain(error, host: host, called: shownName)))
         // This socket can become ready again, and waiting does not retract
         // commands already sent. Keep its reply FIFO until it is replaced;
         // the head request's timeout still bounds a wait that never recovers.
@@ -1310,24 +1319,27 @@ public final class AgentConnection {
     /// one that did not fit.
     ///
     /// The detail still goes to the log, where somebody diagnosing it will look.
-    private static func explain(_ error: NWError, host: String, port: UInt16) -> String {
+    /// - Parameter host: what was dialled. Only a name that was not found is
+    ///   said by it: "check the name" is about what was typed.
+    /// - Parameter name: what the person knows the PC by; see `shownName`.
+    static func explain(_ error: NWError, host: String, called name: String) -> String {
         switch error {
         case .posix(.ECONNREFUSED):
-            return "\(host) is on, but SolStream isn't running there. Open SolStream on the "
+            return "\(name) is on, but SolStream isn't running there. Open SolStream on the "
                 + "PC, or sign in to Windows."
         case .posix(.EHOSTUNREACH), .posix(.ENETUNREACH):
             // This Mac's side: no route, or macOS keeping SolStream off the
             // local network.
-            return "This Mac can't reach \(host). Check the Mac's Wi-Fi or Tailscale, and "
+            return "This Mac can't reach \(name). Check the Mac's Wi-Fi or Tailscale, and "
                 + "SolStream's Local Network access in System Settings."
         case .posix(.ETIMEDOUT):
-            return "No answer from \(host). Check the PC is awake, someone is signed in to "
+            return "No answer from \(name). Check the PC is awake, someone is signed in to "
                 + "Windows, and SolStream is running."
         case .dns:
             return "Couldn't find a PC called \(host). Check the name, or use the address "
                 + "shown on SolStream's window on the PC."
         default:
-            return "Can't reach \(host) from this Mac. Check both are on the same network, "
+            return "Can't reach \(name) from this Mac. Check both are on the same network, "
                 + "or on Tailscale."
         }
     }
@@ -2981,7 +2993,7 @@ public final class AgentConnection {
             // disguise it, and it never decides anything -- the address this
             // Mac dialled, `self.host`, does.
             greetedName = (message["host"] as? String).flatMap(HostBrowser.cleanName)
-            let host = greetedName ?? self.host
+            let host = shownName
             let version = message["version"] as? Int ?? 0
             // Before any branch below needs it: a token supplied later by the
             // user authenticates against the challenge from THIS greeting.
@@ -3107,7 +3119,7 @@ public final class AgentConnection {
                           + "refusing the connection")
                 pendingEphemeral = nil
                 wantsConnection = false
-                report(.failed("\(host) answered a pairing token this Mac had not sent. "
+                report(.failed("\(shownName) answered a pairing token this Mac had not sent. "
                                + "Something may be impersonating your PC."))
                 dropConnection(AgentError.unexpectedDowngrade, reconnect: false)
                 return
@@ -3141,7 +3153,7 @@ public final class AgentConnection {
                         // Said, not only logged: without it the picker spun on
                         // and a stream's windows never said the link was gone.
                         wantsConnection = false
-                        report(.failed("\(host) could not agree a key with this Mac. "
+                        report(.failed("\(shownName) could not agree a key with this Mac. "
                                        + "Connect again; if it keeps happening, pair again."))
                         dropConnection(AgentError.protocolDesync, reconnect: false)
                         return
@@ -3183,7 +3195,7 @@ public final class AgentConnection {
                     Log.error("[agent] \(host) took the token but the channel is not "
                               + "encrypted — refusing to carry on in the clear")
                     wantsConnection = false
-                    report(.failed("\(host) would not encrypt the connection. Update "
+                    report(.failed("\(shownName) would not encrypt the connection. Update "
                                    + "SolStream on that PC; if it is already up to "
                                    + "date, something may be impersonating it."))
                     dropConnection(AgentError.unexpectedDowngrade, reconnect: false)
@@ -3209,7 +3221,7 @@ public final class AgentConnection {
                           + "encrypted channel: \(message["message"] as? String ?? "")")
                 pendingEphemeral = nil
                 wantsConnection = false
-                report(.failed("\(host) could not agree a key with this Mac. "
+                report(.failed("\(shownName) could not agree a key with this Mac. "
                                + "Connect again; if it keeps happening, pair again."))
                 dropConnection(AgentError.protocolDesync, reconnect: false)
                 return
@@ -3223,7 +3235,7 @@ public final class AgentConnection {
                 token = nil
                 pendingEphemeral = nil
                 awaitingToken = true
-                report(.needsToken(host: host, rejected: false))
+                report(.needsToken(host: shownName, rejected: false))
             } else {
                 Log.error("[agent] token rejected")
                 TokenStore.remove(for: host)
@@ -3237,7 +3249,7 @@ public final class AgentConnection {
                 token = nil
                 pendingEphemeral = nil
                 awaitingToken = true
-                report(.needsToken(host: host, rejected: true))
+                report(.needsToken(host: shownName, rejected: true))
             }
             // Whichever way it went, the framing is now settled on both ends.
             // Refused, they are held again (`mayTalk`) for the next proof

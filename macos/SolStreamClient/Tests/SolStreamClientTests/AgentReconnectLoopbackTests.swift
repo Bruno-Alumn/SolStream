@@ -729,8 +729,9 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertFalse(agent.willReconnect)
         XCTAssertGreaterThanOrEqual(states.waits.count, 3, "it knocked again meanwhile, and said so")
         // Not the host's "still letting go", which promises a wait that is
-        // over: nothing tries again after this.
-        XCTAssertEqual(states.failures, [AgentConnection.heldByThisMacMessage(host: "::1")])
+        // over: nothing tries again after this. And by the name it paired
+        // under, not the address dialled.
+        XCTAssertEqual(states.failures, [AgentConnection.heldByThisMacMessage(host: "TEST-PC")])
         XCTAssertFalse(states.failures.contains { $0.contains("letting go") })
 
         // Longer than the longest wait between knocks, and than the two
@@ -894,6 +895,85 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         wait(for: [windowsAnswered, appsAnswered], timeout: 5)
         XCTAssertEqual(titles, ["Notepad"])
         XCTAssertEqual(names, ["Calculator"], "the next request must not consume the older reply")
+    }
+
+    // MARK: - What the PC is called
+
+    /// The sheet names the PC the same way each time it asks: by the name
+    /// its greeting gave, after a refused token and a mistyped one as before
+    /// them, not by the address dialled.
+    func testEveryAskForATokenNamesThePCTheSameWay() throws {
+        let host = ScriptedHost { _, connection in
+            connection.send(Self.helloAskingForAToken)
+            _ = connection.readLine(timeout: 5)
+            connection.send(#"{"type":"auth","ok":false}"#)
+            Thread.sleep(forTimeInterval: 2)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        var asks: [String] = []
+        let first = expectation(description: "asked")
+        let second = expectation(description: "asked again, refused")
+        let third = expectation(description: "asked again, mistyped")
+        agent.onState = { state in
+            guard case .needsToken(let name, let rejected) = state else { return }
+            asks.append("\(name) \(rejected)")
+            switch asks.count {
+            case 1:
+                first.fulfill()
+                agent.supplyToken(Self.token)
+            case 2:
+                second.fulfill()
+                agent.supplyToken("not a token")
+            case 3:
+                third.fulfill()
+            default:
+                break
+            }
+        }
+        agent.connect()
+        wait(for: [first, second, third], timeout: 8, enforceOrder: true)
+        XCTAssertEqual(asks, ["TEST-PC false", "TEST-PC true", "TEST-PC true"])
+    }
+
+    /// The name proved at pairing comes before the one a greeting gives: a
+    /// refusal that says something may be impersonating the PC names the PC,
+    /// not whatever the impostor called itself.
+    func testARefusalNamesThePCAsItWasPairedNotAsTheGreetingHasIt() throws {
+        TokenStore.set(Self.token, for: "::1")
+        TokenStore.setName("OFFICE-PC", for: "::1")
+        let host = ScriptedHost { _, connection in
+            connection.send(#"{"type":"hello","version":2,"host":"SOMETHING-ELSE","needsAuth":false}"#)
+            Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let record = StateRecord(agent)
+        let failed = expectation(description: "failed")
+        record.onFailure = { _ in failed.fulfill() }
+        agent.connect()
+        wait(for: [failed], timeout: 5)
+        XCTAssertEqual(record.failures.first?.hasPrefix("OFFICE-PC did not ask for the token"), true,
+                       "\(record.failures)")
+    }
+
+    /// Before any greeting, a failure names the PC as the person knows it --
+    /// except a name that was not found, which is about what was dialled.
+    func testAFailureToConnectNamesThePCAndANameNotFoundNamesWhatWasDialled() {
+        func said(_ error: NWError) -> String {
+            AgentConnection.explain(error, host: "100.101.7.42", called: "OFFICE-PC")
+        }
+        XCTAssertTrue(said(.posix(.ETIMEDOUT)).hasPrefix("No answer from OFFICE-PC."))
+        XCTAssertTrue(said(.posix(.ECONNREFUSED)).hasPrefix("OFFICE-PC is on, but"))
+        XCTAssertTrue(said(.posix(.EHOSTUNREACH)).hasPrefix("This Mac can't reach OFFICE-PC."))
+        XCTAssertTrue(said(.posix(.ECONNRESET)).hasPrefix("Can't reach OFFICE-PC from this Mac."))
+        let notFound = AgentConnection.explain(.dns(DNSServiceErrorType(kDNSServiceErr_NoSuchName)),
+                                               host: "ofice-pc.local", called: "OFFICE-PC")
+        XCTAssertTrue(notFound.hasPrefix("Couldn't find a PC called ofice-pc.local."), notFound)
     }
 
     // MARK: - A token asked for and not given
