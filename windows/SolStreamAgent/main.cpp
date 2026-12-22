@@ -1464,17 +1464,54 @@ enum class LaunchTrouble {
 /// the connection, with the prompt still waiting on the PC. Now the command
 /// thread answers after `wait_ms`, and the call finishes on its own thread
 /// whenever the prompt is answered.
+///
+/// The launch left waiting is remembered. Asked again for the same
+/// application while its prompt is still up, the answer is the same and at
+/// once: each further ShellExecuteEx used to hold the channel another ten
+/// seconds and put another prompt behind the first, for whoever went to the PC
+/// to answer one by one, each starting another copy.
+struct BoundedLaunch {
+    std::mutex lock;
+    std::condition_variable done_cv;
+    bool done = false;
+    bool abandoned = false;
+    BOOL executed = FALSE;
+    DWORD error = 0;
+    DWORD pid = 0;
+};
+/// The launch last left waiting on a prompt, what it was of, and since when.
+/// Locked: a Mac taking a session over is served on a new thread while the
+/// old one may still be inside a launch.
+std::mutex g_waiting_launch_cs;
+std::shared_ptr<BoundedLaunch> g_waiting_launch;  // guarded by g_waiting_launch_cs
+std::wstring g_waiting_launch_path;               // guarded by g_waiting_launch_cs
+ULONGLONG g_waiting_launch_since = 0;             // guarded by g_waiting_launch_cs
+
 bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, DWORD& launched_pid,
                          LaunchTrouble& trouble) {
-    struct State {
-        std::mutex lock;
-        std::condition_variable done_cv;
-        bool done = false;
-        bool abandoned = false;
-        BOOL executed = FALSE;
-        DWORD error = 0;
-        DWORD pid = 0;
-    };
+    using State = BoundedLaunch;
+    const std::wstring folded = FoldCase(path);
+    {
+        std::lock_guard<std::mutex> waiting(g_waiting_launch_cs);
+        if (g_waiting_launch) {
+            bool finished = false;
+            {
+                std::lock_guard<std::mutex> its(g_waiting_launch->lock);
+                finished = g_waiting_launch->done;
+            }
+            const ULONGLONG waited = GetTickCount64() - g_waiting_launch_since;
+            if (solstream::LaunchStillWaiting(true, g_waiting_launch_path == folded, finished,
+                                              waited)) {
+                Log("[agent] that launch is still waiting on an administrator prompt on "
+                    "the PC; not asking again");
+                trouble = LaunchTrouble::NeedsApproval;
+                return false;
+            }
+            if (finished || waited >= solstream::kWaitingLaunchRememberedMs) {
+                g_waiting_launch.reset();
+            }
+        }
+    }
     auto state = std::make_shared<State>();
     std::thread([path, state] {
         SHELLEXECUTEINFOW request{};
@@ -1517,6 +1554,13 @@ bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, DWORD& launche
     if (!state->done_cv.wait_for(guard, std::chrono::milliseconds(wait_ms),
                                  [&state] { return state->done; })) {
         state->abandoned = true;
+        guard.unlock();
+        {
+            std::lock_guard<std::mutex> waiting(g_waiting_launch_cs);
+            g_waiting_launch = state;
+            g_waiting_launch_path = folded;
+            g_waiting_launch_since = GetTickCount64();
+        }
         Log("[agent] the launch is waiting on an administrator prompt on the PC");
         trouble = LaunchTrouble::NeedsApproval;
         return false;

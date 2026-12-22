@@ -61,4 +61,16 @@ inline bool ForegroundIsMacsOwnDoing(bool held, uint64_t mac_press_at, uint64_t 
     return held && mac_press_at != 0 && mac_press_at >= asked_at;
 }
 
+/// How long a launch left waiting on an administrator prompt is remembered.
+/// One whose ShellExecuteEx never returns at all -- a hung shell extension --
+/// must not answer "waiting for approval" for that application for ever.
+constexpr uint64_t kWaitingLaunchRememberedMs = 3 * 60 * 1000;
+
+/// Whether a launch is answered at once as still waiting on the PC, rather
+/// than started again behind the one already waiting there.
+inline bool LaunchStillWaiting(bool one_waiting, bool same_path, bool finished,
+                               uint64_t waited_ms) {
+    return one_waiting && same_path && !finished && waited_ms < kWaitingLaunchRememberedMs;
+}
+
 }  // namespace solstream

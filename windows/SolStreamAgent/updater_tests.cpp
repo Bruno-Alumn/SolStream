@@ -2185,6 +2185,16 @@ void TestAgentRules() {
     CHECK(!ForegroundIsMacsOwnDoing(true, 4900, 5000));
     CHECK(!ForegroundIsMacsOwnDoing(true, 0, 5000));
     CHECK(!ForegroundIsMacsOwnDoing(false, 5200, 5000));
+
+    // Asked again for an application whose administrator prompt is still up:
+    // answered at once, not started again behind it. Any other application,
+    // one whose prompt was answered, and one waited on too long start anew.
+    CHECK(LaunchStillWaiting(true, true, false, 12000));
+    CHECK(!LaunchStillWaiting(false, true, false, 12000));
+    CHECK(!LaunchStillWaiting(true, false, false, 12000));
+    CHECK(!LaunchStillWaiting(true, true, true, 12000));
+    CHECK(LaunchStillWaiting(true, true, false, kWaitingLaunchRememberedMs - 1));
+    CHECK(!LaunchStillWaiting(true, true, false, kWaitingLaunchRememberedMs));
 }
 
 /// A file sent to the Mac: offered by path, fetched only by its offer's
