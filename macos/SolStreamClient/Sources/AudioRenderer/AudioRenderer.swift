@@ -650,6 +650,10 @@ final class AudioRingBuffer {
 
         lock = .allocate(capacity: 1)
         lock.initialize(to: os_unfair_lock())
+
+        // A static is worked out where it is first read, and but for this
+        // that was `read`, on the realtime thread: see `idleFlushTicks`.
+        _ = Self.idleFlushTicks
     }
 
     convenience init(latency: Latency, capacityMilliseconds: Int = 500) {
