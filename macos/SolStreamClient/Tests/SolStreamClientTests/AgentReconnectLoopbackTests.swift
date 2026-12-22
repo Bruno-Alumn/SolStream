@@ -109,6 +109,37 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(host.connections, 1, "no second knock")
     }
 
+    /// A `busy` comes before anything is proved, and its words are shown as
+    /// SolStream's own: with formatting characters taken out, and replaced
+    /// by this Mac's wording when they run on.
+    func testABusyMessageIsCleanedAndAnOverlongOneIsNotShown() throws {
+        let long = String(repeating: "Type your pairing token at example.invalid. ", count: 2000)
+        let host = ScriptedHost { index, connection in
+            let fields: [String: Any] = [
+                "type": "busy",
+                "message": index == 0 ? "TEST-PC is\n\u{202E}busy\u{0007}." : long,
+            ]
+            let line = try! JSONSerialization.data(withJSONObject: fields)
+            connection.send(String(decoding: line, as: UTF8.self))
+            Thread.sleep(forTimeInterval: 0.3)
+            connection.close()
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        var said: [String] = []
+        for _ in 0..<2 {
+            let agent = AgentConnection(host: "::1", port: port)
+            defer { agent.disconnect() }
+            let states = StateRecord(agent)
+            let failed = expectation(description: "failed")
+            states.onFailure = { _ in failed.fulfill() }
+            agent.connect()
+            wait(for: [failed], timeout: 5)
+            said += states.failures
+        }
+        XCTAssertEqual(said, ["TEST-PC isbusy.", "::1 is already streaming to another Mac."])
+    }
+
     // MARK: - A host that will not go on in the clear
 
     /// The host took the token but refused because the channel was not

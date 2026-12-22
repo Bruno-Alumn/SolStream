@@ -121,5 +121,35 @@ final class RecentsAgainstDiscoveryTests: XCTestCase {
         XCTAssertEqual(HostBrowser.cleanName("PC\u{0007}\u{0000}"), "PC")
         XCTAssertNil(HostBrowser.cleanName("\u{202E}\u{200B}"))
         XCTAssertNil(HostBrowser.cleanName(String(repeating: "x", count: 80)))
+        XCTAssertNil(HostBrowser.cleanName(String(repeating: "x", count: 64)))
+        XCTAssertNotNil(HostBrowser.cleanName(String(repeating: "x", count: 63)))
+    }
+
+    /// Characters are not a bound on their own: a letter under thousands of
+    /// combining marks is one. A long name in any script still fits.
+    func testANameIsBoundedInBytesAsWellAsCharacters() {
+        let stacked = "PC" + String(repeating: "\u{0301}", count: 40_000)
+        XCTAssertEqual(stacked.count, 2)
+        XCTAssertNil(HostBrowser.cleanName(stacked))
+        XCTAssertNil(HostBrowser.cleanName(String(repeating: "x\u{0301}\u{0302}\u{0303}\u{0304}", count: 40)))
+        XCTAssertNotNil(HostBrowser.cleanName(String(repeating: "\u{1F5A5}", count: 63)),
+                        "63 characters of four bytes each")
+        XCTAssertEqual(HostBrowser.cleanName("J\u{FFFD}RGEN-PC"), "J\u{FFFD}RGEN-PC",
+                       "an older host's repaired name keeps its replacement character")
+    }
+
+    /// Other text from an unproved peer: one line, cleaned, and not at all
+    /// when it is over its bounds.
+    func testTextFromAnUnprovedPeerIsCleanedAndBounded() {
+        XCTAssertEqual(HostBrowser.cleanText("Go to\n\u{202E}evil.example\u{0007} now",
+                                             characters: 200, bytes: 600),
+                       "Go toevil.example now")
+        XCTAssertNil(HostBrowser.cleanText(String(repeating: "a", count: 201),
+                                           characters: 200, bytes: 600))
+        XCTAssertNil(HostBrowser.cleanText(String(repeating: "\u{1F5A5}", count: 151),
+                                           characters: 200, bytes: 600))
+        XCTAssertNil(HostBrowser.cleanText(String(repeating: "a", count: 1_000_000),
+                                           characters: 200, bytes: 600))
+        XCTAssertNil(HostBrowser.cleanText(" \u{200B} ", characters: 200, bytes: 600))
     }
 }

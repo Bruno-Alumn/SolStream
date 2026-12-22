@@ -834,7 +834,11 @@ public final class AgentConnection {
 
     /// The host is serving somebody and has said so, before any greeting.
     private func handleBusy(_ message: [String: Any]) {
-        let text = message["message"] as? String
+        // The host's own words, from a line that comes before any greeting
+        // or proof: shown as SolStream's, so cleaned as a greeting's name is
+        // and bounded, or left for this Mac's.
+        let text = (message["message"] as? String)
+            .flatMap { HostBrowser.cleanText($0, characters: 200, bytes: 600) }
             ?? "\(shownName) is already streaming to another Mac."
         // A host that can tell its sessions apart offers to hand back one this
         // Mac left there. A host that predates the offer never makes it.

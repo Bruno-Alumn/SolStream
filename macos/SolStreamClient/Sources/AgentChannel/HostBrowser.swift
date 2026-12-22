@@ -324,6 +324,20 @@ public final class HostBrowser {
     /// characters -- a right-to-left override would make one PC's row read as
     /// another's -- and short. Nil for one that is nothing once cleaned.
     static func cleanName(_ raw: String) -> String? {
+        // 256 bytes holds 63 characters of any script. Characters alone are
+        // no bound: one letter under any number of combining marks is one.
+        cleanText(raw, characters: 63, bytes: 256)
+    }
+
+    /// Text from something that has proved nothing, fit to show as it is:
+    /// on one line, without control or formatting characters, and no longer
+    /// than `characters` and `bytes` of UTF-8 allow. Nil for text that is
+    /// nothing once cleaned, or too long -- cut short, it would read as
+    /// something its sender never said.
+    static func cleanText(_ raw: String, characters: Int, bytes: Int) -> String? {
+        // Before the scalars are walked: cleaning only ever shortens, and
+        // what is refused here can be megabytes.
+        guard raw.utf8.count <= bytes * 4 else { return nil }
         let kept = raw.unicodeScalars.filter {
             switch $0.properties.generalCategory {
             case .control, .format, .lineSeparator, .paragraphSeparator,
@@ -333,9 +347,9 @@ public final class HostBrowser {
                 return true
             }
         }
-        let name = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, name.count < 64 else { return nil }
-        return name
+        let text = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, text.utf8.count <= bytes, text.count <= characters else { return nil }
+        return text
     }
 
     /// Every host found, by name. Call with `lock` held.
