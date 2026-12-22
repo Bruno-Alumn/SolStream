@@ -8071,8 +8071,12 @@ int wmain(int argc, wchar_t** argv) {
         const DWORD length = GetFullPathNameW(argv[2], MAX_PATH * 4, full, nullptr);
         const std::wstring path = length > 0 && length < MAX_PATH * 4 ? full : argv[2];
         std::string refusal = solstream::FileOfferRefusal(path);
+        // Said once for a selection of files when it is the same for each of
+        // them (send_to_mac.h): 3 is this file's own reason, never shared.
+        int answer = 3;
         if (refusal.empty()) {
-            switch (solstream::SendFileToRunningHost(path)) {
+            answer = solstream::SendFileToRunningHost(path);
+            switch (answer) {
                 case 1:
                     return 0;
                 case 2:
@@ -8100,6 +8104,10 @@ int wmain(int argc, wchar_t** argv) {
                     refusal = "No Mac is connected to send this file to. Open SolStream on "
                               "your Mac, connect to this PC, then try again.";
             }
+        }
+        if (solstream::SendRefusalIsShared(answer)
+            && !solstream::FirstToSay(L"SendToMac." + std::to_wstring(answer))) {
+            return 0;
         }
         MessageBoxW(nullptr, ToWide(refusal).c_str(), L"Send to Mac",
                     MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);

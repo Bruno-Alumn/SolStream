@@ -631,6 +631,23 @@ void TestSetUpFailureText() {
     CHECK(SetUpFailureText("", true).empty());
 }
 
+/// One box for a selection of files that all fail for the same reason.
+void TestSendRefusalSaidOnce() {
+    using solstream::FirstToSay;
+    using solstream::SendRefusalIsShared;
+    // No host, a host not answering, no Mac, and no room: the same for all.
+    CHECK(SendRefusalIsShared(-1));
+    CHECK(SendRefusalIsShared(-2));
+    CHECK(SendRefusalIsShared(0));
+    CHECK(SendRefusalIsShared(2));
+    // This file in particular.
+    CHECK(!SendRefusalIsShared(3));
+    const std::wstring what = L"Test." + std::to_wstring(GetCurrentProcessId());
+    CHECK(FirstToSay(what + L".a"));
+    CHECK(!FirstToSay(what + L".a"));
+    CHECK(FirstToSay(what + L".b"));
+}
+
 /// The task that starts the installed host. Task Scheduler cannot be asked
 /// here, so these read the definition it would be handed.
 void TestLogonTask() {
@@ -5528,6 +5545,7 @@ int wmain(int argc, wchar_t** argv) {
     TestHostLogSink();
     TestDriverDownloadFailure();
     TestSetUpFailureText();
+    TestSendRefusalSaidOnce();
     TestLogonTask();
     TestLogonTaskAccounts();
     TestLogonTaskAccountOrder();

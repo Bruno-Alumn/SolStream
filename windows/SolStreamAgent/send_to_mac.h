@@ -44,6 +44,22 @@ std::string DownloadJson(long long id, long long offset);
 /// told of it. Its slot is free again at once.
 void ForgetFileOffer(uint64_t id);
 
+/// Whether a click that the running host answered with `answer` (see
+/// SendFileToRunningHost) and that could not send is refused for a reason
+/// every file of the same selection shares: no host, no Mac, no room for
+/// more offers. Explorer starts one copy of this program per selected file,
+/// and each would otherwise say the same thing in a box of its own. Not 3,
+/// the host turning down this file in particular.
+constexpr bool SendRefusalIsShared(int answer) {
+    return answer != 1 && answer != 3;
+}
+
+/// True for the first copy in this logon session to ask about `what`, and
+/// for as long as that copy runs false for every other: the one that says it
+/// while the rest stay quiet. True too when Windows cannot say, so that a
+/// refusal is never said by nobody.
+bool FirstToSay(const std::wstring& what);
+
 /// The "Send to Mac" item on every file's right-click menu, machine-wide, as
 /// the install is. Logged, never fatal.
 void RegisterSendToMac(const std::wstring& exe);

@@ -261,6 +261,17 @@ void ForgetFileOffer(uint64_t id) {
     g_offers.erase(id);
 }
 
+bool FirstToSay(const std::wstring& what) {
+    // Local\ is this logon session. Never closed: held until this copy ends,
+    // which is when its message has been read.
+    const HANDLE said = CreateMutexW(nullptr, FALSE, (L"Local\\SolStream.Said." + what).c_str());
+    if (said && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(said);
+        return false;
+    }
+    return true;
+}
+
 void RegisterSendToMac(const std::wstring& exe) {
     const std::wstring key = std::wstring(L"SOFTWARE\\") + kVerbKey;
     bool ok = SetString(HKEY_LOCAL_MACHINE, key, nullptr, L"Send to Mac");
