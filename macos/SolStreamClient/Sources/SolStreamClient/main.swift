@@ -551,13 +551,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let targets = WakeOnLAN.targets(for: host)
         guard !targets.isEmpty, WakeOnLAN.wake(targets) else { return false }
         Log.info("[app] \(host) is not answering; woke it to open \"\(link.name)\"")
-        picker.showWaiting(LaunchWake.waking(host, app: link.name))
+        // By its name, as "Connecting to…" just said it; the log keeps the
+        // address.
+        let label = pcLabel(host)
+        picker.showWaiting(LaunchWake.waking(label, app: link.name))
         launchWake = LaunchWake(retry: { [weak agent] in
             agent?.retryUnanswered()
         }, notWoken: { [weak picker] in
             Log.error("[app] \(host) did not answer within a minute of the wake; "
                       + "trying every half minute")
-            picker?.showFailure(LaunchWake.notWoken(host), isConnection: true)
+            picker?.showFailure(LaunchWake.notWoken(label), isConnection: true)
         })
         return true
     }
@@ -1451,12 +1454,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Not `display.name`, which is Windows' device name, \\.\DISPLAY1.
         alert.messageText = "Streaming this would send everything on \(pcLabel(host))'s monitor"
         alert.informativeText = """
-            \(host) has no virtual display for SolStream to put \(names) on, so it will \
+            \(pcLabel(host)) has no virtual display for SolStream to put \(names) on, so it will \
             capture that whole monitor and show you a piece of the picture. Everything \
             else on the monitor is captured with it — every other window, and anything \
             that opens there while you are connected — and all of it crosses the network.
 
-            SolStream's own virtual display on \(host) is what lets it send just the \
+            SolStream's own virtual display on \(pcLabel(host)) is what lets it send just the \
             app. Set it up from SolStream on the PC.
             """
         // "Don't Stream" first, so it is the default and Return is the safe
