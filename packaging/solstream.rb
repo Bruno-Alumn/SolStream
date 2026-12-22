@@ -2,8 +2,8 @@
 # Bruno-Alumn/homebrew-solstream (Casks/solstream.rb); this copy is the source.
 # scripts/update-packages.sh sets the version and sha256 from the latest release.
 cask "solstream" do
-  version "2.0.3"
-  sha256 "504b40834198dc152ff4f65eaebe6cd5669c3fc3afca325ee1f1557fa5d27b13"
+  version "2.0.4"
+  sha256 "c8188f7c33dfa9fb90b6c4c0380a4bc1082be8674a3bdd7a868b975a40c3a1d4"
 
   url "https://github.com/Bruno-Alumn/SolStream/releases/download/v#{version}/SolStream-#{version}-macOS.zip"
   name "SolStream"
@@ -34,10 +34,6 @@ cask "solstream" do
   ]
 
   caveats <<~EOS
-    SolStream isn't notarized by Apple, so macOS refuses it the first time
-    you open it. Dismiss the warning, then choose Open Anyway in System
-    Settings → Privacy & Security.
-
     The PC needs SolStream too: run SolStreamSetup from
     https://github.com/Bruno-Alumn/SolStream/releases/latest on Windows.
   EOS
