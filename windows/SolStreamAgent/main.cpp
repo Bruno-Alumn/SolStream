@@ -8107,6 +8107,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (solstream::SendRefusalIsShared(answer)
             && !solstream::FirstToSay(L"SendToMac." + std::to_wstring(answer))) {
+            // The copy that is saying it may have been left open behind
+            // other windows since an earlier try: brought forward, so this
+            // click is not one that nothing answers.
+            if (HWND box = FindWindowW(L"#32770", L"Send to Mac")) {
+                SetForegroundWindow(box);
+            }
             return 0;
         }
         MessageBoxW(nullptr, ToWide(refusal).c_str(), L"Send to Mac",
