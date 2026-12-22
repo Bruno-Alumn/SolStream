@@ -646,6 +646,70 @@ final class ChannelCryptoTests: XCTestCase {
         (try channel(), try channel())
     }
 
+    /// The keys and the first records, frozen, for the inputs `channel()`
+    /// uses: token 00112233445566778899aabbccddeeff, the challenge "ab" and
+    /// the nonce "cd" 32 times over as text, and the scalars 0x11 and 0x22
+    /// repeated.
+    ///
+    /// Every other test here builds both ends from this one class, so it
+    /// passes whatever the layout is -- and the Mac and the PC update
+    /// separately, so a layout that moved on one end is every connection
+    /// failing at the switch to the sealed channel. These bytes were not made
+    /// by this code: they come from the host's layout as
+    /// windows/SolStreamAgent/media/channel.cpp and smt.cpp have it, worked
+    /// with the standard library's SHA-256 and HMAC and with P-256 and
+    /// AES-256-GCM written out by hand and checked against the FIPS-197 and
+    /// GCM specification vectors first:
+    ///
+    ///     salt = SHA256("SolStream channel v2" || challenge || cnonce || cpub || hpub)
+    ///     okm  = HKDF(salt, Z || token, "SolStream channel keys v2", 100)
+    ///     to the Mac: key okm[0..<32], nonce prefix okm[64..<70]
+    ///     to the PC:  key okm[32..<64], nonce prefix okm[70..<76]
+    ///     session tag okm[75], hostAuth okm[76..<88]
+    ///     record = length(4) || 0x10 || tag || counter(6) || ciphertext || GCM tag(16)
+    ///     nonce  = prefix(6) || counter(6), additional data = the 8 header bytes
+    func testTheKeysAndTheFirstRecordsAreTheOnesTheHostDerives() throws {
+        let mac = try channel()
+        XCTAssertEqual(mac.hostAuth, "842e75f48658cb1383bf2fc1")
+
+        // What this Mac writes, counters 0 and 1.
+        XCTAssertEqual(try mac.seal(Data(#"{"cmd":"ping"}"#.utf8)).smtHex,
+                       "00000026105c000000000000646be8918a102e6b734641332e838c211bfbfe4f9490"
+                       + "eaa273aff3739bd4")
+        XCTAssertEqual(try mac.seal(Data(#"{"cmd":"windows"}"#.utf8)).smtHex,
+                       "00000029105c000000000001ce27b9a09854f0990de630f910dc4c7c0f00f6b74f83"
+                       + "81f8819e11e951a5603538")
+
+        // What the host writes, read as it arrives: two records in one buffer.
+        let first = "00000027105c0000000000007df8147a28be7654250037e758ff078972ca7d62a2c8"
+            + "808eed0e53b8d10323"
+        let second = "00000031105c0000000000015399eef550faacd0a535aa6e243bfc7a5cbcb2d2de48"
+            + "8ffed76f0d8c22a90607fcd7f26efea74f070d"
+        var buffer = try XCTUnwrap(Data(smtHex: first + second))
+        XCTAssertEqual(try mac.open(from: &buffer), Data(#"{"type":"pong"}"#.utf8))
+        XCTAssertEqual(try mac.open(from: &buffer), Data(#"{"type":"windowsChanged"}"#.utf8))
+        XCTAssertTrue(buffer.isEmpty)
+
+        // And the stand-in the loopback tests play the host with writes the
+        // same bytes, so what they prove is about the real framing.
+        let host = try channel()
+        XCTAssertEqual(try host.sealAsHost(Data(#"{"type":"pong"}"#.utf8)).smtHex, first)
+        XCTAssertEqual(try host.sealAsHost(Data(#"{"type":"windowsChanged"}"#.utf8)).smtHex, second)
+    }
+
+    /// The points the frozen bytes were worked from are the ones these
+    /// scalars give, so the vector and `channel()` start from the same place.
+    func testTheFrozenVectorsPointsAreTheScalarsOwn() throws {
+        let client = try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x11, count: 32))
+        let host = try P256.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x22, count: 32))
+        XCTAssertEqual(client.publicKey.x963Representation.smtHex,
+                       "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed"
+                       + "194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794")
+        XCTAssertEqual(host.publicKey.x963Representation.smtHex,
+                       "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf3"
+                       + "50185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285")
+    }
+
     /// A different ephemeral key gives different channel keys, which is the
     /// whole of what forward secrecy buys: the token alone is not enough to
     /// reconstruct a session whose ephemeral half was thrown away.
