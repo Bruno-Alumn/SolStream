@@ -550,16 +550,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { return false }
         let targets = WakeOnLAN.targets(for: host)
         guard !targets.isEmpty, WakeOnLAN.wake(targets) else { return false }
-        Log.info("[app] \(host) is not answering; woke it to open \"\(link.name)\"")
         // By its name, as "Connecting to…" just said it; the log keeps the
         // address.
         let label = pcLabel(host)
-        picker.showWaiting(LaunchWake.waking(label, app: link.name))
+        // From another network the wake can't reach it: said at once, not
+        // after a minute of "Waking…". Tried all the same, as below: the PC
+        // may be awake and only slow to answer at this address, and nothing
+        // else tries a first connection again.
+        let elsewhere = WakeOnLAN.reaches(
+            targets, fromBroadcasts: HostBrowser.interfaceBroadcasts()) == false
+        if elsewhere {
+            Log.info("[app] \(host) is not answering, and is on a network this Mac isn't on: "
+                     + "a wake can't reach it; trying it again meanwhile")
+            picker.showFailure(LaunchWake.otherNetwork(label), isConnection: true)
+        } else {
+            Log.info("[app] \(host) is not answering; woke it to open \"\(link.name)\"")
+            picker.showWaiting(LaunchWake.waking(label, app: link.name))
+        }
         launchWake = LaunchWake(retry: { [weak agent] in
             agent?.retryUnanswered()
         }, notWoken: { [weak picker] in
             Log.error("[app] \(host) did not answer within a minute of the wake; "
                       + "trying every half minute")
+            // Away from its network that has been said already, and "hasn't
+            // woken" would blame a wake that never arrived.
+            guard !elsewhere else { return }
             picker?.showFailure(LaunchWake.notWoken(label), isConnection: true)
         })
         return true

@@ -22,6 +22,13 @@ final class LaunchWakeTests: XCTestCase {
         let notWoken = LaunchWake.notWoken("gaming-pc")
         XCTAssertTrue(notWoken.contains("Wake-on-LAN"))
         XCTAssertTrue(notWoken.contains("signed in"))
+        // Away from the PC's network: not that it is asleep, which nothing
+        // here knows, and only what goes on happening.
+        let elsewhere = LaunchWake.otherNetwork("gaming-pc")
+        XCTAssertTrue(elsewhere.hasPrefix("gaming-pc isn't answering"))
+        XCTAssertTrue(elsewhere.contains("Wake can't reach it"))
+        XCTAssertTrue(elsewhere.contains("keeps trying"))
+        XCTAssertFalse(elsewhere.contains("asleep"))
     }
 
     func testStopsWhenTold() {

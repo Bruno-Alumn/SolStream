@@ -33,6 +33,15 @@ final class LaunchWake {
         "Waking \(host) to open \(app)… This can take up to a minute."
     }
 
+    /// What it says, at once, when the PC's network is one this Mac isn't on:
+    /// a wake can't reach it. Not that it is asleep -- a launcher made at home
+    /// keeps the address it had there, and away from home the PC is as often
+    /// awake and not at that address.
+    static func otherNetwork(_ host: String) -> String {
+        "\(host) isn't answering, and this Mac isn't on its network, so Wake can't reach it. "
+            + "SolStream keeps trying while this is open."
+    }
+
     /// What it says when the minute is up.
     static func notWoken(_ host: String) -> String {
         "\(host) hasn't woken. Wake-on-LAN may be off on it, or it's on another network, "
