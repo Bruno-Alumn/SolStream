@@ -3021,6 +3021,23 @@ public final class AgentConnection {
             }
             return
         case "auth":
+            // Only as the answer to a proof that is out. The host writes this
+            // line in reply to the proof and at no other time, so one nobody
+            // asked for is not the host: accepted, it opened a session in the
+            // clear for whatever sent it -- after a refusal that had emptied
+            // `token`, or to a Mac that held none -- and refused, it removed
+            // a pairing no proof had tested. Final, as the other impersonation
+            // checks are: coming back meets the same stranger.
+            guard authInFlight else {
+                Log.error("[agent] \(self.host) answered a proof this Mac had not sent; "
+                          + "refusing the connection")
+                pendingEphemeral = nil
+                wantsConnection = false
+                report(.failed("\(host) answered a pairing token this Mac had not sent. "
+                               + "Something may be impersonating your PC."))
+                dropConnection(AgentError.unexpectedDowngrade, reconnect: false)
+                return
+            }
             let accepted = message["ok"] as? Bool == true
             if accepted {
                 // This reply is the last thing that arrives in the clear, and
@@ -3084,7 +3101,11 @@ public final class AgentConnection {
                 // for the same reason as the impersonation check above: coming
                 // straight back gets the same stripped greeting from the same
                 // stranger.
-                if channel == nil, token != nil {
+                //
+                // Whatever this Mac holds: the test used to be skipped with no
+                // token in hand, and an acceptance is never a reason to talk
+                // in the clear.
+                if channel == nil {
                     Log.error("[agent] \(host) took the token but the channel is not "
                               + "encrypted — refusing to carry on in the clear")
                     wantsConnection = false
@@ -3126,6 +3147,7 @@ public final class AgentConnection {
                 refusedNameToken = nameToken
                 self.nameToken = nil
                 token = nil
+                pendingEphemeral = nil
                 awaitingToken = true
                 report(.needsToken(host: host, rejected: false))
             } else {
@@ -3139,6 +3161,7 @@ public final class AgentConnection {
                 // host's three attempts per reconnect, and reporting
                 // `rejected: true` about a token the person had never been shown.
                 token = nil
+                pendingEphemeral = nil
                 awaitingToken = true
                 report(.needsToken(host: host, rejected: true))
             }

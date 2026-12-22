@@ -339,6 +339,164 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertNil(seen.get("asked"), "a request reached a host that asked for no token")
     }
 
+    // MARK: - An auth reply nobody asked for, or one that seals nothing
+
+    private static let helloAskingForAToken =
+        #"{"type":"hello","version":2,"host":"TEST-PC","needsAuth":true,"#
+        + #""challenge":"\#(String(repeating: "ab", count: 32))","channelCrypto":2}"#
+
+    /// Connect to a host whose script forges its way towards a session, with
+    /// a request already asked: the connection must fail for good, with no
+    /// session and no display list, and `finished` is the script saying it
+    /// has read whatever the Mac sent after the forgery.
+    private func connectExpectingRefusal(_ agent: AgentConnection,
+                                         finished: DispatchSemaphore,
+                                         file: StaticString = #filePath,
+                                         line: UInt = #line) -> StateRecord {
+        let record = StateRecord(agent)
+        let refused = expectation(description: "refused")
+        record.onFailure = { _ in refused.fulfill() }
+        var listed = false
+        agent.onDisplays = { _ in listed = true }
+        agent.connect()
+        // What a clipboard poll or the picker has waiting: held for the
+        // handshake, and released in the clear by a forged acceptance.
+        agent.windows { _ in }
+        wait(for: [refused], timeout: 8)
+        XCTAssertEqual(finished.wait(timeout: .now() + 8), .success, file: file, line: line)
+        // The main queue's turn, for a display list on its way here.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertFalse(listed, "the forged greeting's displays were taken", file: file, line: line)
+        XCTAssertFalse(agent.isSessionUp, file: file, line: line)
+        XCTAssertFalse(agent.willReconnect, "final, as an impersonation is", file: file, line: line)
+        return record
+    }
+
+    /// The Mac holds no token and has sent nothing: an acceptance out of
+    /// nowhere is not a session.
+    func testAnAcceptanceWithNoProofOutIsRefused() throws {
+        let seen = Observations()
+        let finished = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            connection.send(Self.helloAskingForAToken)
+            connection.send(#"{"type":"auth","ok":true}"#)
+            connection.send(ScriptedHost.displays)
+            seen.set("afterForgery", connection.readLine(timeout: 2))
+            finished.signal()
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let record = connectExpectingRefusal(agent, finished: finished)
+        XCTAssertTrue(record.failures.first?.contains("impersonating") == true, "\(record.failures)")
+        XCTAssertNil(seen.get("afterForgery"), "a request went to a host that proved nothing")
+        XCTAssertEqual(host.connections, 1)
+    }
+
+    /// The Mac's proof is refused, which empties the token it holds, and then
+    /// accepted by a second reply: the second answers nothing.
+    func testAnAcceptanceAfterARefusalIsRefused() throws {
+        let seen = Observations()
+        let finished = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            connection.send(Self.helloAskingForAToken)
+            seen.set("proof", ScriptedHost.json(connection.readLine(timeout: 5))?["cmd"])
+            connection.send(#"{"type":"auth","ok":false}"#)
+            connection.send(#"{"type":"auth","ok":true}"#)
+            connection.send(ScriptedHost.displays)
+            seen.set("afterForgery", connection.readLine(timeout: 2))
+            finished.signal()
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        TokenStore.set(Self.token, for: "::1")
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        let record = connectExpectingRefusal(agent, finished: finished)
+        XCTAssertEqual(seen.get("proof") as? String, "auth")
+        XCTAssertTrue(record.failures.first?.contains("impersonating") == true, "\(record.failures)")
+        XCTAssertNil(seen.get("afterForgery"), "a request went out in the clear")
+    }
+
+    /// The same by the name a greeting gives: the token paired with that name
+    /// at another address is proved, refused, and then "accepted". Nothing
+    /// stored is touched, and no session opens.
+    func testAnAcceptanceAfterATokenFoundByNameIsRefusedIsRefused() throws {
+        TokenStore.set(Self.token, for: "old-address.invalid")
+        TokenStore.setName("TEST-PC", for: "old-address.invalid")
+        let seen = Observations()
+        let finished = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            connection.send(Self.helloAskingForAToken)
+            seen.set("proof", ScriptedHost.json(connection.readLine(timeout: 5))?["cmd"])
+            connection.send(#"{"type":"auth","ok":false}"#)
+            connection.send(#"{"type":"auth","ok":true}"#)
+            connection.send(ScriptedHost.displays)
+            seen.set("afterForgery", connection.readLine(timeout: 2))
+            finished.signal()
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let record = connectExpectingRefusal(agent, finished: finished)
+        XCTAssertEqual(seen.get("proof") as? String, "auth")
+        XCTAssertTrue(record.failures.first?.contains("impersonating") == true, "\(record.failures)")
+        XCTAssertNil(seen.get("afterForgery"), "a request went out in the clear")
+        XCTAssertEqual(TokenStore.token(for: "old-address.invalid"), Self.token)
+        XCTAssertNil(TokenStore.token(for: "::1"))
+    }
+
+    /// A proof is out and the reply accepts it with no key to seal with: the
+    /// token was right or the host is not the host, and neither is a reason
+    /// to go on in the clear. The token is kept.
+    func testAnAcceptanceThatSealsNothingIsRefused() throws {
+        let seen = Observations()
+        let finished = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            connection.send(Self.helloAskingForAToken)
+            seen.set("proof", ScriptedHost.json(connection.readLine(timeout: 5))?["cmd"])
+            connection.send(#"{"type":"auth","ok":true}"#)
+            connection.send(ScriptedHost.displays)
+            seen.set("afterForgery", connection.readLine(timeout: 2))
+            finished.signal()
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        TokenStore.set(Self.token, for: "::1")
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        let record = connectExpectingRefusal(agent, finished: finished)
+        XCTAssertEqual(seen.get("proof") as? String, "auth")
+        XCTAssertTrue(record.failures.first?.contains("would not encrypt") == true,
+                      "\(record.failures)")
+        XCTAssertNil(seen.get("afterForgery"), "a request went out in the clear")
+        XCTAssertEqual(TokenStore.token(for: "::1"), Self.token)
+    }
+
+    /// A refusal nobody asked for, ahead of any greeting, does not cost the
+    /// pairing: no proof was out for it to be the answer to.
+    func testARefusalWithNoProofOutLeavesTheTokenStored() throws {
+        let seen = Observations()
+        let finished = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            connection.send(#"{"type":"auth","ok":false}"#)
+            connection.send(Self.helloAskingForAToken)
+            seen.set("afterForgery", connection.readLine(timeout: 2))
+            finished.signal()
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        TokenStore.set(Self.token, for: "::1")
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        let record = connectExpectingRefusal(agent, finished: finished)
+        XCTAssertTrue(record.failures.first?.contains("impersonating") == true, "\(record.failures)")
+        XCTAssertNil(seen.get("afterForgery"), "a proof went to a host that forged a refusal")
+        XCTAssertEqual(TokenStore.token(for: "::1"), Self.token, "a pairing no proof had tested")
+    }
+
     /// Back during a slow launch, and the same PC chosen again: the host is
     /// still letting go of this Mac's own session, so even a first connection
     /// waits for it rather than being told another Mac is streaming.
