@@ -573,6 +573,97 @@ final class ClipboardBridgeTests: XCTestCase {
         settle()
     }
 
+    /// The host gives a write the number its clipboard had while still open,
+    /// and the number moves as it closes: the next read reports the picture
+    /// just sent as a change. Fetched, it came back encoded again, and
+    /// replaced the Mac's copy with that PNG alone.
+    func testAPictureJustSentIsNotBroughtBack() {
+        let flavour = NSPasteboard.PasteboardType("com.example.drawing")
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        let picture = png()
+        pasteboard.clearContents()
+        pasteboard.setData(picture, forType: .png)
+        pasteboard.setData(Data([1, 2, 3]), forType: flavour)
+        let copied = pasteboard.changeCount
+        bridge.syncNow()
+        XCTAssertEqual(fake.imageWrites, [picture])
+        fake.answerImageWrite(sequence: 4)
+        settle()
+
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 4)
+        fake.answerRead(sequence: 5, hasImage: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [], "the picture just sent was fetched back")
+        XCTAssertEqual(pasteboard.changeCount, copied)
+        XCTAssertEqual(pasteboard.data(forType: flavour), Data([1, 2, 3]))
+
+        // The number that answer gave is the baseline now.
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 5)
+        fake.answerRead(sequence: 5, unchanged: true)
+        settle()
+
+        // Copied again unchanged, it does not go again: the PC holds it.
+        pasteboard.clearContents()
+        pasteboard.setData(picture, forType: .png)
+        bridge.syncNow()
+        XCTAssertEqual(fake.imageWrites.count, 1, "the same picture went twice")
+        fake.answerRead(sequence: 5, unchanged: true)
+        settle()
+
+        // A picture copied on the PC after that is a real one, and comes.
+        bridge.syncNow()
+        fake.answerRead(sequence: 6, hasImage: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [6])
+        let theirs = png(8)
+        fake.answerImageRead(theirs)
+        settle()
+        XCTAssertEqual(pasteboard.data(forType: .png), theirs)
+    }
+
+    /// Only the first answer after the picture went can be its echo: once the
+    /// host has said its clipboard is as the write left it, a picture
+    /// reported later was copied there.
+    func testAPCPictureCopiedAfterOneWasSentStillComes() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        pasteboard.clearContents()
+        pasteboard.setData(png(), forType: .png)
+        bridge.syncNow()
+        fake.answerImageWrite(sequence: 4)
+        settle()
+        bridge.syncNow()
+        fake.answerRead(sequence: 4, unchanged: true)
+        settle()
+
+        bridge.syncNow()
+        fake.answerRead(sequence: 5, hasImage: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [5])
+        let theirs = png(8)
+        fake.answerImageRead(theirs)
+        settle()
+        XCTAssertEqual(pasteboard.data(forType: .png), theirs)
+    }
+
+    /// Text the PC reports straight after a picture went is no echo of it.
+    func testTextCopiedOnThePCAfterAPictureWasSentStillComes() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        pasteboard.clearContents()
+        pasteboard.setData(png(), forType: .png)
+        bridge.syncNow()
+        fake.answerImageWrite(sequence: 4)
+        settle()
+        bridge.syncNow()
+        fake.answerRead(text: "copied on the PC", sequence: 5)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "copied on the PC")
+    }
+
     /// A screenshot copied by an application that offers only TIFF.
     func testATiffOnlyPictureIsSentAsPNG() {
         bridge.start(resuming: false)

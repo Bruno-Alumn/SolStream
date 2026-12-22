@@ -124,6 +124,10 @@ final class ClipboardBridge {
     /// The same for a picture, by its PNG's digest. At most one of the two is
     /// set: each is what both clipboards hold.
     private var lastSyncedImage: String?
+    /// The picture this bridge has just put on the PC's clipboard, until the
+    /// host next answers a read: the Mac copy it was, and the sequence the
+    /// host gave for it. See `isEchoOfPushedPicture`.
+    private var pushedPicture: (changeCount: Int, sequence: Int)?
     /// The host sequence whose picture failed to come once and was asked for
     /// again; see `pullImage`.
     private var retriedImageSequence: Int?
@@ -297,6 +301,7 @@ final class ClipboardBridge {
             adoptsRemoteBaseline = true
             lastSyncedText = nil
             lastSyncedImage = nil
+            pushedPicture = nil
         }
         schedule(every: Self.idleInterval)
         Log.info("[clipboard] syncing with the host")
@@ -517,6 +522,9 @@ final class ClipboardBridge {
                 // Asked for before a stop and answered after it: sync is off
                 // now, so the answer is not applied.
                 guard let remote, self.isRunning else { return }
+                // Only the first answer after a picture went can be its echo.
+                let pushed = self.pushedPicture
+                self.pushedPicture = nil
                 self.lastRemoteSequence = remote.sequence
                 if self.adoptsRemoteBaseline {
                     self.adoptsRemoteBaseline = false
@@ -538,7 +546,11 @@ final class ClipboardBridge {
                 let text = Self.macLineEndings(remote.text)
                 guard !text.isEmpty else {
                     self.lastSyncedText = nil
-                    if remote.hasImage {
+                    if remote.hasImage, let pushed,
+                       self.isEchoOfPushedPicture(pushed, changeCountAsked: changeCountAsked) {
+                        Log.info("[clipboard] the PC's picture is the one just sent; "
+                                 + "not bringing it back")
+                    } else if remote.hasImage {
                         // The answer is settled when the picture has come.
                         handedOff = true
                         self.pullImage(sequence: remote.sequence, changeCountAsked: changeCountAsked)
@@ -616,6 +628,7 @@ final class ClipboardBridge {
         unsettledCopy = nil
         lastSyncedText = nil
         lastSyncedImage = nil
+        pushedPicture = nil
     }
 
     // MARK: - Pictures
@@ -749,6 +762,9 @@ final class ClipboardBridge {
                     // A sequence of our own is a baseline already; the next read is a
                     // real answer, and a copy made on the PC since must come over.
                     self.adoptsRemoteBaseline = false
+                    if self.lastSyncedImage == digest {
+                        self.pushedPicture = (changeCount, sequence)
+                    }
                 } else if self.lastSyncedImage == digest {
                     self.lastSyncedImage = nil
                     self.sendAgainOnce(changeCount)
@@ -756,6 +772,27 @@ final class ClipboardBridge {
                 self.settle()
             }
         }
+    }
+
+    /// Whether a picture the host reports is the one this bridge has just put
+    /// there, at the first read answered after it went.
+    ///
+    /// The host answers a write with its clipboard's number read while it
+    /// still holds the clipboard open, and the number moves again as it
+    /// closes. So the read after every picture sent was answered in full, the
+    /// picture was fetched back, megabytes of it, and because the host had
+    /// encoded it again its digest was not the one sent: the Mac's clipboard
+    /// was cleared and given that PNG alone, without whatever else the copy
+    /// held beside the picture. Text is spared by comparing equal; a picture
+    /// can only be told by when it is reported. So: the Mac still holds the
+    /// very copy that was sent, and this is the first answer since. A picture
+    /// copied on the PC in that quarter of a second is missed, until the next
+    /// copy there.
+    private func isEchoOfPushedPicture(_ pushed: (changeCount: Int, sequence: Int),
+                                       changeCountAsked: Int) -> Bool {
+        lastSyncedImage != nil && pushed.changeCount == changeCountAsked
+            && pasteboard.changeCount == pushed.changeCount
+            && lastLocalChangeCount == pushed.changeCount
     }
 
     /// A copy the host did not take -- most often another program holding the
