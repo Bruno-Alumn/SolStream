@@ -274,6 +274,10 @@ struct MediaSession::Impl {
     /// The pass ended because the encoder failed, not the device: rebuilt the
     /// same way, and said as what it was. Capture thread only.
     bool encoderFailed = false;
+    /// The pass ended because a display's capture closed while the display is
+    /// still there under its name: rebuilt the same way, and said as what it
+    /// was. Set with `deviceLost`. Capture thread only.
+    bool displayClosed = false;
     /// When this pass started encoding, or 0 when it never got that far: a
     /// rebuild that fails before then is retried too. Capture thread only.
     long long encodingSince = 0;
@@ -491,10 +495,12 @@ void MediaSession::Impl::CaptureLoop() {
     // What the last rebuild was for, kept across a pass that failed to open --
     // which resets the flags -- so the give-up line names it.
     bool lastCauseEncoder = false;
+    bool lastCauseDisplay = false;
     while (running.load()) {
         retargetWanted.store(false);
         deviceLost = false;
         encoderFailed = false;
+        displayClosed = false;
         encodingSince = 0;
         RunCapture();
         // A minute of pictures since the last rebuild starts the count again,
@@ -510,13 +516,16 @@ void MediaSession::Impl::CaptureLoop() {
         // This pass's cause first, so the line below names the last one.
         if (deviceLost || encoderFailed) {
             lastCauseEncoder = encoderFailed;
+            lastCauseDisplay = displayClosed;
         }
         if ((deviceLost || rebuildFailed) && running.load() && !retargetWanted.load()
             && recoveries >= 3) {
             // Said, not left as the session simply ending.
             Log("[media] giving up after 3 rebuilds in a minute (the last: %s); "
                 "ending the session",
-                lastCauseEncoder ? "the encoder failing" : "the graphics device being lost");
+                lastCauseEncoder ? "the encoder failing"
+                    : lastCauseDisplay ? "the display's capture closing"
+                                       : "the graphics device being lost");
         }
         if ((deviceLost || rebuildFailed) && running.load() && !retargetWanted.load()
             && recoveries < 3) {
@@ -524,8 +533,11 @@ void MediaSession::Impl::CaptureLoop() {
             ++recoveries;
             Log(encoderFailed || (rebuildFailed && lastCauseEncoder)
                     ? "[media] rebuilding the encoder after it failed (%d of 3)"
-                              : "[media] reopening the capture after losing the graphics "
-                                "device (%d of 3)",
+                    : displayClosed || (rebuildFailed && lastCauseDisplay)
+                        ? "[media] reopening the capture after the display's closed "
+                          "(%d of 3)"
+                        : "[media] reopening the capture after losing the graphics "
+                          "device (%d of 3)",
                 recoveries);
             Sleep(1000);
             continue;
@@ -890,6 +902,36 @@ void MediaSession::Impl::RunCapture() {
         }
     }
     if (running.load() && !retargetWanted.load() && !deviceLost && !capture->Running()) {
+        // The capture's item closing is not always the source going. A driver
+        // restart closes it before the once-a-second look at the device above
+        // comes round, and a display that Windows makes again -- a mode
+        // change, a monitor switched off and on -- closes it with the display
+        // still there under a new handle. Both ended the session, with the
+        // rebuild that exists for exactly this one pass away.
+        ID3D11Device* device = capture->Device();
+        const HRESULT removed = device ? device->GetDeviceRemovedReason() : S_OK;
+        if (FAILED(removed)) {
+            Log("[media] the graphics device was lost (0x%08lx)", (unsigned long) removed);
+            deviceLost = true;
+            return;
+        }
+        if (!active.window && !active.monitorDevice.empty()) {
+            // Looked for by its name for two seconds: the new handle can come
+            // after the old one's capture has closed. The next pass takes it
+            // up and points input at it; see the top of this function.
+            for (int tries = 0; tries < 20 && running.load() && !retargetWanted.load();
+                 ++tries) {
+                if (MonitorByDevice(active.monitorDevice)) {
+                    Log("[media] the capture of %ls closed and the display is still "
+                        "there; capturing it again", active.monitorDevice.c_str());
+                    deviceLost = true;
+                    displayClosed = true;
+                    return;
+                }
+                Sleep(100);
+            }
+            if (!running.load() || retargetWanted.load()) { return; }
+        }
         Log("[media] the captured source has closed; ending the session");
     }
 }
