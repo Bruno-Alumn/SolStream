@@ -89,11 +89,6 @@ bool InstallDisplayDriver(const std::function<void(DriverStep)>& progress, HWND 
                           bool& already, bool& restart, std::string& note,
                           std::string& error);
 
-/// The virtual display's line in the result the window waiting on an install
-/// reads (WriteInstallResult): "ready <note>", "ready-restart <note>" when
-/// Windows said the install needs a restart -- carried as its own word, not
-/// guessed from what the note says -- or "failed <error>". `ok`, `already`,
-/// `restart`, `note` and `error` are InstallDisplayDriver's.
 namespace update {
 enum class PinnedFailure;
 }
@@ -116,6 +111,11 @@ inline std::string SetUpFailureText(const std::string& failure, bool asked) {
     return failure + " Then choose Set up again.";
 }
 
+/// The virtual display's line in the result the window waiting on an install
+/// reads (WriteInstallResult): "ready <note>", "ready-restart <note>" when
+/// Windows said the install needs a restart -- carried as its own word, not
+/// guessed from what the note says -- or "failed <error>". `ok`, `already`,
+/// `restart`, `note` and `error` are InstallDisplayDriver's.
 std::string DisplayDriverResult(bool ok, bool already, bool restart, const std::string& note,
                                 const std::string& error);
 
