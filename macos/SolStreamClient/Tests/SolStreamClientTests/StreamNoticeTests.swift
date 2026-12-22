@@ -45,10 +45,15 @@ final class StreamNoticeTests: XCTestCase {
         // A refusal that reported no reason: the windows must not be left on
         // a spinner nothing will ever clear.
         for trouble: AppDelegate.StreamTrouble in [.stalled(seconds: 2), .lost, .failed("x")] {
-            guard case .error = AppDelegate.notice(for: trouble, channel: .gone, host: host,
-                                                   canRestart: true, finalErrorShown: false) else {
+            guard case .error(_, let detail) = AppDelegate.notice(
+                for: trouble, channel: .gone, host: host, canRestart: true,
+                finalErrorShown: false) else {
                 return XCTFail("\(trouble) with the channel gone did not end in an error")
             }
+            // What the button does now: it used to send the person to Back
+            // and the PC list to connect again.
+            XCTAssertTrue(detail.hasSuffix("Try Again connects to it again."), detail)
+            XCTAssertFalse(detail.contains("Back"), detail)
         }
     }
 
