@@ -351,6 +351,43 @@ final class UpdaterTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
+    /// An error answered with a long page is still that error, not "too
+    /// large to be an update".
+    func testALongErrorPageIsStillItsStatus() async throws {
+        let transport = UpdateTransport(configuration: Self.stubbed())
+        defer { transport.invalidate() }
+        let page = Data(count: Int(UpdateSource.maximumSmallAssetBytes) + 40_000)
+        StubProtocol.serve("https://github.com/down", status: 503, body: page)
+        let response = try await transport.fetch(URLRequest(url: URL(string: "https://github.com/down")!),
+                                                 limit: UpdateSource.maximumAssetBytes)
+        XCTAssertEqual(response.status, 503)
+        // And nothing is written where a download was to go.
+        let file = scratch.appendingPathComponent("down.zip")
+        let toFile = try await transport.fetch(URLRequest(url: URL(string: "https://github.com/down")!),
+                                               limit: UpdateSource.maximumAssetBytes, into: file)
+        XCTAssertEqual(toFile.status, 503)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// GitHub's own trouble while the archive downloads is said as that and
+    /// tried again within the hour, however long the page it came with.
+    @MainActor
+    func testAnArchiveRefusedWithALongErrorPageIsTriedAgainSoon() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let page = Data(count: Int(UpdateSource.maximumSmallAssetBytes) + 40_000)
+        StubProtocol.serve(release.zipAddress, status: 503, body: page)
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+        XCTAssertEqual(updater.state, .failed("GitHub had a problem (error 503). Check again later."))
+        XCTAssertTrue(updater.isDue, "put off for a day")
+
+        // The check itself, likewise.
+        StubProtocol.serve(UpdateSource.latestRelease.absoluteString, status: 502, body: page)
+        await updater.check()
+        XCTAssertEqual(updater.state, .failed("GitHub had a problem (error 502). Check again later."))
+    }
+
     func testTheSessionKeepsNothingBetweenChecks() {
         let configuration = UpdateTransport.defaultConfiguration()
         XCTAssertNil(configuration.httpCookieStorage)

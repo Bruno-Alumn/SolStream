@@ -46,6 +46,9 @@ final class UpdateTransport: NSObject, URLSessionDataDelegate {
         var received: Int64 = 0
         var expected: Int64?
         var failure: Failure?
+        /// An error page longer than is kept: stopped there, and answered
+        /// with the status it came under.
+        var stoppedEarly = false
         let progress: ((Int64, Int64?) -> Void)?
         let continuation: CheckedContinuation<Response, Error>
 
@@ -167,8 +170,9 @@ final class UpdateTransport: NSObject, URLSessionDataDelegate {
                 transfer.handle = handle
             }
         } else {
-            // An error page is read only far enough to log a line of it, and
-            // never written where the download was meant to go.
+            // An error page is not an update: little of it is kept, the rest
+            // is not read, and none of it is written where the download was
+            // meant to go.
             transfer.file = nil
             transfer.limit = min(transfer.limit, UpdateSource.maximumSmallAssetBytes)
         }
@@ -176,9 +180,20 @@ final class UpdateTransport: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let transfer = transfer(for: dataTask), transfer.failure == nil else { return }
+        guard let transfer = transfer(for: dataTask), transfer.failure == nil,
+              !transfer.stoppedEarly else { return }
         transfer.received += Int64(data.count)
         guard transfer.received <= transfer.limit else {
+            // Only an update can be too large to be one. A long error page --
+            // a proxy's, or GitHub's on a bad day -- is still the error it
+            // came under: called "too large", a 503 was said in the wrong
+            // words and, being no longer GitHub's trouble, was not tried
+            // again for a day.
+            guard transfer.status == 200 else {
+                transfer.stoppedEarly = true
+                dataTask.cancel()
+                return
+            }
             transfer.failure = .tooLarge
             dataTask.cancel()
             return
@@ -222,6 +237,9 @@ final class UpdateTransport: NSObject, URLSessionDataDelegate {
         let failure: Failure?
         if let recorded = transfer.failure {
             failure = recorded
+        } else if transfer.stoppedEarly {
+            // Cancelled here, on purpose: the answer is its status.
+            failure = nil
         } else if let error = error as? URLError {
             switch error.code {
             case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
