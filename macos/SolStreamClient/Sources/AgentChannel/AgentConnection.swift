@@ -577,6 +577,31 @@ public final class AgentConnection {
         }
     }
 
+    /// Answer a `needsToken` with no token: the person was asked and said no.
+    ///
+    /// The connection ends and does not come back by itself. Left open, the
+    /// host closed it two minutes after taking it, the reconnect was asked
+    /// for a token again, and the sheet the person had cancelled came back
+    /// up -- every two minutes, with the PC's one waiting place held
+    /// meanwhile. `connect()` starts it again.
+    /// - Parameter message: what the person was told, kept as
+    ///   `lastFailureMessage` for whoever asks later why this ended.
+    public func declineToken(saying message: String) {
+        queue.async { [weak self] in
+            // Only while the question stands, on this socket or the next:
+            // not once a token held here went through meanwhile, or while a
+            // proof of one is out.
+            guard let self, self.wantsConnection, !self.authInFlight, !self.mayTalk,
+                  self.channel == nil, !self.sessionUp else { return }
+            Log.info("[agent] no token was given for \(self.host); not asking again")
+            self.awaitingToken = false
+            self.dropConnection(AgentError.disconnected, reconnect: false)
+            self.stateLock.lock()
+            self.lastFailureText = message
+            self.stateLock.unlock()
+        }
+    }
+
     public init(host: String, port: UInt16 = StreamPorts.agent, token: String? = nil) {
         self.host = host
         self.port = port

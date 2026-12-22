@@ -896,6 +896,65 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(names, ["Calculator"], "the next request must not consume the older reply")
     }
 
+    // MARK: - A token asked for and not given
+
+    /// The sheet is cancelled: the connection closes, stays closed when the
+    /// host's own deadline would have had it reconnect and ask again, and
+    /// says why to whoever asks later.
+    func testADeclinedTokenEndsTheConnectionAndIsNotAskedForAgain() throws {
+        let closed = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            connection.send(Self.helloAskingForAToken)
+            // Nothing but the Mac closing ends this read early.
+            _ = connection.readLine(timeout: 6)
+            closed.signal()
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        var asked = 0
+        let askedOnce = expectation(description: "asked for a token")
+        askedOnce.assertForOverFulfill = false
+        agent.onState = { state in
+            if case .needsToken = state {
+                asked += 1
+                askedOnce.fulfill()
+            }
+        }
+        agent.connect()
+        wait(for: [askedOnce], timeout: 5)
+        XCTAssertTrue(agent.willReconnect)
+
+        agent.declineToken(saying: "TEST-PC needs its pairing token.")
+        XCTAssertEqual(closed.wait(timeout: .now() + 3), .success, "the socket was left open")
+        XCTAssertFalse(agent.willReconnect)
+        XCTAssertEqual(agent.lastFailureMessage, "TEST-PC needs its pairing token.")
+        // Past the two seconds a reconnect would have taken.
+        RunLoop.main.run(until: Date().addingTimeInterval(3))
+        XCTAssertEqual(host.connections, 1, "it came back to be asked again")
+        XCTAssertEqual(asked, 1)
+    }
+
+    /// A Cancel that lands after a stored token went through meanwhile ends
+    /// nothing.
+    func testADeclineAfterTheTokenWentThroughIsIgnored() throws {
+        let host = ScriptedHost { _, connection in
+            guard connection.greetAndAuthenticate(token: Self.token) != nil else { return }
+            Thread.sleep(forTimeInterval: 2)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        agent.declineToken(saying: "TEST-PC needs its pairing token.")
+        agent.queue.sync {}
+        XCTAssertTrue(agent.willReconnect)
+        XCTAssertTrue(agent.isSessionUp)
+        XCTAssertNil(agent.lastFailureMessage)
+    }
+
     // MARK: - Trying again for a PC that may have woken
 
     /// A session is lost, the first try back gets a socket that then fails as

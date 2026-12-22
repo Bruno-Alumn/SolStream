@@ -961,8 +961,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.tokenPromptOpen = false
             self?.tokenPromptParent = nil
             guard let token else {
-                onRefused("\(host) needs its pairing token. It's on SolStream's window on "
-                          + "the PC, under \"Pairing token\". Connect again to enter it.")
+                let message = "\(host) needs its pairing token. It's on SolStream's window "
+                    + "on the PC, under \"Pairing token\". Connect again to enter it."
+                // Cancelled, not a sheet with no window to go on: the
+                // connection is told, or its next reconnect asks again.
+                if parent != nil { agent?.declineToken(saying: message) }
+                onRefused(message)
                 return
             }
             agent?.supplyToken(token)
