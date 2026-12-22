@@ -13,7 +13,7 @@ the decision is.
 | [Microphone and webcam](microphone-and-webcam.md) | Whether a Windows-11-only camera comes before the microphone, and whether to sign a driver |
 | [10-bit, HDR and AV1](10-bit-hdr-av1.md) | Which GPU and Mac chip are in use, and whether HDR is a goal |
 | [Handing an update to the elevated installer](update-handover.md) | A live check of an update on the PC from a build with the fix to one after it |
-| [How a launcher finds the PC](launcher-routes.md) | Which of three ways a Dock launcher should reach a PC away from home, and wake it |
+| [How a launcher finds the PC](launcher-routes.md) | Which of three ways a Dock launcher should reach a PC away from home |
 | [Mouse acceleration in games](mouse-acceleration.md) | Whether SolStream may change the PC's pointer speed and "Enhance pointer precision" during a game |
 
 A note leaves this list when it is built, and the code says what it does.

@@ -35,8 +35,9 @@ compiled into both programs:
 
     BAqYL3Fb9yQB0RbUnR8Bat8WVYHsUOM7oNvuiUmmYMxBtiB/g7HGlIBIPXaN+X4LdYuN+xyCt92Vhq9itHoNBOE=
 
-The private key is never in this repository. It lives in the repository's
-Actions secret `SOLSTREAM_UPDATE_SIGNING_KEY` (PEM) for the release workflow,
+The private key is never in this repository. It lives in the Actions
+secret `SOLSTREAM_UPDATE_SIGNING_KEY` (PEM) of the `release` environment
+(`docs/releasing.md`) for the release workflow,
 and in the owner's `~/.config/solstream/update-signing-key.pem` (0600). Losing
 it means shipping a build with a new public key by hand; leaking it means
 anyone can sign an update, so rotate it the same way.
@@ -78,7 +79,7 @@ the version the program was really built as.
 
 On Windows, `SolStream.exe --check-updates` runs one check and prints the
 result; with `--download` it also fetches and verifies the installer, and never
-runs it. Both obey the two variables above and exit 0 when the check completed,
+runs it. Both obey that variable and exit 0 when the check completed,
 1 when it failed.
 
 `SolStream.exe --verify-update-signature <SHA256SUMS> <SHA256SUMS.sig>

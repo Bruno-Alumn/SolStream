@@ -203,12 +203,14 @@ Each of these cost real time; they are recorded so they do not have to again.
   would be of the wrong pixels.
 - **Another product's virtual display is not ours.** A root-enumerated display is
   "a virtual display", and phone-as-monitor and remote-desktop products add theirs
-  too. Only the patching and restarting are limited to the Virtual Display Driver,
-  under any of the names it has shipped as (`IsSolStreamDisplayDriver`). Choosing
-  is not: `FindVirtualAdapter`, `VirtualDisplayDevice`, `ChooseCaptureDisplay` and
-  the host's `canvas` check can still pick, attach and capture another product's
-  display, and the scoring only prefers ours. On a PC with two, check which one
-  the log says is being captured.
+  too. Everything is limited to the Virtual Display Driver, under any of the
+  names it has shipped as (`IsSolStreamDisplayDriver`): the patching and
+  restarting, and the choosing too. `FindVirtualAdapter` still scores every
+  candidate and says whether the best is ours, but `VirtualDisplayDevice`
+  answers only for ours, `ConfigureVirtualDisplay` leaves another product's
+  alone and says so, and `ChooseCaptureDisplay` and the host's `canvas` check
+  take ours or nothing. On a PC with only another product's, the host streams
+  the primary display.
 - **Nobody is looking at that display.** A Windows Firewall prompt once landed on
   it and sat unanswered for days, and its dimmer took every click meanwhile. The
   host carries windows that are not SolStream's off the capture display and onto

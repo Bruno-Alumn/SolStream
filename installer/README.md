@@ -2,7 +2,8 @@
 
 There is no separate installer project, and this directory holds no code. The
 application installs itself: `windows/SolStreamAgent/installer.cpp` is the whole
-of it, and `scripts/package-windows.ps1` produces one file,
+of it, and `scripts/package-windows.ps1` produces one binary,
+`dist\SolStreamSetup-X.Y.Z.exe` (the release asset) and a copy of it named
 `dist\SolStreamSetup.exe`, which is the agent binary under a different name. Run
 from anywhere other than `%ProgramFiles%\SolStream` it shows the setup screen;
 what it copies into Program Files is itself, named `SolStream.exe`. That is the
@@ -99,8 +100,9 @@ the tray's "Set up virtual display…", run the same steps elevated
 (`SolStream.exe --install-display-driver`), and the running host then switches
 its capture to the new display without restarting. When Windows says the
 install needs a restart, the device may not start before it, so that is not
-called a failure: setup and the window say to restart the PC to finish, and the
-host sets the display up when it starts after the restart. Until then the
+called a failure: setup and the window say to restart the PC to finish. The
+host does not set the display up when it starts after the restart; if it still
+streams the main display then, its window offers **Set up**. Until then the
 device is not called switched off (Windows marks it as waiting for a restart):
 setup, the window and the tray keep saying to restart, and offer no **Set up**.
 
@@ -174,7 +176,6 @@ Tailscale address beside the local one when there is one.
   suppress the consent dialog. Microsoft's own guidance is that this should never
   be done for a package distributed outside your organisation. Let the dialog
   appear.
-- **Licensing still needs deciding.** The GPL-3.0 obligation went with Sunshine,
-  since nothing of it is distributed any more. The repository has no root
-  LICENSE, so its own code is all-rights-reserved by default — that has to be
-  settled before anything is handed to anybody.
+- **Licensing.** The GPL-3.0 obligation went with Sunshine, since nothing of it
+  is distributed any more. The repository's own code is all rights reserved:
+  see `LICENSE` at the root.
