@@ -11,6 +11,10 @@ on:
       - 'VERSION'
       # The Help menu links to its headings; HelpMenuTests holds them.
       - 'README.md'
+      # UpdaterTests reads the test vector, and the production key out of the
+      # contract.
+      - 'tests/update-vector/**'
+      - 'docs/updates.md'
       - '.github/workflows/ci-macos.yml'
   pull_request:
     paths:
@@ -19,6 +23,10 @@ on:
       - 'VERSION'
       # The Help menu links to its headings; HelpMenuTests holds them.
       - 'README.md'
+      # UpdaterTests reads the test vector, and the production key out of the
+      # contract.
+      - 'tests/update-vector/**'
+      - 'docs/updates.md'
       - '.github/workflows/ci-macos.yml'
   workflow_dispatch:
 
