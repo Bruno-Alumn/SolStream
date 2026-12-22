@@ -1695,10 +1695,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// blocked -- and the next one told replaces it, as before. A transfer's
     /// progress is held apart (`holdNote`), so a note told over it shows for
     /// its full time and the progress comes back after.
-    func tell(_ text: String, for seconds: TimeInterval? = 8) {
+    ///
+    /// - Parameter spoken: false when the caller has VoiceOver say it itself.
+    func tell(_ text: String, for seconds: TimeInterval? = 8, spoken: Bool = true) {
         if let seconds {
             noteState.hold(nil, as: .told)
-            flashNote(text, for: seconds)
+            flashNote(text, for: seconds, spoken: spoken)
         } else {
             noteState.hold(text, as: .told)
             showNote()
@@ -1725,7 +1727,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     private var noteState = TransferNoteState()
     private var noteExpiry: DispatchWorkItem?
 
-    private func flashNote(_ text: String, for seconds: TimeInterval) {
+    /// A flashed note is news -- a copy ready to paste, a file refused, a
+    /// send that ended -- and VoiceOver, whose focus is on a picture that
+    /// says nothing, is told it too: from the window in front only, as the
+    /// app list does, so a note in a window behind is not said over what the
+    /// person is doing. A transfer's percent, held and rewritten, is not said.
+    private func flashNote(_ text: String, for seconds: TimeInterval, spoken: Bool = true) {
+        if spoken, window?.isKeyWindow == true { Self.speak(text, priority: .medium) }
         noteState.flash(text)
         noteExpiry?.cancel()
         let expiry = DispatchWorkItem { [weak self] in
@@ -1873,7 +1881,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func setStatus(_ title: String, detail: String? = nil) {
         // A newer card is not the one a held hide was meant for.
         hideStatusWhenPlaced = false
+        // No busy card up: this one starts afresh, and is said even if its
+        // words are the last one's. A frame takes a card down without a word
+        // to anyone (see `wayOut`), so "it was hidden" cannot be waited for.
+        if metalView?.isShowingBusyStatus != true { Self.cardVoice.cleared() }
         metalView?.setStatus(title, detail: detail, busy: true)
+        speakWhenSettled(title)
         // A card that stays -- "Reconnecting…, waiting for the PC to answer"
         // can last as long as the PC is gone -- offers a way back to the apps
         // after a while, and lets go of a game's mouse so it can be clicked:
@@ -1928,6 +1941,53 @@ final class AppWindow: NSObject, NSWindowDelegate {
         hideStatusWhenPlaced = false
         endWayOut()
         metalView?.setError(title, detail: detail)
+        // Said whichever window is in front: a stream that has ended is not
+        // news to put off. Once, though every window is given the card.
+        settling?.cancel()
+        settling = nil
+        if let text = Self.cardVoice.ended(title, detail: detail) {
+            Self.speak(text, priority: .high)
+        }
+    }
+
+    // MARK: - The card, to VoiceOver
+
+    /// What VoiceOver has been told of the card. One for every stream
+    /// window: they show the same card, and it is said once.
+    static var cardVoice = StreamCardVoice()
+
+    /// Have VoiceOver say `text`.
+    private static func speak(_ text: String, priority: NSAccessibilityPriorityLevel) {
+        let say = { MainActor.assumeIsolated { DS.announce(text, priority: priority) } }
+        if Thread.isMainThread { say() } else { DispatchQueue.main.async(execute: say) }
+    }
+
+    /// How long a busy card stays the same before it is said: a card that
+    /// passes through "Connecting", "Waiting for video" and a picture in a
+    /// second says nothing.
+    static let cardSettles: TimeInterval = 0.8
+    private var settling: DispatchWorkItem?
+    private var settlingTitle: String?
+
+    /// Say a busy card's title once it has stayed. The title only: under
+    /// "Reconnecting…" the detail counts seconds, and would never settle.
+    /// From the window in front, and only if the card is still up -- the
+    /// first frame takes it down.
+    private func speakWhenSettled(_ title: String) {
+        guard Self.cardVoice.isNew(title) else { return }
+        guard settling == nil || settlingTitle != title else { return }
+        settling?.cancel()
+        settlingTitle = title
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.settling = nil
+            guard !self.isClosing, self.window?.isKeyWindow == true,
+                  self.metalView?.isShowingBusyStatus == true,
+                  let text = Self.cardVoice.settled(title) else { return }
+            Self.speak(text, priority: .medium)
+        }
+        settling = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.cardSettles, execute: work)
     }
 
     /// Take the status card away -- once the host has placed the window. The
@@ -1937,6 +1997,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func hideStatus() {
         endWayOut()
         pictureWasLive = true
+        settling?.cancel()
+        settling = nil
+        Self.cardVoice.cleared()
         guard firstPlacementDone else {
             hideStatusWhenPlaced = true
             return
@@ -2146,6 +2209,43 @@ final class CaptureHint: DS.Box {
             context.duration = 0.2
             animator().alphaValue = alpha
         }, completionHandler: completion)
+    }
+}
+
+/// What VoiceOver has been told of the card over the picture -- the stream
+/// waiting, or ended -- so that it is said when it changes and only then.
+/// The card is set on every stream window, and again while its words stay
+/// the same; VoiceOver's focus is on the picture, which says nothing.
+struct StreamCardVoice: Equatable {
+    private(set) var said: String?
+
+    /// The stream has ended: what to say, or nil when it has been.
+    mutating func ended(_ title: String, detail: String?) -> String? {
+        let text = Self.sentence(title, detail)
+        guard !text.isEmpty, text != said else { return nil }
+        said = text
+        return text
+    }
+
+    /// Whether a busy card with this title has yet to be said.
+    func isNew(_ title: String) -> Bool { !title.isEmpty && title != said }
+
+    /// The busy card has stayed: what to say, or nil when it has been.
+    mutating func settled(_ title: String) -> String? {
+        guard isNew(title) else { return nil }
+        said = title
+        return title
+    }
+
+    /// The card went away: the same words next time are news again.
+    mutating func cleared() { said = nil }
+
+    /// The title and the detail as VoiceOver reads them, one after the other.
+    static func sentence(_ title: String, _ detail: String?) -> String {
+        guard let detail, !detail.isEmpty else { return title }
+        guard !title.isEmpty else { return detail }
+        let ends = title.last.map { ".!?\u{2026}:".contains($0) } ?? false
+        return title + (ends ? " " : ". ") + detail
     }
 }
 

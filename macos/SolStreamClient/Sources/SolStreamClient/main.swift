@@ -3841,7 +3841,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = frontAppWindow
         // Held while it lasts: in full screen the subtitle is out of sight,
         // and the note is all there is to say why clicks go nowhere.
-        window?.tell(note, for: reason == nil ? 8 : nil)
+        window?.tell(note, for: reason == nil ? 8 : nil, spoken: false)
         MainActor.assumeIsolated { DS.announce(note) }
         inputBlockedShown = reason != nil && window != nil
     }
