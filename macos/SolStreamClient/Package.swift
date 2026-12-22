@@ -92,7 +92,7 @@ let package = Package(
             ]
         ),
 
-        // -- The agent channel: TCP 47630, newline-JSON, sixteen commands --
+        // -- The agent channel: TCP 47630, newline-JSON --
         //
         // Named StreamConnection until the GameStream client that lived beside
         // it was deleted. What is left is the channel that was never GameStream:

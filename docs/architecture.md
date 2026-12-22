@@ -33,7 +33,9 @@ Three ports. Nothing else listens.
 
 ## The agent channel — TCP 47630
 
-Newline-delimited JSON, twenty commands: window and application enumeration,
+Newline-delimited JSON. The commands, which
+[the agent's README](../windows/SolStreamAgent/README.md#commands) lists
+one by one, cover window and application enumeration,
 launch, focus, placement, geometry locking, the clipboard and its pictures, file
 uploads, the cursor shape, the display list, Wake-on-LAN addresses, and the
 media session.

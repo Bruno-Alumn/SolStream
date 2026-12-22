@@ -190,9 +190,11 @@ refused with a message to update SolStream on the Mac, not accepted, because
 accepting it would be a downgrade to a session with no encryption.
 
 What this is **not**: protection against someone who has the token. Anyone who
-can read it can pair with this PC, and the file is not encrypted — deliberately,
-since the point is for the person at the machine to read it and give it to their
-Mac. The host window hides it while a Mac is connected. What it does protect
+can read it can pair with this PC, and anyone using this Windows account can:
+the host shows it — deliberately, since the point is for the person at the
+machine to read it and give it to their Mac. DPAPI keeps the file from other
+accounts and from a copy of the disk, not from that person. The host window
+hides it while a Mac is connected. What it does protect
 against is someone who can only read the traffic: the token is never sent, and
 everything after the proof is encrypted (see Pairing).
 
@@ -207,8 +209,8 @@ everything after the proof is encrypted (see Pairing).
 | `{"cmd":"windows"}` | `{"type":"windows","windows":[{"id","pid","title","class","x","y","w","h","exStyle","captionInset","naturalW","naturalH","occluded","occludedBy"}]}` |
 | `{"cmd":"apps"}` | `{"type":"apps","apps":[{"name","path"}]}` |
 | `{"cmd":"icon","id":N}` or `{"cmd":"icon","path":"…"}`, optionally `"size":256` with a path | `{"type":"icon","ok":true,"id","w","h","bgra"}`, base64, 64x64, or 256x256 when asked and the shell has one |
-| `{"cmd":"clipboard"}` or `{"cmd":"clipboard","seq":N}` | `{"type":"clipboard","ok":true,"seq","truncated","text"}`, with `"image":true` when there is no text but a picture, `"private":true` for what a password manager marked, or `"unchanged":true` when `seq` is still current |
-| `{"cmd":"clipboard","text":"…"}` | `{"type":"clipboard","ok":true,"seq"}` |
+| `{"cmd":"clipboard"}` or `{"cmd":"clipboard","seq":N}` | `{"type":"clipboard","ok":true,"seq","truncated","text"}`, with `"html"` and `"rtf"` beside the text when the copy has formatting that travels (each up to 64 KB, RTF only when it is all ASCII, and neither when the text was cut or is itself past 64 KB), with `"image":true` when there is no text but a picture, `"private":true` for what a password manager marked, or `"unchanged":true` when `seq` is still current |
+| `{"cmd":"clipboard","text":"…"}`, optionally with `"html"` and `"rtf"` | `{"type":"clipboard","ok":true,"seq"}`; formatting past the same limits is dropped and the text still goes |
 | `{"cmd":"clipboardImage","seq":S,"offset":O}` | `{"type":"clipboardImage","ok":true,"seq","total","offset","data"}`: 512 KB of the clipboard's picture as PNG, base64; `ok:false` once the clipboard has moved on from `S` |
 | `{"cmd":"clipboardImage","offset":O,"total":T,"data":"…"}` | `{"type":"clipboardImage","ok":true,"received"}`, then on the last chunk `"done":true,"seq"`: a PNG put on the clipboard as PNG and CF_DIB |
 | `{"cmd":"upload","name":"…","offset":O,"total":T,"data":"…"}` | `{"type":"upload","ok":true,"received"}`, then on the last chunk `"done":true,"path"`: a file written to `Downloads\SolStream` under a cleaned name. A refusal -- too big, no room, a name too long or with no copy left, no folder to write to -- is `ok:false` with `reason` (and `message`) in words the Mac shows; any other failure carries `message` alone. `{"cmd":"upload","abort":1}` deletes one left unfinished |
@@ -218,15 +220,20 @@ everything after the proof is encrypted (see Pairing).
 | `{"cmd":"media","op":"stats"}` | `{"type":"media","ok":true,"op":"stats","stats":{…}}` |
 | `{"cmd":"media","op":"stop"}` | `{"type":"media","ok":true,"op":"stop"}` |
 | `{"cmd":"media","op":"retarget","display":"…"}` or `"window":N` | `{"type":"media","ok":bool,"op":"retarget"}` |
+| `{"cmd":"media","op":"rate","fps":N}` | `{"type":"media","ok":bool,"op":"rate"}`: at most `N` pictures a second while the Mac shows none of them, or with 0 the session's own rate again. Only for a host whose `open` reply said `rateCap`; an older one answers `unknown op` |
 | `{"cmd":"canvas","display":"\\\\.\\DISPLAY7","w":..,"h":..}` | `{"type":"canvas","ok":bool,"w","h","hz"}` |
 | `{"cmd":"launch","path":"…","timeoutMs":N}` | `{"type":"window","id":N,"alive":true,…}`, or `{"type":"error","message":…}`, carrying a `reason` when it is one of `"approval"` (an administrator prompt is waiting on the PC), `"declined"` (it was answered No), `"missing"` (the app is not listed, or its file or shortcut target is gone) or `"refused"` (Windows would not start it) |
-| `{"cmd":"window","id":N}` | `{"type":"window","id":N,"alive":bool,"minimized":bool,"x","y","w","h","captionInset"}` |
+| `{"cmd":"window","id":N}` | `{"type":"window","id":N,"alive":bool,"minimized":bool,"visible":bool,"x","y","w","h","captionInset"}`; `visible` is false for a window that is hidden but alive, as when an app closes to the notification area |
 | `{"cmd":"place","id":N,"x":..,"y":..,"w":..,"h":..}` | `{"type":"placed","ok":bool,"x","y","w","h","minW","minH","maxW","maxH","resizable","border","missed","titleBar","program"}` |
 | `{"cmd":"focus","id":N}` | `{"type":"focused","ok":bool,"foreground":bool}` |
 | `{"cmd":"lock","id":N,"on":1}` | `{"type":"locked","ok":bool,"on":bool}` |
 | `{"cmd":"topmost","id":N,"on":1}` | `{"type":"topmost","ok":bool,"on":bool}` |
 | `{"cmd":"quit","id":N,"force":0}` | `{"type":"quit","ok":true,"windows":N}` once the app's windows have been asked to close, `{"type":"quit","ok":true,"forced":true}` with `"force":1`, or `{"type":"quit","ok":false,"reason":"…"}` in words the Mac shows; the window must be one being streamed or one the `windows` list offers |
 | `{"cmd":"download","id":N,"offset":O}` | `{"type":"download","ok":true,"id","total","offset","data"}`: 512 KB of a file offered with Send to Mac, base64; the last chunk withdraws the offer. `{"cmd":"download","id":N,"offset":0,"cancel":1}` lets go of it early (`"cancelled":true`); a failure is `ok:false` with `message` |
+
+`takeover` is not in the table: it is not a command on this connection but the
+answer to a `busy` line that offers one, sent before any `hello`. See *One Mac
+at a time*, below, and `docs/architecture.md` for the line and its proof.
 
 `lock` and `topmost` take `"on":1` or `"on":0`, and read an absent `on` as 1.
 Nothing reads a field called `topmost`, so `{"cmd":"topmost","id":N,"topmost":false}`
@@ -240,14 +247,21 @@ how the Mac asks) or `window`, and may carry `fps` (60 unless told otherwise),
 later; anything else, and older Windows, sends the whole PC's). The reply's
 `audioSource` says what will be sent: below build 20348 a request for `"apps"`
 is answered `"system"`, and the Mac says so beside its sound. For compressed sound it takes `audioCodec` (`"opus"`),
-`audioBitrate` and `audioFrameMs`. With neither a display nor a window it still
+`audioBitrate` and `audioFrameMs`. `videoCodecs` lists the video codecs the Mac
+can decode, most wanted first (`"hevc,h264"`); without it the host sends H.264,
+and the reply's `videoCodec` names the one chosen. `"udpToChannel":1` says the
+Mac sends the stream to the address its channel reached, so the host binds the
+UDP socket there. With neither a display nor a window it still
 agrees the keys, but `streaming` is false and `message` says why. The reply says whether capture and encoding really opened
 (`streaming`, with a `message` when they did not), names the UDP port in `hport`,
 and, when there is sound, says how it will be sent (`audioCodec`, `audioSource`).
+It also carries `"scancodes":2` (a key may come with the character the Mac
+typed; see `keys.h`), `"rateCap":1` (`media rate` is taken) and `appVersion`,
+this host's version.
 
 Once the token is proved the agent also pushes lines nobody asked for.
 `{"type":"windowsChanged"}` says the set of windows the picker lists has changed,
-and the Mac asks for `windows` and `apps` again. `{"type":"closed","id":N}` says
+and the Mac asks for `windows` again, reusing the `apps` list it has. `{"type":"closed","id":N}` says
 a window the Mac is managing is gone. `{"type":"occluded","id":N,"by":"…"}` says
 something now covers one, and `by` is empty once it is clear.
 `{"type":"cursor","shape":"arrow","reportsHidden":1}` carries the pointer's shape,
@@ -267,7 +281,7 @@ names none of them and receives none. The ones there are:
 | `fileOffer` | `{"type":"fileOffer","id":N,"name":"…","size":S}`: a file sent with Send to Mac, fetched with `download` |
 | `fullScreen` | `{"type":"fullScreen","id":N,"on":bool}`: the app went full screen on the PC, or came out of it |
 | `inputBlocked` | `{"type":"inputBlocked","reason":"…","app":"…"}`: the Mac's input can't reach the PC. `reason` is `secureDesktop` (a UAC prompt, Ctrl+Alt+Del or the lock screen), `screenSaver`, or `elevated`, with `app` naming the program in front that runs as administrator. An empty `reason` means input works again. Sent on change, checked about twice a second |
-| `windowOpened` | `{"type":"windowOpened","id":N,"parent":P,"pid":…,"owned":bool,"x","y","w","h","title":"…"}`: the streamed window `P` has another window with it. `owned` is true when `P` owns it, and false when it came to the front just after the Mac's click or key went into `P`. `x,y,w,h` is its client area, as in `windows`. The host leaves it where it is. When it goes before the Mac has taken it with `place`, `lock` or `topmost`, the host sends `closed` with its id. See `follow.h` for which windows count |
+| `windowOpened` | `{"type":"windowOpened","id":N,"parent":P,"pid":…,"owned":bool,"popup":bool,"x","y","w","h","title":"…"}`: the streamed window `P` has another window with it. `owned` is true when `P` owns it, and false when it came to the front just after the Mac's click or key went into `P`. `popup` is true for a menu, a tooltip or a tool window, which the Mac never takes the keyboard for. `x,y,w,h` is its client area, as in `windows`. The host leaves it where it is. When it goes before the Mac has taken it with `place`, `lock` or `topmost`, the host sends `closed` with its id. See `follow.h` for which windows count |
 
 `displays[].name` is the `DXGI_OUTPUT_DESC.DeviceName` form (`\\.\DISPLAY1`) —
 the same string the media session names, so the capture display
@@ -344,10 +358,13 @@ four-byte big-endian length, then an 8-byte SMT/1 header, the ciphertext and a
 16-byte tag (`media/channel.h`). The keys come from the ECDH secret and the token
 together, so they are forward secret and still authenticated: the host destroys
 its ephemeral private key before it builds the reply, and someone who learns the
-token later can decrypt nothing they recorded earlier. Encryption is negotiated,
-so the host will stay in the clear with a client that proves the token and does
-not ask for it. The Mac asks whenever the host offers it in its `hello`, and
-refuses to carry on if the connection would end up in the clear.
+token later can decrypt nothing they recorded earlier. An installed host
+requires the sealed channel: a right proof that does not ask for it
+(`channelCrypto` 2 and `cpub`) is answered `ok:false` with `"reason":"seal"`,
+not served in the clear. Only the cross-compiled build with no media path,
+which is never shipped, accepts one. The Mac asks whenever the host offers it
+in its `hello`, and refuses to carry on if the connection would end up in the
+clear.
 
 There used to be a whole section here about approving a Sunshine PIN on the
 user's behalf: its web UI behind a self-signed certificate, credentials the user

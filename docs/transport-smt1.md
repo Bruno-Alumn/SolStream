@@ -18,8 +18,7 @@ None of that is needed between two programs that ship together.
 
 ## What stays
 
-The agent channel — TCP 47630, newline-JSON, token-authenticated, sixteen
-commands. It already does app enumeration, window placement, the clipboard,
+The agent channel — TCP 47630, newline-JSON, token-authenticated. It already does app enumeration, window placement, the clipboard,
 launching, display selection and the cursor. **It is not GameStream and it is not
 being replaced.** SMT/1 is the media path only, and it is started by one new
 command on that channel.

@@ -2,8 +2,8 @@ import Foundation
 
 /// Where the host listens. There are three ports in the whole system.
 public enum StreamPorts {
-    /// The agent's control socket: newline-JSON, token-authenticated, sixteen
-    /// commands. Everything starts here, including the media session's keys.
+    /// The agent's control socket: newline-JSON, token-authenticated.
+    /// Everything starts here, including the media session's keys.
     public static let agent: UInt16 = 47630
 
     /// The media socket, SMT/1. The host names it in its answer to `media open`
