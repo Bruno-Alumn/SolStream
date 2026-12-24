@@ -8,7 +8,8 @@ proves nothing and has its own session back at once after a network change, the
 picture (decoded, and the right colour in
 the right place), the keys and the click that go back, the clipboard, a file
 sent over, that the PC is kept awake, that a second stream opens after the
-first, in packets that fit a Tailscale-sized link, and that the host says it
+first, in packets that fit a Tailscale-sized link, that what is lost on the way
+is sent again to a client that asks and to no other, and that the host says it
 encodes in software and has no sound device, which is so of CI's runner and not
 of most PCs. Written from docs/transport-smt1.md and the host's README rather than
 from either program's code, so a change that breaks the wire breaks this.
@@ -25,6 +26,7 @@ import hmac
 import json
 import os
 import pathlib
+import random
 import socket
 import struct
 import subprocess
@@ -42,6 +44,7 @@ CONTROL_PORT = 47630
 LOOPBACK_MTU = 4294967295  # what Windows gives it
 TARGET_COLOUR = (0xC8, 0x1E, 0x5A)
 PING, PONG, VIDEO, INPUT, FEEDBACK, HOST_STAT, BYE = 0x01, 0x02, 0x10, 0x30, 0x40, 0x41, 0x50
+RESEND, RESENT, TO_END = 0x42, 0x10, 0xFFFFFF
 
 
 class Failed(Exception):
@@ -222,11 +225,25 @@ class Stream:
         self.last_ping = 0.0
         self.last_frame = 0
         self.pending = []
+        self.counters, self.resent = set(), 0
 
     def _packet(self, plaintext):
         self.socket.send(self.to_host.seal(plaintext))
 
-    def _video(self, body):
+    def ask_again(self, ranges):
+        """Ask for bytes of video again: (frame, start, end) for each."""
+        for some in (ranges[i:i + 32] for i in range(0, len(ranges), 32)):
+            self._packet(bytes([RESEND, len(some), 0, 0]) + b"".join(
+                frame.to_bytes(4, "big") + start.to_bytes(3, "big") + end.to_bytes(3, "big")
+                for frame, start, end in some))
+
+    def _wants_key(self):
+        return self.pictures == 0
+
+    def _between(self, now):
+        """Whatever else is due, on every pass of `run`."""
+
+    def _video(self, body, counter):
         flags, frame, offset = body[1], int.from_bytes(body[4:8], "big"), \
             int.from_bytes(body[8:11], "big")
         held = self.parts.setdefault(frame, {"parts": {}, "end": None, "flags": flags})
@@ -257,18 +274,23 @@ class Stream:
             if now - self.last_ping > 0.1:
                 self.last_ping = now
                 self._packet(bytes([PING]) + struct.pack(">Q", int(now * 1e6)))
-                want_key = 0x01 if self.pictures == 0 else 0
+                want_key = 0x01 if self._wants_key() else 0
                 self._packet(bytes([FEEDBACK, want_key, 0, 0])
                              + struct.pack(">IIII", self.last_frame, 0, 0, 0))
                 self._repeat_input()
+            self._between(now)
             try:
                 datagram = self.socket.recv(2048)
             except (TimeoutError, ConnectionResetError):
                 continue
             self.largest = max(self.largest, len(datagram))
-            _, body = self.from_host.open(datagram)
+            counter, body = self.from_host.open(datagram)
+            if counter in self.counters:
+                raise Failed(f"packet counter {counter} was used twice, and with it a nonce")
+            self.counters.add(counter)
             if body[0] == VIDEO:
-                self._video(body)
+                self.resent += bool(body[1] & RESENT)
+                self._video(body, counter)
             elif body[0] == PONG:
                 self.pongs += 1
             elif body[0] == HOST_STAT:
@@ -309,6 +331,97 @@ class Stream:
 
     def settle(self, what):
         self.run(lambda: self.acknowledged >= self.sequence, 10, what)
+
+
+class LossyStream(Stream):
+    """A client on a bad link that asks for what it lost, and decodes in order.
+
+    One video datagram in ten never reaches it, and one in five of those sent
+    again; always some of the first keyframe, and one whole picture.
+    """
+
+    def __init__(self, *where, **options):
+        super().__init__(*where, resend=1, **options)
+        self.socket.settimeout(0.005)
+        self.dice = random.Random(1)
+        self.due = None              # the next frame to decode
+        self.newest, self.newest_at = 0, 0.0
+        self.whole = {}              # complete, and waiting for an earlier one
+        self.keys, self.lost = 0, {}
+        self.asked, self.asked_at = set(), 0.0
+
+    def _wants_key(self):
+        return False    # the host sends one to whoever first speaks to it
+
+    def _video(self, body, counter):
+        flags, frame, offset = body[1], int.from_bytes(body[4:8], "big"), \
+            int.from_bytes(body[8:11], "big")
+        if self.due is None:
+            if not flags & 0x08:
+                return
+            self.due = self.first = frame
+        if flags & RESENT:
+            if not any(f == frame and start <= offset and offset + len(body) - 16 <= end
+                       for f, start, end in self.asked):
+                raise Failed(f"bytes {offset} on of picture {frame} came again unasked")
+            if (frame, offset) in self.lost:
+                before, was = self.lost[frame, offset]
+                if counter <= before:
+                    raise Failed(f"sent again under counter {counter}, after {before}")
+                if (body[1] & ~RESENT, body[2:]) != (was[1], was[2:]):
+                    raise Failed(f"bytes {offset} on of picture {frame} changed when sent again")
+        self.newest, self.newest_at = max(self.newest, frame), time.monotonic()
+        if flags & RESENT:
+            lose = self.dice.random() < 0.2
+        else:
+            lose = (self.dice.random() < 0.1 or frame == self.first + 5
+                    or frame == self.first and (offset == 0 or bool(flags & 0x04)))
+        if lose:
+            if not flags & RESENT:
+                self.lost[frame, offset] = (counter, body)
+            return
+        if frame < self.due or frame in self.whole:
+            return
+        held = self.parts.setdefault(frame, {"parts": {}, "end": None, "key": False})
+        held["parts"][offset] = body[16:]
+        held["key"] |= bool(flags & 0x08)
+        if flags & 0x04:
+            held["end"] = offset + len(body) - 16
+        if self._missing(frame):
+            return
+        self.whole[frame] = self.parts.pop(frame)
+        while self.due in self.whole:
+            ready = self.whole.pop(self.due)
+            self.keys += ready["key"]
+            self.last_frame = self.due
+            self.due += 1
+            self.pictures += 1
+            data = b"".join(part for _, part in sorted(ready["parts"].items()))
+            for image in self.decoder.decode(av.Packet(data)):
+                self.decoded += 1
+                self.image = image
+
+    def _missing(self, frame):
+        """The bytes of a picture that are not here: (frame, start, end) for each gap."""
+        held, gaps, at = self.parts.get(frame, {"parts": {}, "end": None}), [], 0
+        for offset, part in sorted(held["parts"].items()):
+            if offset > at:
+                gaps.append((frame, at, offset))
+            at = max(at, offset + len(part))
+        if held["end"] is None:
+            gaps.append((frame, at, TO_END))
+        return gaps
+
+    def _between(self, now):
+        # The last picture may still be on its way; the ones before it are not.
+        if self.due is None or now - self.asked_at < 0.03:
+            return
+        self.asked_at = now
+        last = self.newest + (now - self.newest_at > 0.01)
+        gaps = [gap for frame in range(self.due, last) if frame not in self.whole
+                for gap in self._missing(frame)]
+        self.asked.update(gaps)
+        self.ask_again(gaps)
 
 
 # ── The test ─────────────────────────────────────────────────────────────────
@@ -612,6 +725,39 @@ def test(host_exe, address, token, artifacts):
         composed = path.stem.startswith("SolStream caf\u00e9 \ud55c")
         path.unlink()
         check(composed, f"under its name as Windows writes it: {path.name!a}")
+
+        print("Asking for video again without having said so", flush=True)
+        check("resend" not in stream.answer, "a Mac that does not ask for it is not offered it")
+        for _ in range(20):
+            stream.ask_again([(frame, 0, TO_END)
+                              for frame in range(max(1, stream.last_frame - 5), stream.last_frame + 1)])
+            time.sleep(0.02)
+        seen = stream.pictures
+        stream.run(lambda: stream.pictures > seen + 10, 10, "the stream stopped")
+        stats = control.ask({"cmd": "media", "op": "stats"}, "media")["stats"]
+        check(stream.resent == 0 and stats["resent"] == 0 and stats["resendsAsked"] == 0,
+              "it is sent nothing twice, whatever it asks")
+    finally:
+        control.ask({"cmd": "media", "op": "stop"}, "media")
+
+    print("Loss", flush=True)
+    lossy = LossyStream(control, address, display["name"], fps=30, bitrate=8000000, audio=0)
+    try:
+        check(lossy.answer.get("resend") == 1, "the host says it sends lost video again")
+        lossy.run(lambda: lossy.pictures >= 150, 60, "lost video never came again")
+        stats = control.ask({"cmd": "media", "op": "stats"}, "media")["stats"]
+        print(f"  {len(lossy.lost)} datagrams lost, {lossy.resent} sent again;",
+              {k: stats[k] for k in ("resendsAsked", "resent", "resentBytes", "resendsRefused",
+                                     "idrRequests")}, flush=True)
+        # In order, each once, from the first keyframe: `due` counts them.
+        check(lossy.due == lossy.first + lossy.pictures, "every picture is whole, and in order")
+        check(lossy.keys == 1 and stats["idrRequests"] == 0,
+              f"from one keyframe, and none asked for: {lossy.keys}")
+        check(len(lossy.lost) >= 10 and lossy.resent >= 10, "though a good deal was lost")
+        check(lossy.decoded >= lossy.pictures - 5, f"they decode: {lossy.decoded}")
+        seen = pixel(lossy.image, (window["x"] - display["x"] + 50) * lossy.image.width // display["w"],
+                     (window["y"] - display["y"] + 50) * lossy.image.height // display["h"])
+        check(close_to(seen, TARGET_COLOUR), f"and show what they should: {seen}")
     finally:
         control.ask({"cmd": "media", "op": "stop"}, "media")
 
@@ -671,6 +817,11 @@ def main():
         time.sleep(1)
         test(options.host_exe, "127.0.0.1", token, options.artifacts)
         check(host.poll() is None, "the host is still running")
+        # How bursty the pacer was on this machine: how far behind its slot a
+        # datagram left at worst, in each five seconds.
+        for line in (options.artifacts / "host.txt").read_text(errors="replace").splitlines():
+            if "pacer late" in line:
+                print("  pacer:", line.split("glass->wire")[1].split(" | audio")[0].strip())
     except Failed as error:
         failure = str(error)
     finally:
