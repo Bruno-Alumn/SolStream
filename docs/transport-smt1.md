@@ -116,6 +116,135 @@ bits it does not know. The layout is in
 `windows/SolStreamAgent/media/host_stat.h` and
 `macos/SolStreamClient/Sources/MediaSession/HostStat.swift`.
 
+## Lost video, sent again
+
+A lost datagram spoils its picture and every picture after it until a keyframe,
+which is the largest picture there is and so the likeliest to lose one too. The
+first version left it at that until somebody had measured a loss rate. On
+2026-12-24, over a direct Tailscale path with a 30 ms round trip, 13 to 15 % of
+pictures were damaged and the Mac asked for a keyframe about twice a second.
+That is what 1 % of datagrams lost comes to when a picture is fourteen of them.
+
+So the Mac names the bytes it is missing, and the host sends those again. There
+is no parity and nothing is sent twice unasked: at 1 % one round trip for one
+datagram in a hundred is cheaper than either.
+
+**Agreed in `media open`.** The Mac says `"resend":1`; a host that does it
+answers `"resend":1`, and only to a Mac that asked. Without the answer the Mac
+asks for nothing and a damaged picture costs a keyframe; without the request the
+host keeps nothing, passes over type `0x42` and never sends anything twice.
+Either end being older is therefore exactly what it was.
+
+**The request** is a packet of its own, Mac to host, sealed under the Mac's next
+counter like every other. Not more bytes on the feedback packet: that one is a
+report on a 50 ms clock, and this goes the moment a gap is known.
+
+```
+off  w  field
+ 0   1  type = 0x42
+ 1   1  how many ranges follow, 1 to 32
+ 2   2  reserved, zero
+ then for each range:
+ 0   4  frameId
+ 4   3  the first missing byte
+ 7   3  the byte after the last missing one, or 0xFFFFFF: to the end
+```
+
+"To the end" is for a picture whose last datagram is among the lost, which is
+the one that says how long it is. A request that is cut short, names no range or
+too many, or has a range that ends before it starts, is passed over whole. Both
+programs read the same bytes in `tests/resend-vector`.
+
+**The answer** is ordinary video, type `0x10`, with flag `0x10` set: sent before,
+and asked for again. It is a new packet that says something old. It takes the
+next counter and is sealed afresh, so no nonce is used twice and the replay
+window is what it was. The Mac needs the flag for two things only: to count what
+was repaired, and to tell it from a slow picture still arriving.
+
+### When the Mac asks
+
+| | |
+| --- | --- |
+| A gap inside a picture | noticed when a later byte arrives; asked for once three packets sent after it have come, counted by packet counter as QUIC counts them, or after 5 ms with the socket empty. One merely overtaken is not asked for |
+| The end of a picture | noticed when any later picture arrives, or after 10 ms of nothing, about twice the pacer's longest slot |
+| A whole picture | noticed by the jump in the picture numbers, up to eight in a row. More is a link that went away, and a keyframe is smaller than all that was missed |
+| Asked again | after the round trip and a quarter of it, at least 10 ms more: 40 ms at 30. A run coming back in order puts it off |
+| Given up | after four of those or 200 ms, whichever is less, but never before one answer could have come: 160 ms at 30. Then a keyframe is asked for, as before |
+
+The round trip is the measured one, and 100 ms before the first pong. The old
+rule, 25 ms of quiet, is less than one round trip on many links; it still holds
+for a picture that is not being repaired. Time is judged only with nothing
+waiting in the socket, or this side's own delay would pass for the host's.
+
+Pictures behind the one being repaired wait for it and go to the decoder in
+order. With nothing missing nothing waits. A keyframe waits for nothing. And
+nothing is asked for before the first keyframe has begun to arrive, or between
+giving a picture up and the next one: it could not be decoded.
+
+### What the host allows
+
+- It keeps what it has sent for a second, and at most 8 MiB of it, or one
+  picture where that is larger. The pictures are moved there, not copied, and cut
+  again when asked for. A part that has not yet gone out once is not lost.
+- A picture goes again at most once over, or four datagrams for a small one.
+- All of it together takes at most a quarter of the stream's bitrate, and at
+  most half a second of that at once. The pacer runs at twice the bitrate, so
+  this is an eighth of it.
+- It goes through the same pacer, one datagram in turn with one of a new
+  picture. The Mac can show nothing newer until it has it, and the new picture
+  still gets half the slots.
+
+Over a limit nothing is sent, the Mac gives up, and there is the keyframe,
+itself held to one in 200 ms. So a request of 14 bytes cannot make a flood, not
+from a Mac gone wrong and not on a link that loses what is sent *because* too
+much is.
+
+### What it does, in simulation
+
+`VideoLossSimulationTests` runs a minute of the stream above, with the Mac's real
+code and a model of the host's sender: requests are lost as well, and one
+datagram in a hundred is overtaken and one repeated.
+
+| Datagrams lost | Pictures damaged | Keyframe requests | Sent again |
+| --- | --- | --- | --- |
+| 1 % | 15.8 % → 0 | 415 → 1 | 1.4 % |
+| 1 %, four at a time | 4.4 % → 0 | 114 → 1 | 1.4 % |
+| 5 % | 50.6 % → 0 | 778 → 1 | 5.5 % |
+| 15 % | 83.9 % → 7.0 % | 1152 → 50 | 15 % |
+
+The one request left is the one every stream opens with. At 15 % the picture
+still stands still for 24 s of the 60: that link wants a lower bitrate or parity,
+not more asking.
+
+### Whether the host makes the loss itself
+
+Looked at for this, and not settled. Nothing here was changed for it.
+
+- The pacer meters to twice the bitrate *asked for*, whatever the stream uses.
+  Automatic asks for 12 Mbit/s over Tailscale, so every picture leaves at 24, a
+  datagram each 0.43 ms, in a stream that averages 5. A path that cannot take 24
+  for the 50 ms of a keyframe loses some of it however even the spacing is.
+- The spacing is not quite even. The schedule is absolute, so what fell due
+  while the timer overslept goes out at once. On CI's runner a datagram left at
+  most 1.1 to 1.5 ms behind its slot, three or four together at that rate. But
+  nothing bounds it: a sender held up for 20 ms in the middle of a keyframe would
+  let go of 47 together. `pacer late` in the log says whether that happens.
+- The socket's 2 MB send buffer is not where it is lost: it is never near full at
+  these rates. What the tunnel's own queue does cannot be seen from here.
+
+The cheap way to tell is the same stream at Data saver, which is paced at 16
+Mbit/s: loss that falls with the setting is the host's rate, and loss that stays
+is the path's.
+
+### What the logs say
+
+The host's five-second line has `damaged` and `repaired`, the pictures the Mac
+lost for good and made whole (the second in the last four bytes of the feedback,
+which were always zero); `resend`, on or off; how many ranges were `asked` for,
+datagrams `sent` again and ranges `refused` over a limit; and `pacer late`, how
+far behind its slot a datagram left at worst. The Mac's line at the end of a
+session has damaged, repaired of asked for again, and keyframe requests.
+
 ## The nonce, which is the part that must not be wrong
 
 ```
@@ -211,6 +340,9 @@ agent channel, video fragmentation and reassembly, and a feedback packet carryin
 Every recovery tier is an optimisation against a loss rate nobody has measured on
 this path yet, and the whole point of tiering is to be able to add them one at a
 time against numbers.
+
+The number came on 2026-12-24, and the first tier with it: see *Lost video, sent
+again*. The others are still not built.
 
 ## Build order
 

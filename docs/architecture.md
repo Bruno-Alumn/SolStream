@@ -144,6 +144,9 @@ On the host:
 - **Pacing** meters to a rate with no frame-period cap. Spreading a keyframe
   across its own frame period loses about 3.4% of every keyframe and none of the
   P-frames; `spike/smt-video/RESULTS.md` has the measurement.
+- **Lost video is sent again** to a Mac that says it will ask. The sender keeps
+  about a second of pictures and cuts the missing bytes out of them, through the
+  same pacer and within limits of its own (`media/video_resend.h`).
 - **Audio** is WASAPI loopback, downmixed and resampled to 48 kHz stereo. It is
   sent as S16 in 5 ms packets, or, when the Mac asks for it in `media open`, as
   Opus (libopus, restricted low delay) at 64, 128 or 256 kbit/s in 10 or 20 ms
@@ -151,8 +154,9 @@ On the host:
   simply goes on sending PCM, and the Mac plays it as before. The Mac decodes
   Opus with AudioToolbox.
 
-On the Mac: reassembly by byte offset, a picture closed 25 ms after its LAST
-fragment, VideoToolbox for decode, AudioToolbox for Opus and AudioUnit for
+On the Mac: reassembly by byte offset; a picture with a gap asked about and waited
+for, within limits worked out from the round trip, or with an older host closed
+25 ms after its LAST fragment; VideoToolbox for decode, AudioToolbox for Opus and AudioUnit for
 playback, and a 10 ms timer that
 repeats unacknowledged input until the host's ack covers it.
 
@@ -181,12 +185,12 @@ and crops, which is what lets several windows share one encoder.
 | | |
 | --- | --- |
 | Capture → last byte on the wire | 6.7 ms best, 9.7 ms mean, at 3600×2338 |
-| Loss, over Tailscale, video | 0 damaged pictures across every run so far |
+| Loss, over Tailscale, video | 0 damaged pictures in every run until 2026-12-24, then 13 to 15 % on a direct path with a 30 ms round trip, with 2.0.3, 2.0.5 and 2.1.0 alike. 40 pings of 1100 bytes lost none, which 1 % of loss does two times in three |
 | Audio | 198 packets/second, matching the 5 ms packet rate exactly |
 | Input | lands within a pixel of where it was aimed |
 | Sustained frame rate | **49 fps at 3600×2338**, capture-bound; the encoder and transport kept up with all of it |
 | Swap-chain applications | WGC sees them, per-window and per-display alike — not black rectangles |
 | A whole stream, on every change to the host | `tests/stream/stream_test.py`, on CI's Windows Server 2022: software H.264 at 1024×768, no sound |
 | The Windows windows, through a screen reader's interfaces | `tests/windows/access_test.py`, on the same runner: every control by name, role and state, and what is announced. What Narrator and NVDA say aloud is **untested** |
-| Behaviour under real loss | **unmeasured**; no recovery tier has been exercised |
+| Behaviour under loss | sending lost video again is exercised by the stream test, which loses a tenth of it on purpose, and in simulation (`docs/transport-smt1.md`). On a real lossy link it is **unmeasured** |
 | Windows 10, AMD, Intel | **untested**; every figure here is one RTX 4070 SUPER on Windows 11 |
