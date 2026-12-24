@@ -19,9 +19,9 @@
 // clipboard's privacy markers and line endings, when the sound capture opens
 // its device again, when the encoder spends a frame id, when a Mac may take
 // back the session it left behind, how a key the Mac sends by position is
-// pressed here, which media packets the replay window turns away, and the
-// other decisions of the host's that are kept in small headers of their own so
-// that they can be checked here.
+// pressed here, which media packets the replay window turns away, how a
+// request's fields are read, and the other decisions of the host's that are
+// kept in small headers of their own so that they can be checked here.
 
 #include "updater.cpp"
 
@@ -82,6 +82,7 @@
 #include "tailscale.h"
 #include "vdd.h"
 #include "window_restore.h"
+#include "wire_fields.h"
 
 namespace {
 
@@ -545,6 +546,154 @@ void TestJsonUnicode() {
     solstream::AppendUtf8(out, 0x2014);
     solstream::AppendUtf8(out, 0x1F600);
     CHECK(out == ToUtf8(L"A\u00e9\u2014\U0001F600"));
+}
+
+/// A string read out of a request by its key (wire_fields.h). What a peer sends
+/// before it has proved the token goes through here, so the cases are the ones
+/// no Mac sends as much as the ones it does.
+void TestWireStrings() {
+    // `key` reads as `want` in `json`, "<none>" being no string there -- with
+    // the output left alone, which callers with a default in it count on.
+    const auto text = [](const std::string& json, const char* key, const std::string& want) {
+        std::string out = "<none>";
+        const bool found = FieldString(json, key, out);
+        const bool as_wanted = out == want && found == (want != "<none>");
+        CHECK(as_wanted);
+        if (!as_wanted) {
+            std::printf("  \"%s\" in %.200s\n", key, json.c_str());
+        }
+    };
+    const std::string fffd = "\xEF\xBF\xBD";
+
+    text(R"({"cmd":"ping"})", "cmd", "ping");
+    text(R"({"cmd":""})", "cmd", "");
+    text(R"({"cmd":"ping"})", "op", "<none>");
+    text("", "cmd", "<none>");
+    text(R"({"cmd")", "cmd", "<none>");
+    text(R"({"cmd":)", "cmd", "<none>");
+
+    // A key's name is not a key where it is a value, or inside one: clipboard
+    // text that reads like a request stays text.
+    text(R"({"text":"cmd","cmd":"clipboard"})", "cmd", "clipboard");
+    text(R"({"text":"cmd"})", "cmd", "<none>");
+    text(R"({"text":"{\"cmd\":\"quit\"}","cmd":"clipboard"})", "cmd", "clipboard");
+    text(R"({"text":"{\"cmd\":\"quit\"}","cmd":"clipboard"})", "text",
+         R"({"cmd":"quit"})");
+    // Nor where it is only part of one.
+    text(R"({"cmd2":"quit"})", "cmd", "<none>");
+    text(R"({"cmd2":"quit","cmd":"ping"})", "cmd", "ping");
+    text(R"({"xcmd":"quit"})", "cmd", "<none>");
+    text(R"({"cmd":"ping"})", "cmd2", "<none>");
+
+    // A value that is no string is none, not the next string along.
+    text(R"({"text":null,"seq":3})", "text", "<none>");
+    text(R"({"text":5,"name":"x"})", "text", "<none>");
+    text(R"({"text":["x"]})", "text", "<none>");
+
+    // Spaces and tabs round the colon.
+    text("{\"cmd\" \t: \t\"ping\"}", "cmd", "ping");
+
+    // No closing quote is no value, wherever the line stopped.
+    text(R"({"cmd":"pin)", "cmd", "<none>");
+    text(R"({"cmd":")", "cmd", "<none>");
+    text(R"({"cmd":"ping\)", "cmd", "<none>");
+    text(R"({"cmd":"ping\"})", "cmd", "<none>");
+
+    // Escapes: a device name comes back as Windows spells it.
+    text(R"({"display":"\\\\.\\DISPLAY7"})", "display", R"(\\.\DISPLAY7)");
+    text(R"({"t":"\"\\\/\b\f\n\r\t"})", "t", "\"\\/\b\f\n\r\t");
+    text(R"({"t":"a\"b","u":"c"})", "t", "a\"b");
+    text(R"({"t":"\x41"})", "t", "<none>");
+
+    // \u, in either case, and cut off at the end of the line.
+    text(R"({"t":"caf\u00e9 \u2014 \u00C9"})", "t",
+         ToUtf8(L"caf\u00e9 \u2014 \u00c9"));
+    text(R"({"t":"\u00zz"})", "t", "<none>");
+    for (const char* cut : {R"({"t":"\u)", R"({"t":"\u0)", R"({"t":"\u00e)", R"({"t":"\u00e9)"}) {
+        text(cut, "t", "<none>");
+    }
+    // A NUL is a byte like another, and does not end the string.
+    text(R"({"t":"a\u0000b"})", "t", std::string("a\0b", 3));
+
+    // A surrogate pair is one character; half of one is U+FFFD, and what
+    // follows it is still read.
+    text(R"({"t":"\ud83d\ude00!"})", "t", ToUtf8(L"\U0001F600!"));
+    text(R"({"t":"\ud83d"})", "t", fffd);
+    text(R"({"t":"\ude00"})", "t", fffd);
+    text(R"({"t":"\ud83dx"})", "t", fffd + "x");
+    text(R"({"t":"\ud83d\n"})", "t", fffd + "\n");
+    text(R"({"t":"\ud83d\u0041"})", "t", fffd + "A");
+    text(R"({"t":"\ud83d\ud83d\ude00"})", "t", fffd + ToUtf8(L"\U0001F600"));
+    text(R"({"t":"\ude00\ud83d"})", "t", fffd + fffd);
+    text(R"({"t":"\ud83d\ude0)", "t", "<none>");
+    text(R"({"t":"\ud83d\ude00)", "t", "<none>");
+
+    // The first of two is the one read.
+    text(R"({"cmd":"ping","cmd":"quit"})", "cmd", "ping");
+
+    // A transfer's chunk: some 700 KB with nothing to unescape, whole, and
+    // the fields either side of it still found.
+    const std::string run(700 * 1024, 'A');
+    const std::string chunk = R"({"cmd":"upload","data":")" + run + R"(","total":716800})";
+    text(chunk, "data", run);
+    text(chunk, "cmd", "upload");
+    long long total = 0;
+    CHECK(FieldNumber(chunk, "total", total) && total == 716800);
+    text(R"({"data":")" + run, "data", "<none>");
+    text(R"({"data":")" + run + R"(\n)" + run + "\"}", "data", run + "\n" + run);
+}
+
+/// A number read out of a request by its key.
+void TestWireNumbers() {
+    // `key` reads as `want` in `json`, kNone being no number there, with the
+    // output left alone.
+    constexpr long long kNone = -99;
+    const auto number = [](const std::string& json, const char* key, long long want) {
+        long long out = kNone;
+        const bool found = FieldNumber(json, key, out);
+        const bool as_wanted = out == want && found == (want != kNone);
+        CHECK(as_wanted);
+        if (!as_wanted) {
+            std::printf("  \"%s\" in %.200s\n", key, json.c_str());
+        }
+    };
+
+    number(R"({"id":42})", "id", 42);
+    number(R"({"id":42,"x":7})", "x", 7);
+    number(R"({"id":0})", "id", 0);
+    number(R"({"id":42})", "x", kNone);
+    number(R"({"id":)", "id", kNone);
+    number(R"({"id")", "id", kNone);
+    number("{\"id\" \t: \t42 }", "id", 42);
+
+    // Signs, and a sign with nothing after it.
+    number(R"({"x":-1920})", "x", -1920);
+    number(R"({"x":+5})", "x", 5);
+    number(R"({"x":-})", "x", kNone);
+    number(R"({"x":--5})", "x", kNone);
+
+    // Quoted, it is a string, and not this. Nor is anything else.
+    number(R"({"id":"42"})", "id", kNone);
+    number(R"({"id":null,"x":3})", "id", kNone);
+    number(R"({"id":true})", "id", kNone);
+
+    // The largest that fits, and one past either end: refused, not clamped,
+    // and no exception out of it.
+    number(R"({"id":9223372036854775807})", "id", 9223372036854775807LL);
+    number(R"({"id":9223372036854775808})", "id", kNone);
+    number(R"({"id":-9223372036854775809})", "id", kNone);
+    number(R"({"id":)" + std::string(400, '9') + "}", "id", kNone);
+
+    // Whole numbers only: a fraction or an exponent is where the reading
+    // stops. The Mac sends neither.
+    number(R"({"x":1.5})", "x", 1);
+    number(R"({"x":5e3})", "x", 5);
+
+    // Keys as for a string: not a value, not part of another, the first of two.
+    number(R"({"text":"id","id":42})", "id", 42);
+    number(R"({"text":"{\"id\":1}","id":42})", "id", 42);
+    number(R"({"id2":1})", "id", kNone);
+    number(R"({"id":1,"id":2})", "id", 1);
 }
 
 /// The host's small files: written whole, and read back no further than asked.
@@ -5825,6 +5974,8 @@ int wmain(int argc, wchar_t** argv) {
     TestQualifyCommand();
     TestJsonEscape();
     TestJsonUnicode();
+    TestWireStrings();
+    TestWireNumbers();
     TestSmallFiles(scratch);
     TestNoDowngrade();
     TestDownload();
