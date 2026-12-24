@@ -1707,6 +1707,9 @@ public final class AgentConnection {
         /// The host takes `media rate`, said as "rateCap" in its reply; see
         /// `setFrameRateCap`. False from one that predates it.
         public var takesRateCap = false
+        /// The host sends lost parts of a picture again when asked, said as
+        /// "resend" in its reply. False from one that predates it.
+        public var resendsVideo = false
     }
 
     /// The IPv4 address the connection reached, as dotted digits; nil when
@@ -1859,6 +1862,9 @@ public final class AgentConnection {
         // alone. A Mac that predates this looks the name up again, and the
         // host keeps listening on every address for it.
         message["udpToChannel"] = 1
+        // This Mac asks for the parts of a picture it lost, where the host
+        // answers that it sends them again. See VideoRepair.
+        message["resend"] = 1
 
         let reply: [String: Any]
         do {
@@ -1950,7 +1956,13 @@ public final class AgentConnection {
                             takesShortcutLetters: Self.takesShortcutLetters(inReply: reply),
                             hostVersion: reply["appVersion"] as? String,
                             videoCodec: videoCodec, address: currentIPv4(),
-                            takesRateCap: Self.takesRateCap(inReply: reply))
+                            takesRateCap: Self.takesRateCap(inReply: reply),
+                            resendsVideo: Self.resendsVideo(inReply: reply))
+    }
+
+    /// Whether a `media open` reply says the host sends lost video again.
+    static func resendsVideo(inReply reply: [String: Any]) -> Bool {
+        (reply["resend"] as? Int ?? 0) >= 1
     }
 
     /// Whether a `media open` reply says the host takes `media rate`.

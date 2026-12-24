@@ -23,7 +23,15 @@ public final class MediaClient {
         /// 0 until the first pong.
         public var rttMs: Double = 0
         public var framesComplete: UInt64 = 0
+        /// Lost for good: the host was not asked for the rest of it, or it
+        /// did not come in time.
         public var framesDamaged: UInt64 = 0
+        /// Pictures the host was asked to send some of again, and those that
+        /// made whole. Both zero with a host that predates it.
+        public var framesAsked: UInt64 = 0
+        public var framesRepaired: UInt64 = 0
+        /// Times the host was asked for a keyframe, the opening one included.
+        public var keyframesAsked: UInt64 = 0
         public var datagramsReceived: UInt64 = 0
         public var bytesReceived: UInt64 = 0
         public var audioPackets: UInt64 = 0
@@ -141,11 +149,15 @@ public final class MediaClient {
     private var timer: DispatchSourceTimer?
     private let timerQueue = DispatchQueue(label: "solstream.media.timer")
 
-    public init(keys: MediaKeys, host: String, port: UInt16, videoCodec: VideoCodec = .h264) {
+    /// - Parameter resendsVideo: the host's `media open` reply said it sends
+    ///   lost video again. Without it nothing is asked for and a damaged
+    ///   picture costs a keyframe, as with every host before.
+    public init(keys: MediaKeys, host: String, port: UInt16, videoCodec: VideoCodec = .h264,
+                resendsVideo: Bool = false) {
         self.host = host
         self.port = port
         self.videoCodec = videoCodec
-        self.reassembler = VideoReassembler(codec: videoCodec)
+        self.reassembler = VideoReassembler(codec: videoCodec, repairs: resendsVideo)
         self.toHost = SMTDirection(key: keys.clientToHost, fixed: keys.fixedClientToHost)
         self.fromHost = SMTDirection(key: keys.hostToClient, fixed: keys.fixedHostToClient)
         self.sessionTag = keys.sessionTag
@@ -157,6 +169,7 @@ public final class MediaClient {
             // Here as well as on damage: a picture an IDR made unnecessary is
             // counted without being reported.
             self.stats.framesDamaged = self.reassembler.damaged
+            self.stats.framesRepaired = self.reassembler.repaired
             self.lastCompleteFrame = picture.frameId
             let verdict = self.hold.picture(frameId: picture.frameId, isIdr: picture.isIdr,
                                             now: DispatchTime.now().uptimeNanoseconds)
@@ -200,6 +213,13 @@ public final class MediaClient {
                 Log.debug("[media] frame \(frameId) never completed; a keyframe is "
                           + "already asked for")
             }
+        }
+        reassembler.onMissing = { [weak self] ranges in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.stats.framesAsked = self.reassembler.asked
+            self.stateLock.unlock()
+            for request in VideoRepair.requests(ranges) { self.sendRaw(request) }
         }
         reassembler.onIdrFragment = { [weak self] frameId in
             guard let self else { return }
@@ -719,6 +739,7 @@ public final class MediaClient {
         stateLock.lock()
         let wantKeyframe = needKeyframe
         needKeyframe = false
+        if wantKeyframe { stats.keyframesAsked &+= 1 }
         // From the mirror, not from the reassembler. Its counters are written
         // on the receive thread without this lock, so reading them here was a
         // race on every feedback packet -- fifty a second, for the whole
@@ -727,6 +748,7 @@ public final class MediaClient {
         let damaged = stats.framesDamaged
         let last = lastCompleteFrame
         let received = stats.datagramsReceived
+        let repaired = stats.framesRepaired
         stateLock.unlock()
 
         var packet = Data(capacity: 24)
@@ -738,7 +760,8 @@ public final class MediaClient {
         packet.append(SMTPacket.be(complete & 0xFFFF_FFFF, 4))
         packet.append(SMTPacket.be(damaged & 0xFFFF_FFFF, 4))
         packet.append(SMTPacket.be(received & 0xFFFF_FFFF, 4))
-        packet.append(SMTPacket.be(0, 4))
+        // Always zero before there were any, and read by no host from then.
+        packet.append(SMTPacket.be(repaired & 0xFFFF_FFFF, 4))
         sendRaw(packet)
     }
 
@@ -840,6 +863,14 @@ public final class MediaClient {
         // loop and is not a field two threads share.
         let socket = fd
         while isRunning {
+            // A picture with something missing is asked about by the clock, and
+            // the receive timeout is far too long for that. Waited for here
+            // instead, and only while there is one.
+            if reassembler.needsClock, Self.nothingQueued(on: socket, within: Self.repairTickMs) {
+                reassembler.tick()
+                lastTickAt = DispatchTime.now().uptimeNanoseconds
+                continue
+            }
             let n = recv(socket, &buffer, buffer.count, 0)
             if n <= 0 {
                 // A timeout, which is the only quiet moment there is: retire
@@ -875,31 +906,39 @@ public final class MediaClient {
                 lastHeardAt = DispatchTime.now().uptimeNanoseconds
                 stateLock.unlock()
             }
-            if let (plaintext, _) = opened { handle(plaintext) }
+            if let (plaintext, counter) = opened { handle(plaintext, counter: counter) }
             // After the datagram in hand is handled, so that "nothing queued"
             // means everything that arrived has been seen. And at least every
             // 100 ms whatever the socket holds, so a receive thread that never
             // empties its queue still retires what will not complete.
             let sinceTick = Self.millis(since: lastTickAt)
-            if sinceTick >= 100 || (sinceTick >= 25 && Self.nothingQueued(on: socket)) {
-                reassembler.tick()
-                lastTickAt = DispatchTime.now().uptimeNanoseconds
+            let period = reassembler.needsClock ? Double(Self.repairTickMs) : 25
+            if sinceTick >= period {
+                let quiet = Self.nothingQueued(on: socket)
+                if quiet || sinceTick >= 100 {
+                    reassembler.tick(quiet: quiet)
+                    lastTickAt = DispatchTime.now().uptimeNanoseconds
+                }
             }
 
         }
     }
 
-    /// Whether the socket has no datagram waiting to be read.
-    private static func nothingQueued(on socket: Int32) -> Bool {
+    /// How often a picture being repaired is looked at, in milliseconds.
+    private static let repairTickMs: Int32 = 5
+
+    /// Whether the socket has no datagram waiting to be read, nor gets one
+    /// `within` so many milliseconds.
+    private static func nothingQueued(on socket: Int32, within milliseconds: Int32 = 0) -> Bool {
         var ready = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
-        return poll(&ready, 1, 0) <= 0
+        return poll(&ready, 1, milliseconds) <= 0
     }
 
-    private func handle(_ plaintext: Data) {
+    private func handle(_ plaintext: Data, counter: UInt64) {
         guard let type = plaintext.first else { return }
         switch type {
         case SMT.typeVideo:
-            reassembler.ingest(plaintext)
+            reassembler.ingest(plaintext, counter: counter)
         case SMT.typeAudio:
             guard let packet = SMTAudioPacket(plaintext: plaintext) else { return }
             stateLock.lock()
@@ -928,7 +967,9 @@ public final class MediaClient {
             // A little smoothing, because one sample of a round trip on a
             // shared link says more about that instant than about the path.
             stats.rttMs = stats.rttMs == 0 ? rtt : stats.rttMs * 0.8 + rtt * 0.2
+            let smoothed = stats.rttMs
             stateLock.unlock()
+            reassembler.roundTripMs = smoothed
         case SMT.typeHostStat:
             guard let stat = SMTHostStat(plaintext: plaintext) else { return }
             stateLock.lock()
