@@ -102,10 +102,11 @@ volunteered to anyone who can open the socket. Until then the agent answers
 Only one client is served at a time, which is all the Mac needs. Once that
 client has proved the token, a second connection is REFUSED with a `busy` line
 naming the host, rather than left in the accept backlog to look like a
-connection that is merely slow. A connection that arrives while the first is
-still sitting on the token prompt, or while an update is being installed, is
-closed without a word instead: `busy` would be untrue, because nobody is
-streaming, and the Mac takes a plain close to mean "try again shortly".
+connection that is merely slow. One that arrives while the first is still
+sitting on the token prompt is offered its place, for the proof of the token;
+see *One Mac at a time*. One that arrives while an update is being installed is
+closed without a word: a plain `busy` would be untrue, because nobody is
+streaming, and the Mac takes a close to mean "try again shortly".
 
 ## Where it listens
 
@@ -500,8 +501,7 @@ instead of appearing to connect forever.
 The refusal is `{"type":"busy","message":"…","virtualDisplay":bool}`: the message
 names the host, and `virtualDisplay` says whether it has one, so a second Mac (or
 a person diagnosing one) can still tell which PC answered and whether it is set
-up. Only a client that has proved the token counts as streaming; an open socket
-that has not is closed without a word, as above.
+up. Only a client that has proved the token counts as streaming.
 
 When a token is set, any knock while a session is held is offered a takeover
 -- it may be that Mac's own session, left by a network change no FIN reported,
@@ -509,6 +509,17 @@ and only its proof can say -- on a thread of its own, at most four at a time. Li
 live session's sends hold, which a send to a Mac whose network had gone can
 keep for up to 30 s. The Mac that holds the session has it back at once when it
 is the same connection asking, and otherwise once the session has been silent
-for 15 s; `docs/architecture.md` has the two proofs. A knock past the four is told the PC is busy answering
-other connections, with no `holder`, so a Mac that is reconnecting tries again
-and one connecting fresh says to go back and connect again.
+for 15 s; `docs/architecture.md` has the two proofs. A knock past the four is
+told the PC is busy answering other connections, with no `holder`, so a Mac that
+is reconnecting tries again and one connecting fresh says to go back and connect
+again.
+
+While the one place is held by a connection that has proved nothing -- a second
+Mac at its token sheet, or anything that opened the port and stayed -- a
+newcomer gets the same offer, in words that do not say anybody is streaming. One
+that proves the token has the place, two seconds after the other got it at the
+soonest, unless the other proves the token first. With all four listeners taken
+the newcomer is closed without a word instead and tries again. This settles the
+accident of a second, unpaired Mac. It does not stop somebody who sets out to
+keep the port busy: connections opened faster than the place comes free can
+still win it.

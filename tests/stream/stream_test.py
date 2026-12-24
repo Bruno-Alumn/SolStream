@@ -3,8 +3,9 @@
     python stream_test.py --host-exe path\\to\\SolStreamAgent.exe
 
 Runs on a Windows desktop: starts the host, connects as a Mac does, and checks
-the token, the encrypted channel, that a Mac whose network changed has its
-session back at once, the picture (decoded, and the right colour in
+the token, the encrypted channel, that a paired Mac gets past a connection that
+proves nothing and has its own session back at once after a network change, the
+picture (decoded, and the right colour in
 the right place), the keys and the click that go back, the clipboard, a file
 sent over, that the PC is kept awake, that a second stream opens after the
 first, in packets that fit a Tailscale-sized link, and that the host says it
@@ -43,6 +44,10 @@ PING, PONG, VIDEO, INPUT, FEEDBACK, HOST_STAT, BYE = 0x01, 0x02, 0x10, 0x30, 0x4
 
 class Failed(Exception):
     pass
+
+
+class Closed(Failed):
+    """The host closed the control connection."""
 
 
 def check(condition, what):
@@ -113,7 +118,7 @@ class Control:
         while not enough():
             data = self.socket.recv(65536)
             if not data:
-                raise Failed("the host closed the control connection")
+                raise Closed("the host closed the control connection")
             self.buffer += data
 
     def read(self):
@@ -333,16 +338,68 @@ def awake_requests():
     return done.stdout if done.returncode == 0 else None
 
 
-def network_change(address, token):
+def place_held(address, token):
+    """The one place held by a connection that proves nothing, and a paired Mac.
+
+    Returns the Mac's connection and the two names it gave.
+    """
+    print("The place held by a connection that proves nothing", flush=True)
+    mac, mine = os.urandom(16).hex(), os.urandom(16).hex()
+
+    def knock(key=token):
+        control = Control(address, key)
+        offer = control.hello
+        if offer.get("type") != "busy" or offer.get("takeover") != 1:
+            raise Failed(f"no takeover was offered: {offer}")
+        return control
+
+    idle = Control(address, token)
+    check(idle.hello.get("needsAuth") is True, "a connection is greeted, and says nothing more")
+    wrong = knock(os.urandom(16).hex())
+    try:
+        raise Failed(f"a wrong token was answered: {wrong.take_over(mac)}")
+    except (Closed, ConnectionError):
+        print("  ok: without the token, asking for its place gets nothing", flush=True)
+    check(idle.ask({"cmd": "ping"}, "pong").get("type") == "pong", "and leaves it where it is")
+
+    asked = time.monotonic()
+    paired = knock()
+    check("streaming" not in paired.hello["message"] and paired.hello.get("holder") == "self",
+          f"a Mac is told what is in the way: {paired.hello['message']}")
+    # With the first proof, as a released Mac asks.
+    said = paired.take_over(mac)
+    check(said.get("type") == "hello", f"and has the place once it proves the token: {said.get('type')}")
+    print(f"  after {time.monotonic() - asked:.1f} s", flush=True)
+    check(paired.authenticate(client=mac, session=mine).get("ok") is True, "and is let in")
+    idle.close()
+    paired.close()
+
+    # The other way about: the connection in the place proves the token while
+    # another Mac is being offered it. A place still being cleared is asked for.
+    first = Control(address, token)
+    if first.hello.get("type") == "busy":
+        said = first.take_over(mac, mine)
+        if said.get("type") != "hello":
+            raise Failed(f"the place never came free: {said}")
+    second = knock()
+    check(first.authenticate(client=mac, session=mine).get("ok") is True,
+          "one that proves the token meanwhile is let in")
+    said = second.take_over(os.urandom(16).hex())
+    check(said.get("type") == "busy" and said.get("holder") == "other",
+          "and keeps the place from the Mac that asked for it")
+    second.close()
+    check(first.ask({"cmd": "ping"}, "pong").get("type") == "pong", "its session goes on")
+    return first, mac, mine
+
+
+def network_change(address, token, old, mac, mine):
     """A Mac's session, left behind by a socket nobody closed, and taken back.
 
     Every knock comes while the old session is live and heard from, so a host
     that waited for it to go quiet would let none of them in.
     """
     print("Coming back after a network change", flush=True)
-    mac, mine, second_copy = (os.urandom(16).hex() for _ in range(3))
-    old = Control(address, token)
-    check(old.authenticate(client=mac, session=mine).get("ok") is True, "a Mac connects")
+    second_copy = os.urandom(16).hex()
     # Past a tick of the clock the host tells the two sockets' order by.
     time.sleep(0.1)
 
@@ -387,7 +444,7 @@ def test(host_exe, address, token, artifacts):
     stranger.close()
     time.sleep(1)
 
-    control = network_change(address, token)
+    control = network_change(address, token, *place_held(address, token))
     displays = control.ask({"cmd": "displays"}, "displays")["displays"]
     print("  displays:", displays, flush=True)
     display = next((d for d in displays if d.get("primary")), displays[0])

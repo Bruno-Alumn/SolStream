@@ -915,8 +915,11 @@ public final class AgentConnection {
         case .giveUp:
             // The host's words for its own session are about a wait in
             // progress -- "still letting go" -- and nothing will try again
-            // after this, so they are not the ones to leave on screen.
-            let shown = holder == .thisMac ? Self.heldByThisMacMessage(host: shownName) : text
+            // after this, so they are not the ones to leave on screen. Unless
+            // this Mac has no token for the host: it has had no session there
+            // to be let go of, and what the host says is in the way is right.
+            let shown = holder == .thisMac && token?.isEmpty == false
+                ? Self.heldByThisMacMessage(host: shownName) : text
             Log.error("[agent] \(text)")
             // Before the report, so whoever hears it already finds
             // `willReconnect` false.

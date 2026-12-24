@@ -870,6 +870,88 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(host.connections, 2, "no knock after the one that was refused")
     }
 
+    // MARK: - A place held by a connection that has proved nothing
+
+    /// Nobody is streaming, but something sits in the PC's one place without a
+    /// token. The offer is a `busy` like any other to this Mac, which answers
+    /// it with its proof and is in, on a first connection, with nothing said
+    /// about another Mac.
+    func testAPairedMacGetsPastAConnectionThatHasProvedNothing() throws {
+        let seen = Observations()
+        let host = ScriptedHost { _, connection in
+            connection.send(ScriptedHost.busyUnproved(offering: ScriptedHost.randomHex(32)))
+            seen.set("takeover", ScriptedHost.json(connection.readLine(timeout: 5)))
+            connection.greetAndAuthenticate(token: Self.token)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        let states = StateRecord(agent)
+        connectAndWaitForGreeting(agent)
+        let takeover = try XCTUnwrap(seen.get("takeover") as? [String: Any])
+        XCTAssertEqual(takeover["cmd"] as? String, "takeover")
+        XCTAssertEqual(takeover["client"] as? String, clientID)
+        XCTAssertEqual(states.failures, [])
+        XCTAssertEqual(states.waits, [])
+        XCTAssertEqual(host.connections, 1)
+    }
+
+    /// The same offer to a Mac with no token, which cannot answer it. It says
+    /// nothing back, knocks again, and is asked for the token once the place
+    /// is free: being closed on arrival did the same.
+    func testAnUnpairedMacGoesOnKnockingWhileThePlaceIsHeld() throws {
+        AgentConnection.busyTimingOverride = .init(patience: 10, firstRetry: 0.2, longestRetry: 0.4)
+        let seen = Observations()
+        let host = ScriptedHost { index, connection in
+            guard index >= 2 else {
+                connection.send(ScriptedHost.busyUnproved(offering: ScriptedHost.randomHex(32)))
+                if let line = connection.readLine(timeout: 1) { seen.append("said", line) }
+                return
+            }
+            connection.send(Self.helloAskingForAToken)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        var failures: [String] = []
+        let asked = expectation(description: "asked for a token")
+        asked.assertForOverFulfill = false
+        agent.onState = { state in
+            switch state {
+            case .needsToken: asked.fulfill()
+            case .failed(let message): failures.append(message)
+            default: break
+            }
+        }
+        agent.connect()
+        wait(for: [asked], timeout: 8)
+        XCTAssertEqual(failures, [], "a busy it cannot answer was final")
+        XCTAssertNil(seen.get("said"), "a Mac with no token answered the offer")
+    }
+
+    /// And when the place is never free, it ends on what the host says is in
+    /// the way: a Mac that was never paired has no last connection there.
+    func testAnUnpairedMacThatGivesUpShowsTheHostsWords() throws {
+        AgentConnection.busyTimingOverride = .init(patience: 0.5, firstRetry: 0.2,
+                                                   longestRetry: 0.2)
+        let host = ScriptedHost { _, connection in
+            connection.send(ScriptedHost.busyUnproved(offering: ScriptedHost.randomHex(32)))
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let states = StateRecord(agent)
+        let failed = expectation(description: "gave up")
+        states.onFailure = { _ in failed.fulfill() }
+        agent.connect()
+        wait(for: [failed], timeout: 8)
+        XCTAssertEqual(states.failures, [ScriptedHost.unproved])
+        XCTAssertFalse(agent.willReconnect)
+    }
+
     // MARK: - The bound
 
     /// A host that goes on saying it is letting go of this Mac's session --
@@ -1609,6 +1691,9 @@ private final class ScriptedHost {
     static let anotherMac = "TEST-PC is already streaming to another Mac. Disconnect there first."
     static let sameMac = "TEST-PC is still letting go of this Mac's last connection."
 
+    static let unproved = "TEST-PC is waiting for a pairing token on another connection. If "
+        + "SolStream is open on another Mac, close it there, then connect again."
+
     static let displays = #"{"type":"displays","displays":[{"name":"\\\\.\\DISPLAY1","adapter":"x","#
         + #""x":0,"y":0,"w":1920,"h":1080,"primary":true,"captured":true}]}"#
     static let windows = #"{"type":"windows","windows":[{"id":1,"pid":2,"title":"Notepad","#
@@ -1619,9 +1704,9 @@ private final class ScriptedHost {
     /// - Parameter namingConnections: whether the offer is from a host that
     ///   knows a Mac's connections by name.
     static func busy(offering challenge: String? = nil, namingConnections: Bool = false,
-                     holder: String? = nil) -> String {
+                     holder: String? = nil, message: String? = nil) -> String {
         var fields: [String: Any] = ["type": "busy", "virtualDisplay": false]
-        fields["message"] = holder == "self" ? sameMac : anotherMac
+        fields["message"] = message ?? (holder == "self" ? sameMac : anotherMac)
         if let challenge {
             fields["takeover"] = 1
             fields["challenge"] = challenge
@@ -1630,6 +1715,12 @@ private final class ScriptedHost {
         if let holder { fields["holder"] = holder }
         let data = try! JSONSerialization.data(withJSONObject: fields)
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The offer while the place is held by a connection that has proved
+    /// nothing.
+    static func busyUnproved(offering challenge: String) -> String {
+        busy(offering: challenge, namingConnections: true, holder: "self", message: unproved)
     }
 
     static func randomHex(_ count: Int) -> String {
