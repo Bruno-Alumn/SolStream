@@ -3,7 +3,8 @@
     python stream_test.py --host-exe path\\to\\SolStreamAgent.exe
 
 Runs on a Windows desktop: starts the host, connects as a Mac does, and checks
-the token, the encrypted channel, the picture (decoded, and the right colour in
+the token, the encrypted channel, that a Mac whose network changed has its
+session back at once, the picture (decoded, and the right colour in
 the right place), the keys and the click that go back, the clipboard, a file
 sent over, that the PC is kept awake, that a second stream opens after the
 first, in packets that fit a Tailscale-sized link, and that the host says it
@@ -148,12 +149,23 @@ class Control:
                 return answer
         raise Failed(f"no {reply} reply to {message.get('cmd')}")
 
-    def authenticate(self, token=None):
+    def take_over(self, client, session=None):
+        """Answer the takeover a `busy` line offered; returns what the host says."""
+        cnonce = os.urandom(32)
+        proof = hmac256(self.token, b"SolStream agent takeover " + (b"v2" if session else b"v1")
+                        + bytes.fromhex(self.hello["challenge"]) + cnonce
+                        + client.encode() + (session or "").encode())
+        self.send({"cmd": "takeover", "client": client, "cnonce": cnonce.hex(),
+                   "proof": proof.hex(), **({"session": session} if session else {})})
+        self.hello = self.read()
+        return self.hello
+
+    def authenticate(self, token=None, **who):
         token = self.token if token is None else token
         challenge, cnonce, pair = self.hello["challenge"], os.urandom(32), KeyPair()
         proof = hmac256(token, b"SolStream agent auth v2" + bytes.fromhex(challenge) + cnonce)
         answer = self.ask({"cmd": "auth", "proof": proof.hex(), "cnonce": cnonce.hex(),
-                           "channelCrypto": 2, "cpub": pair.point.hex()}, "auth")
+                           "channelCrypto": 2, "cpub": pair.point.hex(), **who}, "auth")
         if not answer.get("ok"):
             return answer
         hpub = bytes.fromhex(answer["hpub"])
@@ -321,6 +333,49 @@ def awake_requests():
     return done.stdout if done.returncode == 0 else None
 
 
+def network_change(address, token):
+    """A Mac's session, left behind by a socket nobody closed, and taken back.
+
+    Every knock comes while the old session is live and heard from, so a host
+    that waited for it to go quiet would let none of them in.
+    """
+    print("Coming back after a network change", flush=True)
+    mac, mine, second_copy = (os.urandom(16).hex() for _ in range(3))
+    old = Control(address, token)
+    check(old.authenticate(client=mac, session=mine).get("ok") is True, "a Mac connects")
+    # Past a tick of the clock the host tells the two sockets' order by.
+    time.sleep(0.1)
+
+    def knock(what, wanted, *asking, key=token):
+        control = Control(address, key)
+        offer = control.hello
+        if offer.get("type") != "busy" or offer.get("takeover") != 1 \
+                or offer.get("takeoverSession") != 1:
+            raise Failed(f"no takeover was offered: {offer}")
+        said = control.take_over(*asking)
+        check(wanted(said), f"{what}: {said.get('type')}, holder {said.get('holder')}")
+        return control
+
+    waits = lambda said: said.get("type") == "busy" and said.get("holder") == "self"
+    knock("a second copy of the app on that Mac is told to wait", waits, mac, second_copy).close()
+    knock("so is one that does not name its connection", waits, mac).close()
+    knock("another Mac is told it is another's",
+          lambda said: said.get("type") == "busy" and said.get("holder") == "other",
+          os.urandom(16).hex(), mine).close()
+    knock("without the token, the right names get nothing",
+          lambda said: said.get("type") == "busy" and "holder" not in said,
+          mac, mine, key=os.urandom(16).hex()).close()
+    check(old.ask({"cmd": "ping"}, "pong").get("type") == "pong", "the session goes on meanwhile")
+
+    asked = time.monotonic()
+    control = knock("the connection that held it has it back at once",
+                    lambda said: said.get("type") == "hello", mac, mine)
+    print(f"  after {time.monotonic() - asked:.1f} s", flush=True)
+    old.close()
+    check(control.authenticate(client=mac, session=mine).get("ok") is True, "and is let in")
+    return control
+
+
 def test(host_exe, address, token, artifacts):
     print("Pairing", flush=True)
     stranger = Control(address, token)
@@ -332,8 +387,7 @@ def test(host_exe, address, token, artifacts):
     stranger.close()
     time.sleep(1)
 
-    control = Control(address, token)
-    check(control.authenticate().get("ok") is True, "it takes the right one")
+    control = network_change(address, token)
     displays = control.ask({"cmd": "displays"}, "displays")["displays"]
     print("  displays:", displays, flush=True)
     display = next((d for d in displays if d.get("primary")), displays[0])

@@ -11,8 +11,18 @@
 // A Mac that says who it is -- a random id it keeps per install and sends with
 // its auth proof -- may now take that session over, once the session has
 // missed a heartbeat. A Mac that says nothing, which is every Mac built before
-// this, is never let in over anybody and never has its session taken. These
-// are the parts of that decision that need no socket, so they can be tested.
+// this, is never let in over anybody and never has its session taken.
+//
+// The wait is there because the id is the install's, and a second copy of the
+// app on the same Mac shares it. But the usual asker is the very connection
+// whose own socket died, and it had cancelled that socket before it knocked:
+// there is nothing live to protect. So a Mac may name its connection as well,
+// by a random value it keeps through every reconnect of that one connection
+// and gives to no other, and a knock that names the connection holding the
+// session has it at once.
+//
+// These are the parts of that decision that need no socket, so they can be
+// tested.
 
 #pragma once
 
@@ -22,7 +32,7 @@
 namespace solstream {
 
 /// How long the session must have been silent before its own Mac may take it
-/// over.
+/// over, when the Mac cannot show that it is the same connection coming back.
 ///
 /// The Mac pings every ten seconds, with a second's leeway, so a session
 /// silent for this long has missed a heartbeat. Anything shorter could end the
@@ -69,6 +79,18 @@ std::vector<unsigned char> TakeoverProofMessage(const std::vector<unsigned char>
                                                 const std::vector<unsigned char>& cnonce,
                                                 const std::string& client_id);
 
+/// The same for a Mac that names its connection too:
+///
+///     "SolStream agent takeover v2" || challenge || cnonce || client id
+///                                   || session
+///
+/// A label of its own again, so neither proof can be passed off as the other:
+/// a session added to a v1 request, or taken out of a v2 one, on the way here
+/// leaves a proof that matches nothing.
+std::vector<unsigned char> TakeoverSessionProofMessage(
+    const std::vector<unsigned char>& challenge, const std::vector<unsigned char>& cnonce,
+    const std::string& client_id, const std::string& session);
+
 /// HmacSha256 (util.h) under the name the tests know it by.
 std::vector<unsigned char> TakeoverHmac(const std::vector<unsigned char>& key,
                                         const std::vector<unsigned char>& data);
@@ -80,6 +102,28 @@ std::vector<unsigned char> TakeoverHmac(const std::vector<unsigned char>& key,
 bool TakeoverProofMatches(const std::string& token_hex, const std::string& challenge_hex,
                           const std::string& cnonce_hex, const std::string& client_id,
                           const std::string& proof_hex);
+
+/// The same for the proof that names the connection. False as well for a
+/// session of the wrong shape, which is that of a client id.
+bool TakeoverSessionProofMatches(const std::string& token_hex, const std::string& challenge_hex,
+                                 const std::string& cnonce_hex, const std::string& client_id,
+                                 const std::string& session, const std::string& proof_hex);
+
+/// Whether a knock comes from the connection that holds the session, so that
+/// the holder's socket is one the Mac has already given up.
+///
+/// - Parameter session: what the takeover request named, empty if nothing.
+/// - Parameter holder_session: what the holder's auth line named, empty if
+///   nothing. Two that named nothing are not the same connection.
+/// - Parameter offered_at: when the knock was offered the takeover.
+/// - Parameter holder_since: when the holder proved the token.
+///
+/// The times are for a request that was a long while on its way. A Mac opens
+/// one socket after another, never two at once, so a holder that proved the
+/// token after this knock was offered anything is the newer of the two, and
+/// it is the knock that was given up. That one waits like any other.
+bool SameConnection(const std::string& session, const std::string& holder_session,
+                    unsigned long long offered_at, unsigned long long holder_since);
 
 /// What is known about when the session's Mac was last heard from.
 ///
@@ -121,8 +165,9 @@ unsigned long long HearingSilentMs(HolderHearing& hearing, unsigned long long un
 
 /// What to do with a Mac asking to take over the session.
 enum class TakeoverVerdict {
-    /// It is the Mac that holds the session, and the session has gone quiet,
-    /// or there is no longer a session to hold: end it and let this one in.
+    /// It is the Mac that holds the session, and the session has gone quiet or
+    /// is this very connection's own; or there is no longer a session to hold.
+    /// End it and let this one in.
     Take,
     /// It is the same Mac, but its session was heard from within
     /// kTakeoverSilenceMs. Tell it so; it tries again shortly.
@@ -140,8 +185,11 @@ enum class TakeoverVerdict {
 /// - Parameter holder_present: whether an authenticated session still exists.
 /// - Parameter holder_id: the id that session's Mac gave, empty if none.
 /// - Parameter holder_silent_ms: how long since that session last sent anything.
+/// - Parameter same_connection: what SameConnection says. It spares the wait
+///   and nothing else: the proof and the id are asked for all the same.
 TakeoverVerdict DecideTakeover(bool proof_ok, const std::string& client_id,
                                bool holder_present, const std::string& holder_id,
-                               unsigned long long holder_silent_ms);
+                               unsigned long long holder_silent_ms,
+                               bool same_connection = false);
 
 }  // namespace solstream

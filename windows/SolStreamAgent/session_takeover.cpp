@@ -59,6 +59,19 @@ std::vector<unsigned char> TakeoverProofMessage(const std::vector<unsigned char>
     return message;
 }
 
+std::vector<unsigned char> TakeoverSessionProofMessage(
+    const std::vector<unsigned char>& challenge, const std::vector<unsigned char>& cnonce,
+    const std::string& client_id, const std::string& session) {
+    static const char kLabel[] = "SolStream agent takeover v2";
+    std::vector<unsigned char> message(kLabel, kLabel + sizeof(kLabel) - 1);
+    message.insert(message.end(), challenge.begin(), challenge.end());
+    message.insert(message.end(), cnonce.begin(), cnonce.end());
+    // Both of one fixed length, so no two pairs run together the same way.
+    message.insert(message.end(), client_id.begin(), client_id.end());
+    message.insert(message.end(), session.begin(), session.end());
+    return message;
+}
+
 std::vector<unsigned char> TakeoverHmac(const std::vector<unsigned char>& key,
                                         const std::vector<unsigned char>& data) {
     return HmacSha256(key, data);
@@ -78,9 +91,30 @@ bool TakeoverProofMatches(const std::string& token_hex, const std::string& chall
     return ProofMatchesHmac(key, TakeoverProofMessage(challenge, cnonce, client_id), proof);
 }
 
+bool TakeoverSessionProofMatches(const std::string& token_hex, const std::string& challenge_hex,
+                                 const std::string& cnonce_hex, const std::string& client_id,
+                                 const std::string& session, const std::string& proof_hex) {
+    const std::vector<unsigned char> key = FromHex(token_hex);
+    const std::vector<unsigned char> challenge = FromHex(challenge_hex);
+    const std::vector<unsigned char> cnonce = FromHex(cnonce_hex);
+    const std::vector<unsigned char> proof = FromHex(proof_hex);
+    if (key.empty() || challenge.size() != 32 || cnonce.size() != 32 || proof.size() != 32
+        || !IsClientId(client_id) || !IsClientId(session)) {
+        return false;
+    }
+    return ProofMatchesHmac(
+        key, TakeoverSessionProofMessage(challenge, cnonce, client_id, session), proof);
+}
+
+bool SameConnection(const std::string& session, const std::string& holder_session,
+                    unsigned long long offered_at, unsigned long long holder_since) {
+    // Strictly before: in the same tick there is no saying which came first.
+    return IsClientId(session) && session == holder_session && holder_since < offered_at;
+}
+
 TakeoverVerdict DecideTakeover(bool proof_ok, const std::string& client_id,
                                bool holder_present, const std::string& holder_id,
-                               unsigned long long holder_silent_ms) {
+                               unsigned long long holder_silent_ms, bool same_connection) {
     // Before anything about the holder is consulted: a knock that cannot prove
     // the token learns nothing from the answer, not even whose session it is.
     if (!proof_ok) {
@@ -101,7 +135,9 @@ TakeoverVerdict DecideTakeover(bool proof_ok, const std::string& client_id,
     if (holder_id.empty() || holder_id != client_id) {
         return TakeoverVerdict::Another;
     }
-    if (holder_silent_ms < kTakeoverSilenceMs) {
+    // Heard from lately, but only by this same connection's last socket, which
+    // it gave up before it knocked: nothing live is ended.
+    if (holder_silent_ms < kTakeoverSilenceMs && !same_connection) {
         return TakeoverVerdict::NotYet;
     }
     return TakeoverVerdict::Take;
