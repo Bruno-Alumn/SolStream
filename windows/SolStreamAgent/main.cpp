@@ -5763,9 +5763,10 @@ std::string HandleMedia(const std::string& line) {
     // takes -- so either end can be the older one.
     std::string inputReply;
 #ifdef SOLSTREAM_MEDIA
-    // 2: a key may come with the character the Mac typed; see keys.h.
+    // 2: a key may come with the character the Mac typed. 3: a shortcut may
+    // come with its letter, naming the key to press. See keys.h.
     // "rateCap": `media rate` is taken, for a Mac showing none of the picture.
-    inputReply = ",\"scancodes\":2,\"rateCap\":1";
+    inputReply = ",\"scancodes\":3,\"rateCap\":1";
     long long targetId = 0, fps = 60, bitrate = 20000000, audio = 1;
     // Zero means "host decides", which is what an absent field leaves behind.
     long long width = 0, height = 0;

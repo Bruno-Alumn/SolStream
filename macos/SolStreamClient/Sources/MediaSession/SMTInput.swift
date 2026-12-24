@@ -53,6 +53,9 @@ public enum SMTInput {
         /// not the same, so the two cannot drift apart. A host that predates
         /// it ignores the whole byte.
         public static let capsLock = Modifiers(rawValue: 0x10)
+        /// What follows the key names the key to press rather than a
+        /// character to type; see `shortcutKey`, the only thing that sets it.
+        static let namesKey = Modifiers(rawValue: 0x20)
     }
 
     /// One event, as `[kind, bodyLength] + body`.
@@ -142,6 +145,18 @@ public enum SMTInput {
         var body = be16(code) + Data([pressed ? 1 : 0, modifiers.rawValue])
         for unit in (character ?? "").utf16 { body += be16(unit) }
         return event(.keyScan, body)
+    }
+
+    /// The press of a letter in a shortcut, for a host that said "scancodes"
+    /// 3: the key by position as in `scanKey`, then the letter it is on this
+    /// Mac, `a` to `z` in ASCII, as one UTF-16 unit where a character goes.
+    /// `namesKey` tells the two apart. The host presses the key that is that
+    /// letter on its own layout, or this position when it has none, and
+    /// touches no modifier. Its release is `scanKey`'s, which lets go of
+    /// whichever key went down.
+    public static func shortcutKey(code: UInt16, letter: UInt8, modifiers: Modifiers) -> Data {
+        event(.keyScan, be16(code) + Data([1, modifiers.union(.namesKey).rawValue])
+                        + be16(UInt16(letter)))
     }
 
     /// The key or button an event presses or lets go of, and whether it lets

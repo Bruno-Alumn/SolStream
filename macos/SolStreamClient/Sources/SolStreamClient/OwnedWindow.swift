@@ -95,6 +95,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         capture.allowsPointerCapture = false
         capture.sendsScanCodes = session.hostTakesScanCodes
         capture.sendsKeyCharacters = session.hostTakesKeyCharacters
+        capture.sendsShortcutLetters = session.hostTakesShortcutLetters
         capture.hostName = session.host
         capture.onInput = { [weak self] packet in self?.session.sendInput(packet) }
         capture.acceptsInput = { [weak self] in self?.session.acceptsInput ?? false }
@@ -217,6 +218,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         fresh.attach(metalView)
         inputCapture?.sendsScanCodes = fresh.hostTakesScanCodes
         inputCapture?.sendsKeyCharacters = fresh.hostTakesKeyCharacters
+        inputCapture?.sendsShortcutLetters = fresh.hostTakesShortcutLetters
         applyCrop()
     }
 

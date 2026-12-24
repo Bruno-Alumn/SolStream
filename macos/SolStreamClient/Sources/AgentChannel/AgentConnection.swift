@@ -1635,6 +1635,9 @@ public final class AgentConnection {
         /// The host takes, with a key by position, the character this Mac's
         /// layout typed, and types that instead: "scancodes" 2 or more.
         public var takesKeyCharacters = false
+        /// The host takes, with a letter in a shortcut, which letter it is on
+        /// this Mac, and presses that key: "scancodes" 3 or more.
+        public var takesShortcutLetters = false
         /// The SolStream version the host said it is, or nil from one that
         /// predates saying so -- every host before 1.0.9.
         public var hostVersion: String?
@@ -1763,6 +1766,12 @@ public final class AgentConnection {
         (reply["scancodes"] as? Int ?? 0) >= 2
     }
 
+    /// Whether a `media open` reply says the host presses a shortcut's key by
+    /// the letter it is on this Mac, sent along with it: "scancodes" 3.
+    static func takesShortcutLetters(inReply reply: [String: Any]) -> Bool {
+        (reply["scancodes"] as? Int ?? 0) >= 3
+    }
+
     /// Stop the host's media session, leaving the agent channel up.
     public func closeMediaSession() {
         send(["cmd": "media", "op": "stop"]) { _ in }
@@ -1882,6 +1891,7 @@ public final class AgentConnection {
                             audioSourceStated: reply["audioSource"] != nil,
                             takesScanCodes: Self.takesScanCodes(inReply: reply),
                             takesKeyCharacters: Self.takesKeyCharacters(inReply: reply),
+                            takesShortcutLetters: Self.takesShortcutLetters(inReply: reply),
                             hostVersion: reply["appVersion"] as? String,
                             videoCodec: videoCodec, address: currentIPv4(),
                             takesRateCap: Self.takesRateCap(inReply: reply))

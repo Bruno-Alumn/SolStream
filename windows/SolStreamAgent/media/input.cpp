@@ -310,12 +310,29 @@ bool InputInjector::ApplyOne(unsigned char kind, const unsigned char* body,
             // release lets go of whatever its press put down.
             const int slot = CharSlot(code);
             if (!down && slot >= 0 && charKeys_[slot] != 0) {
-                const WORD vk = charKeys_[slot];
+                const uint32_t key = charKeys_[slot];
                 charKeys_[slot] = 0;
-                if (vk == kCharTyped) { return true; }
-                input = VirtualKeyInput(vk, false);
-                trackedKey = vk;
+                if (key == kCharTyped) { return true; }
+                if (!KeyUpInput(key, &input)) { return false; }
+                trackedKey = key;
                 trackedDown = false;
+                break;
+            }
+            // With a shortcut's letter, which says the key and types nothing:
+            // pressed alone, as any other key is, below.
+            if (down && length >= 6 && slot >= 0 && (body[3] & kModifierNamesKey) != 0) {
+                const uint32_t key =
+                    LetterKeyFor(slot, code, (WCHAR) smt::ReadBE(body + 4, 2));
+                if (BuildLetterKeyInput(key, true, &input)) {
+                    charKeys_[slot] = key;
+                    trackedKey = key;
+                    trackedDown = true;
+                    break;
+                }
+                // No key here is that letter: by position.
+                if (!BuildScanKeyInput(code, true, &input)) { return false; }
+                trackedKey = kHeldByScan | code;
+                trackedDown = true;
                 break;
             }
             if (down && length >= 6 && slot >= 0) {
@@ -323,6 +340,12 @@ bool InputInjector::ApplyOne(unsigned char kind, const unsigned char* body,
                                                   (body[3] & kModifierCapsLock) != 0);
                 if (pressed) { NoteMacPress(); }
                 return pressed;
+            }
+            // By position over a letter still down, its release lost: the
+            // letter's key goes first, or nothing would ever let go of it.
+            if (down && slot >= 0 && IsLetterKey(charKeys_[slot])) {
+                LetGo(charKeys_[slot]);
+                charKeys_[slot] = 0;
             }
             if (!BuildScanKeyInput(code, down, &input)) { return false; }
             trackedKey = kHeldByScan | code;
@@ -511,7 +534,7 @@ void InputInjector::Reset() {
     // Asked afresh each session: the PC's Caps Lock may have been changed at
     // the PC since the last one.
     capsLock_ = CapsLockBelief{};
-    for (WORD& key : charKeys_) { key = 0; }
+    for (uint32_t& key : charKeys_) { key = 0; }
 }
 
 int InputInjector::CharSlot(uint16_t code) {
@@ -519,6 +542,45 @@ int InputInjector::CharSlot(uint16_t code) {
     const unsigned scan = code & 0xFF;
     if ((prefix != 0 && prefix != 0xE0) || scan == 0 || scan >= 0x80) { return -1; }
     return (int) ((prefix ? 0x80 : 0) | scan);
+}
+
+uint32_t InputInjector::LetterKeyFor(int slot, uint16_t code, WCHAR letter) {
+    // The layout of the window the shortcut goes to, as in PressCharKey.
+    const HWND front = GetForegroundWindow();
+    const HKL layout = GetKeyboardLayout(front ? GetWindowThreadProcessId(front, nullptr) : 0);
+    const SHORT vkScan = VkKeyScanExW(letter, layout);
+    const WORD vkScanCode = vkScan == -1
+        ? (WORD) 0 : (WORD) MapVirtualKeyExW((UINT) (vkScan & 0xFF), MAPVK_VK_TO_VSC, layout);
+    uint32_t holding = charKeys_[slot];
+    // A character typed whole holds nothing.
+    if (holding == kCharTyped) { holding = 0; }
+    if (holding == 0 && IsHeld(kHeldByScan | code)) { holding = kHeldByScan | code; }
+    const LetterPress next = DecideLetterPress(code, letter, vkScan, vkScanCode, holding);
+    if (next.letGo != 0) { LetGo(next.letGo); }
+    charKeys_[slot] = 0;
+    return next.press;
+}
+
+bool InputInjector::IsHeld(uint32_t key) const {
+    for (int i = 0; i < keysDownCount_; ++i) {
+        if (keysDown_[i] == key) { return true; }
+    }
+    return false;
+}
+
+void InputInjector::LetGo(uint32_t key) {
+    // Not down any more -- ReleaseAll let go of it -- so nothing to do.
+    if (!IsHeld(key)) { return; }
+    INPUT up{};
+    if (!KeyUpInput(key, &up)) { return; }
+    if (SendTagged(1, &up, sizeof(INPUT)) == 1) {
+        TrackKey(key, false);
+        return;
+    }
+    for (int i = 0; i < owedKeysCount_; ++i) {
+        if (owedKeys_[i] == key) { return; }
+    }
+    if (owedKeysCount_ < 256) { owedKeys_[owedKeysCount_++] = key; }
 }
 
 bool InputInjector::PressCharKey(int slot, const unsigned char* chars, size_t length,
@@ -584,11 +646,15 @@ bool InputInjector::PressCharKey(int slot, const unsigned char* chars, size_t le
     }
     // A repeat that now means another key -- focus went to a window with a
     // layout of its own -- lets go of the first before pressing the second.
-    const WORD before = charKeys_[slot];
+    const uint32_t before = charKeys_[slot];
     if (before != 0 && before != kCharTyped
-        && (vkScan == -1 || (WORD) (vkScan & 0xFF) != before)) {
-        INPUT up = VirtualKeyInput(before, false);
-        if (SendTagged(1, &up, sizeof(INPUT)) == 1) { TrackKey(before, false); }
+        && (vkScan == -1 || (uint32_t) (vkScan & 0xFF) != before)) {
+        if (IsLetterKey(before)) {
+            LetGo(before);
+        } else {
+            INPUT up = VirtualKeyInput((WORD) before, false);
+            if (SendTagged(1, &up, sizeof(INPUT)) == 1) { TrackKey(before, false); }
+        }
         charKeys_[slot] = 0;
     }
 
@@ -657,6 +723,7 @@ bool InputInjector::KeyUpInput(uint32_t key, INPUT* up) {
         // BuildScanKeyInput chose for it.
         return BuildScanKeyInput((uint16_t) (key & 0xFFFF), false, up);
     }
+    if (BuildLetterKeyInput(key, false, up)) { return true; }
     *up = VirtualKeyInput((WORD) key, false);
     return true;
 }

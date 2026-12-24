@@ -159,6 +159,9 @@ final class StreamSession {
     /// The host types the character this Mac's layout made for a key, sent
     /// with it, so a Spanish Mac types Spanish on a US PC. See InputCapture.
     let hostTakesKeyCharacters: Bool
+    /// The host presses a shortcut's key by the letter it is on this Mac, so
+    /// a French Mac's ⌘A is Ctrl+A on a US PC. See InputCapture.
+    let hostTakesShortcutLetters: Bool
     /// What to tell the person when SolStream on the PC is older than this
     /// Mac's, or nil when it is not. See `outdatedHostNote`.
     let outdatedHostNote: String?
@@ -221,6 +224,8 @@ final class StreamSession {
         self.hostTakesScanCodes = session.takesScanCodes
         self.hostTakesRateCap = session.takesRateCap
         self.hostTakesKeyCharacters = session.takesScanCodes && session.takesKeyCharacters
+        self.hostTakesShortcutLetters = session.takesScanCodes && session.takesKeyCharacters
+            && session.takesShortcutLetters
         self.outdatedHostNote = Self.outdatedHostNote(
             hostVersion: session.hostVersion,
             macVersion: Updater.bundleVersion(.main))
@@ -230,6 +235,7 @@ final class StreamSession {
         Log.info("[input] keys go to \(host) "
                  + (session.takesScanCodes && session.takesKeyCharacters
                     ? "by position with this Mac's character, so this Mac's layout decides what they type"
+                      + (session.takesShortcutLetters ? " and which letter a shortcut is" : "")
                     : session.takesScanCodes ? "by position, so the PC's layout decides what they type"
                                              : "by US-layout name; it predates sending them by position"))
         // The address the agent's connection reached, when there is one: see

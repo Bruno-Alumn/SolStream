@@ -3443,6 +3443,96 @@ void TestCharKeys() {
     CHECK(n == 2 && pressed == 0);
 }
 
+/// A shortcut the Mac sent with its letter goes down as the key that is that
+/// letter on the layout in front, touching no modifier, and by position where
+/// there is none. What VkKeyScanEx and MapVirtualKeyEx say of each layout is
+/// written out here, so the test is the same on every PC.
+void TestShortcutLetters() {
+    using namespace media;
+    INPUT in{};
+    // Pressed as `vk`, with `scan` beside it, and nothing asked of a modifier:
+    // the one INPUT is all there is. Let go of the same way.
+    auto goesAs = [&in](uint32_t key, WORD vk, WORD scan) {
+        if (!IsLetterKey(key) || !BuildLetterKeyInput(key, true, &in)) { return false; }
+        if (in.type != INPUT_KEYBOARD || in.ki.wVk != vk || in.ki.wScan != scan
+            || in.ki.dwFlags != 0) { return false; }
+        return BuildLetterKeyInput(key, false, &in) && in.ki.wVk == vk && in.ki.wScan == scan
+            && in.ki.dwFlags == KEYEVENTF_KEYUP;
+    };
+
+    // AZERTY Mac, US PC. A is at US Q's place, 0x10, and Z at W's, 0x11;
+    // by position they were Ctrl+Q and Ctrl+W.
+    LetterPress press = DecideLetterPress(0x10, L'a', 'A', 0x1E, 0);
+    CHECK(press.letGo == 0 && goesAs(press.press, 'A', 0x1E));
+    press = DecideLetterPress(0x11, L'z', 'Z', 0x2C, 0);
+    CHECK(press.letGo == 0 && goesAs(press.press, 'Z', 0x2C));
+    // US Mac, AZERTY PC: the other way about.
+    press = DecideLetterPress(0x1E, L'a', 'A', 0x10, 0);
+    CHECK(goesAs(press.press, 'A', 0x10));
+
+    // QWERTZ Mac, US PC: undo and redo were each other.
+    press = DecideLetterPress(0x15, L'z', 'Z', 0x2C, 0);
+    CHECK(goesAs(press.press, 'Z', 0x2C));
+    press = DecideLetterPress(0x2C, L'y', 'Y', 0x15, 0);
+    CHECK(goesAs(press.press, 'Y', 0x15));
+
+    // Dvorak Mac, US PC: C is at US I's place, V at US '.'s.
+    press = DecideLetterPress(0x17, L'c', 'C', 0x2E, 0);
+    CHECK(goesAs(press.press, 'C', 0x2E));
+    press = DecideLetterPress(0x34, L'v', 'V', 0x2F, 0);
+    CHECK(goesAs(press.press, 'V', 0x2F));
+
+    // The same layout on both: the key at the very place it was pressed.
+    press = DecideLetterPress(0x1E, L'a', 'A', 0x1E, 0);
+    CHECK(goesAs(press.press, 'A', 0x1E));
+
+    // A Cyrillic PC has no Latin letter: by position, as ever.
+    press = DecideLetterPress(0x2E, L'c', -1, 0, 0);
+    CHECK(press.letGo == 0 && press.press == (kHeldByScan | 0x2E));
+    CHECK(!IsLetterKey(press.press) && !BuildLetterKeyInput(press.press, true, &in));
+    // Nor is a letter wanted that takes Shift, or AltGr, to type there.
+    CHECK(DecideLetterPress(0x2E, L'c', (SHORT) (0x100 | 'C'), 0x2E, 0).press
+          == (kHeldByScan | 0x2E));
+    CHECK(DecideLetterPress(0x2E, L'c', (SHORT) (0x600 | 'C'), 0x2E, 0).press
+          == (kHeldByScan | 0x2E));
+    // A Turkish PC types 'i' with VK_OEM_7, which is not Ctrl+I's key: a US
+    // Mac's Command-I stays at its place, 0x17, which is.
+    CHECK(DecideLetterPress(0x17, L'i', (SHORT) VK_OEM_7, 0x28, 0).press == (kHeldByScan | 0x17));
+    // A key with no scan code to go with it, too.
+    CHECK(DecideLetterPress(0x10, L'a', 'A', 0, 0).press == (kHeldByScan | 0x10));
+
+    // Only a-z name a key, whatever the layout says of the rest.
+    CHECK(DecideLetterPress(0x02, L'1', '1', 0x02, 0).press == (kHeldByScan | 0x02));
+    CHECK(DecideLetterPress(0x35, L'/', (SHORT) VK_OEM_2, 0x35, 0).press == (kHeldByScan | 0x35));
+    CHECK(DecideLetterPress(0x10, L'A', (SHORT) (0x100 | 'A'), 0x1E, 0).press
+          == (kHeldByScan | 0x10));
+    CHECK(DecideLetterPress(0x27, 0xF1, -1, 0, 0).press == (kHeldByScan | 0x27));
+
+    // A repeat of a key already down is that key again, with nothing let go.
+    const uint32_t us = DecideLetterPress(0x10, L'a', 'A', 0x1E, 0).press;
+    press = DecideLetterPress(0x10, L'a', 'A', 0x1E, us);
+    CHECK(press.letGo == 0 && press.press == us);
+    // The layout in front changes while it is down. Its release is of the key
+    // that went down, by virtual key and scan code both, whatever the layout
+    // now has there: nothing about the layout is asked.
+    CHECK(BuildLetterKeyInput(us, false, &in));
+    CHECK(in.ki.wVk == 'A' && in.ki.wScan == 0x1E && in.ki.dwFlags == KEYEVENTF_KEYUP);
+    // And a repeat after the change lets go of it before pressing another:
+    // the letter's key on the new layout, or its place on a Cyrillic one.
+    press = DecideLetterPress(0x10, L'a', 'A', 0x10, us);
+    CHECK(press.letGo == us && goesAs(press.press, 'A', 0x10));
+    press = DecideLetterPress(0x10, L'a', -1, 0, us);
+    CHECK(press.letGo == us && press.press == (kHeldByScan | 0x10));
+    // Back from there, the key held by position goes first.
+    press = DecideLetterPress(0x10, L'a', 'A', 0x1E, kHeldByScan | 0x10);
+    CHECK(press.letGo == (kHeldByScan | 0x10) && press.press == us);
+
+    // A key held by a bare virtual key, from an older Mac, is not one of these.
+    CHECK(!IsLetterKey('A') && !BuildLetterKeyInput('A', false, &in));
+    // The bit is clear of every other in the modifiers byte.
+    static_assert((kModifierNamesKey & (kModifierCapsLock | 0x0F)) == 0);
+}
+
 /// A key the Mac sends by position goes in as that scan code, so this PC's own
 /// layout decides what it types -- except the few where the Mac's meaning has
 /// no PC key to carry it.
@@ -5600,6 +5690,7 @@ int wmain(int argc, wchar_t** argv) {
     TestHolderHearing();
     TestScanKeys();
     TestCharKeys();
+    TestShortcutLetters();
     TestTrayTip();
     TestStaysDownloaded();
     TestTrayMenu();

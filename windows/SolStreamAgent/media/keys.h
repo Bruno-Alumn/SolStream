@@ -125,6 +125,61 @@ int BuildCharKeyPress(const WCHAR* units, int unitCount, SHORT vkScan, WORD vkSc
                       unsigned held, bool capsOn, bool isAlpha, INPUT out[32],
                       WORD* pressedVk);
 
+// ── A shortcut the Mac sent with its letter ─────────────────────────────────
+//
+// By position alone, a shortcut is whatever letter THIS PC's layout has at the
+// key's place: from a French Mac, Command-A is the key marked Q on a US PC, and
+// closed the application instead of selecting all. So a Mac whose host says
+// "scancodes" 3 or more sends, with a letter pressed under Command or Control
+// in Desktop mode, the letter that key is on the Mac: a-z, as one UTF-16 unit
+// where a character goes, with kModifierNamesKey set in the modifiers byte.
+//
+// The letter says which key, and nothing is typed. The key that is that letter
+// on the layout of the window in front goes down alone, by virtual key, with
+// Shift, Control and Alt left exactly as the Mac's own events have them. Where
+// the layout has no such key without Shift -- Cyrillic, Greek -- the key goes
+// by position as it always did, which there is the same shortcut: those
+// layouts keep Windows' letters at their US places. So it does where the key
+// that types the letter is not the letter's to Windows: the 'i' key of a
+// Turkish keyboard is VK_OEM_7, and Ctrl+I is the key beside it.
+//
+// Digits, punctuation and every other key still go by position, as does
+// everything in Gaming mode, and everything from an older Mac.
+
+/// The modifiers byte's bit saying that what follows names the key to press,
+/// not a character to type. Only on a `kInputKeyScan` press.
+constexpr unsigned char kModifierNamesKey = 0x20;
+
+/// A key held down here, as the injector remembers it: a virtual key alone; or
+/// a scan code marked with this, for a key pressed by position; or a letter's
+/// virtual key with the scan code it went down with above `kHeldLetterShift`,
+/// so that its release is of that same key whatever the layout is by then.
+constexpr uint32_t kHeldByScan = 0x10000;
+constexpr unsigned kHeldLetterShift = 20;
+/// Whether a held key is one pressed for its letter.
+constexpr bool IsLetterKey(uint32_t key) { return (key >> kHeldLetterShift) != 0; }
+
+/// What pressing a shortcut's letter does: the key to let go of first, or 0,
+/// and the key to press, both as above.
+struct LetterPress {
+    uint32_t letGo = 0;
+    uint32_t press = 0;
+};
+
+/// The key a shortcut's `letter`, sent with the key at `code`, goes down as.
+///
+/// `vkScan` is what VkKeyScanExW said for the letter on the layout of the
+/// window in front, -1 for none, and `vkScanCode` the scan code of its virtual
+/// key there. `holding` is what this same Mac key already has down here, or 0:
+/// a repeat, or a press whose release was lost, may now be another key, because
+/// the window in front has changed, and then the first is let go of.
+LetterPress DecideLetterPress(uint16_t code, WCHAR letter, SHORT vkScan, WORD vkScanCode,
+                              uint32_t holding);
+
+/// The one INPUT that presses or releases a key pressed for its letter. False
+/// for any other held key.
+bool BuildLetterKeyInput(uint32_t key, bool down, INPUT* out);
+
 // ── Caps Lock ────────────────────────────────────────────────────────────────
 //
 // Caps Lock is a toggle, and the Mac used to keep it in step by sending a

@@ -58,6 +58,11 @@ enum : unsigned char {
     /// character its keyboard layout typed, UTF-16 big-endian, which is then
     /// typed instead of whatever this PC's layout makes of the position. See
     /// keys.h. A host before it reads the first four bytes only.
+    ///
+    /// From a Mac that read "scancodes" 3, a letter pressed under Command or
+    /// Control may go on with that letter, a-z as one such unit, and 0x20 in
+    /// the modifiers byte. That names the key to press here and types
+    /// nothing. See keys.h.
     kInputKeyScan = 8,
 };
 
@@ -176,13 +181,21 @@ private:
     /// the Mac's Caps Lock, which MatchCapsLock has just made this PC's too --
     /// GetKeyState would not say so yet on a thread that reads no messages.
     bool PressCharKey(int slot, const unsigned char* chars, size_t length, bool capsOn);
+    /// A `kInputKeyScan` press that came with a shortcut's letter: which key
+    /// that is on the layout in front, after letting go of any other key this
+    /// Mac key had down. The caller presses it. See keys.h.
+    uint32_t LetterKeyFor(int slot, uint16_t code, WCHAR letter);
+    /// Let go of a held key now, or owe its release if Windows refuses.
+    void LetGo(uint32_t key);
+    bool IsHeld(uint32_t key) const;
     /// Where a scan code's entry in `charKeys_` is, or -1 for none.
     static int CharSlot(uint16_t code);
-    /// For each key pressed with its character, what its release lets go of:
-    /// the virtual key it went down as, kCharTyped for a character typed
-    /// whole, 0 for a key that went by position. Receive thread; Reset clears.
-    static constexpr WORD kCharTyped = 0xFFFF;
-    WORD charKeys_[256] = {};
+    /// For each key pressed with its character or its letter, what its
+    /// release lets go of: the key it went down as, as in `keysDown_`,
+    /// kCharTyped for a character typed whole, 0 for a key that went by
+    /// position. Receive thread; Reset clears.
+    static constexpr uint32_t kCharTyped = 0xFFFF;
+    uint32_t charKeys_[256] = {};
 
     /// Press Caps Lock if the PC's is not what the Mac says its own is. See
     /// keys.h. Only the receive thread touches the belief; Reset clears it.
@@ -191,9 +204,8 @@ private:
 
     unsigned char buttonsDown_ = 0;   ///< bitmask over the five buttons
     /// The keys held down: a virtual key from `kInputKey`, or a scan code from
-    /// `kInputKeyScan` marked with `kHeldByScan`, so each is released the way
-    /// it was pressed.
-    static constexpr uint32_t kHeldByScan = 0x10000;
+    /// `kInputKeyScan` marked with `kHeldByScan`, or a shortcut's letter with
+    /// its scan code, so each is released the way it was pressed. See keys.h.
     uint32_t keysDown_[256] = {};
     int keysDownCount_ = 0;
 };

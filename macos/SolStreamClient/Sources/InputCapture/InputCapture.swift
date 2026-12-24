@@ -195,6 +195,22 @@ public final class InputCapture {
     /// that character again rather than the key's position.
     private var keyCharacters: [UInt16: String] = [:]
 
+    /// The host presses a shortcut's key by the letter it is on this Mac,
+    /// sent along with it: a French Mac's ⌘A is Ctrl+A on a US PC, not the
+    /// Ctrl+Q of that place there. Set by the owner from the session's answer
+    /// ("scancodes" 3); see `shortcutLetter`.
+    public var sendsShortcutLetters = false
+
+    /// Keys down on the host that were pressed for their letter, so a repeat
+    /// is of that letter again.
+    private var keyLetters: [UInt16: UInt8] = [:]
+
+    /// What a key types with ⌘ alone held, whatever else is. Replaceable so
+    /// the tests do not depend on the layout of the Mac that runs them.
+    var charactersUnderCommand: (NSEvent) -> String? = {
+        $0.characters(byApplyingModifiers: .command)
+    }
+
     /// Dead keys pressed while characters go with keys: this Mac composes the
     /// accent with the next key itself, so neither half of one goes to the
     /// host.
@@ -235,9 +251,13 @@ public final class InputCapture {
     }
 
     /// The packet for one key, in whichever form the host takes.
+    /// `letter` goes only to a host that takes it, and only with a press.
     func keyPacket(_ key: HostKey, pressed: Bool, modifiers: SMTInput.Modifiers,
-                   character: String? = nil) -> Data {
-        sendsScanCodes
+                   character: String? = nil, letter: UInt8? = nil) -> Data {
+        if let letter, pressed, sendsScanCodes, sendsShortcutLetters {
+            return SMTInput.shortcutKey(code: key.scanCode, letter: letter, modifiers: modifiers)
+        }
+        return sendsScanCodes
             ? SMTInput.scanKey(code: key.scanCode, pressed: pressed, modifiers: modifiers,
                                character: character)
             : SMTInput.key(code: key.windowsKey, pressed: pressed, modifiers: modifiers)
@@ -254,7 +274,7 @@ public final class InputCapture {
     /// position alone.
     ///
     /// One character a key typed: not with ⌘ or ⌃, which are shortcuts and go
-    /// by position as always; not a plain space, Return, Tab, the arrows or
+    /// by position, or by `shortcutLetter`; not a plain space, Return, Tab, the arrows or
     /// anything else that is a key rather than a character -- though Space
     /// after a dead key types the accent itself, and that goes; not the
     /// keypad, whose keys
@@ -271,6 +291,37 @@ public final class InputCapture {
            !(scalar.isASCII && CharacterSet.punctuationCharacters
                 .union(.symbols).contains(scalar)) { return nil }
         return characters
+    }
+
+    /// The letter a key pressed with ⌘ or ⌃ is on this Mac, `a` to `z`, or nil
+    /// to send the key by position alone.
+    ///
+    /// A letter without its case, which is Shift's to say and goes as Shift.
+    /// Letters only: layouts disagree about which digits and punctuation need
+    /// Shift, so "⌘/" by its character could be another shortcut there, or
+    /// none. Not ñ or ф either, which are no shortcut's letter on a PC.
+    ///
+    /// Under ⌘ it is what the key types with ⌘ held, as macOS itself reads a
+    /// shortcut: Russian, and Dvorak – QWERTY ⌘, type another letter then.
+    /// ⌥ with it would type a symbol, so the key is asked about ⌘ alone. Under
+    /// ⌃ the event's characters are control codes, and it is the key's own.
+    static func shortcutLetter(characters: String?, ignoringModifiers: String?,
+                               flags: NSEvent.ModifierFlags,
+                               underCommand: () -> String?) -> UInt8? {
+        let typed: String?
+        if flags.contains(.command) {
+            typed = flags.contains(.option) ? underCommand() : characters
+        } else if flags.contains(.control) {
+            typed = ignoringModifiers
+        } else {
+            return nil
+        }
+        guard let typed, typed.utf8.count == 1, let byte = typed.utf8.first else { return nil }
+        switch byte {
+        case UInt8(ascii: "a")...UInt8(ascii: "z"): return byte
+        case UInt8(ascii: "A")...UInt8(ascii: "Z"): return byte + 0x20
+        default: return nil
+        }
     }
 
     /// Key codes already reported by `noteUnmapped`, so a held key says it once.
@@ -798,13 +849,23 @@ public final class InputCapture {
             }
             // The character this Mac's layout typed, for the host to type: on
             // a press, or a repeat of a key that went down with one.
+            // Or the letter a shortcut's key is on this Mac, the same way.
             var character: String?
+            var letter: UInt8?
             if event.type == .keyDown {
                 if held != nil {
                     character = keyCharacters[event.keyCode]
+                    letter = keyLetters[event.keyCode]
                 } else if typesMacCharacters {
                     character = Self.characterToSend(characters: event.characters,
                                                      flags: event.modifierFlags)
+                    if sendsShortcutLetters {
+                        letter = Self.shortcutLetter(
+                            characters: event.characters,
+                            ignoringModifiers: event.charactersIgnoringModifiers,
+                            flags: event.modifierFlags,
+                            underCommand: { charactersUnderCommand(event) })
+                    }
                 }
             }
             if character == nil, held == nil, !(afterDeadKey && event.type == .keyDown) {
@@ -840,13 +901,15 @@ public final class InputCapture {
                 heldKeys[event.keyCode] = (key, held?.chord
                                                 ?? event.modifierFlags.contains(.command))
                 keyCharacters[event.keyCode] = character
+                keyLetters[event.keyCode] = letter
             } else {
                 heldKeys[event.keyCode] = nil
                 keyCharacters[event.keyCode] = nil
+                keyLetters[event.keyCode] = nil
             }
             emit(keyPacket(key, pressed: pressed,
                            modifiers: Self.modifiers(from: event.modifierFlags),
-                           character: character))
+                           character: character, letter: letter))
             // Everything that reached the host is consumed. The window is a
             // Windows application as far as the keyboard is concerned, so ⇥ must
             // not move focus around our own view tree and Space must not press
@@ -938,7 +1001,7 @@ public final class InputCapture {
     /// that picks another code.
     ///
     /// Left as keys whatever their text: anything held with ⌘ or ⌃, so every
-    /// shortcut goes by position as before; an event with no text, which is
+    /// shortcut stays a key, by position or by its letter; an event with no text, which is
     /// every dead key's press and every test before this one; the arrows and
     /// function keys, whose text is private-use code points no layout table
     /// gives; and anything the layout cannot be asked about. A control
@@ -1171,26 +1234,33 @@ public final class InputCapture {
         focusAwaited = nil
         heldForFocus = nil
         let keys = heldKeys
+        let letters = keyLetters
         let buttons = heldButtons
         forgetHostState()
         let flags = modifierFlagsNow()
         syncCapsLock(to: flags.contains(.capsLock))
         syncModifiers(to: flags)
-        pressAgain(keys: keys, buttons: buttons, modifiers: Self.modifiers(from: flags))
+        pressAgain(keys: keys, letters: letters, buttons: buttons,
+                   modifiers: Self.modifiers(from: flags))
     }
 
     /// Press on a new session what the old one was given and the hand still
     /// holds. A button goes where the PC's pointer already is: the cursor is
     /// the PC's own, and was left by the old session wherever the drag had
-    /// taken it.
+    /// taken it. A shortcut's key goes with its letter again, if the new
+    /// session's host takes one: by position, ⌘A held across a restart would
+    /// be the Ctrl+Q the letter is there to avoid.
     private func pressAgain(keys: [UInt16: (key: HostKey, chord: Bool)],
+                            letters: [UInt16: UInt8],
                             buttons: Set<SMTInput.MouseButton>,
                             modifiers: SMTInput.Modifiers) {
         if keyStateAnswers {
             for code in keys.keys.sorted() where isKeyPhysicallyDown(code) {
                 guard let held = keys[code] else { continue }
                 heldKeys[code] = held
-                emit(keyPacket(held.key, pressed: true, modifiers: modifiers))
+                let letter = typesMacCharacters && sendsShortcutLetters ? letters[code] : nil
+                keyLetters[code] = letter
+                emit(keyPacket(held.key, pressed: true, modifiers: modifiers, letter: letter))
             }
         }
         let down = buttonsPressedNow()
@@ -1319,6 +1389,7 @@ public final class InputCapture {
         buttonsHeldBack.removeAll()
         heldKeys.removeAll()
         keyCharacters.removeAll()
+        keyLetters.removeAll()
         swallowedDeadKeys.removeAll()
         heldButtons.removeAll()
         lastDeviceFlags = 0

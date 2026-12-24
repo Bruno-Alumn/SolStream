@@ -255,9 +255,19 @@ UDP socket there. With neither a display nor a window it still
 agrees the keys, but `streaming` is false and `message` says why. The reply says whether capture and encoding really opened
 (`streaming`, with a `message` when they did not), names the UDP port in `hport`,
 and, when there is sound, says how it will be sent (`audioCodec`, `audioSource`).
-It also carries `"scancodes":2` (a key may come with the character the Mac
-typed; see `keys.h`), `"rateCap":1` (`media rate` is taken) and `appVersion`,
-this host's version.
+It also carries `"scancodes":3`, `"rateCap":1` (`media rate` is taken) and
+`appVersion`, this host's version.
+
+`scancodes` says how the host takes keys, each level adding to the one before.
+Without it a Mac sends Windows virtual keys. At 1 a key goes by position, as a
+set-1 scan code. At 2 a press may carry the character the Mac's layout typed,
+which the host types instead. At 3 a letter pressed with ⌘ or ⌃ in Desktop mode
+may carry that letter (`a` to `z`, as one UTF-16 unit after the four bytes, with
+`0x20` set in the modifiers byte), and the host presses the key that is that
+letter on the layout of the window in front. It leaves Shift, Ctrl and Alt
+alone, and goes by position when the layout has no such key. A shortcut on a
+digit or punctuation goes by position, as does every key in Gaming mode. A Mac
+sends nothing above the level the host said. See `keys.h`.
 
 Once the token is proved the agent also pushes lines nobody asked for.
 `{"type":"windowsChanged"}` says the set of windows the picker lists has changed,

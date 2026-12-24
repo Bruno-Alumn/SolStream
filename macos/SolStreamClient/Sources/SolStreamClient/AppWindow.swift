@@ -841,6 +841,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         capture.attach(to: view)
         capture.sendsScanCodes = session.hostTakesScanCodes
         capture.sendsKeyCharacters = session.hostTakesKeyCharacters
+        capture.sendsShortcutLetters = session.hostTakesShortcutLetters
         capture.hostName = session.host
         capture.onInput = { [weak self] packet in
             self?.session.sendInput(packet)
@@ -1411,6 +1412,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // answer is the one that holds.
         inputCapture?.sendsScanCodes = fresh.hostTakesScanCodes
         inputCapture?.sendsKeyCharacters = fresh.hostTakesKeyCharacters
+        inputCapture?.sendsShortcutLetters = fresh.hostTakesShortcutLetters
         setTile(tile)
         lastFrameCount = 0
         lastByteCount = 0

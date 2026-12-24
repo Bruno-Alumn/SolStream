@@ -72,7 +72,8 @@ final class KeyCharacterTests: XCTestCase {
 
     // MARK: - Through the capture
 
-    private func capture(characters: Bool) -> (InputCapture, () -> [[UInt8]]) {
+    private func capture(characters: Bool,
+                         letters: Bool = false) -> (InputCapture, () -> [[UInt8]]) {
         let capture = InputCapture()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -81,6 +82,7 @@ final class KeyCharacterTests: XCTestCase {
         capture.attach(to: view)
         capture.sendsScanCodes = true
         capture.sendsKeyCharacters = characters
+        capture.sendsShortcutLetters = letters
         capture.keyboardIsISO = { _ in false }
         capture.enableCapture()
         var packets: [[UInt8]] = []
@@ -172,12 +174,165 @@ final class KeyCharacterTests: XCTestCase {
         XCTAssertEqual(kinds, [SMTInput.Kind.text.rawValue])
     }
 
-    /// ⌘C stays a shortcut by position, with no character.
+    /// ⌘C stays a shortcut by position, with no character, for a host that
+    /// takes characters but not a shortcut's letter.
     func testShortcutsCarryNoCharacter() {
         let (capture, packets) = capture(characters: true)
         defer { capture.disableCapture() }
         capture.handleKeyEvent(key(.keyDown, 0x08, "c", flags: [.command]))
         XCTAssertEqual(packets().last.map { $0.count }, 6)
+    }
+
+    // MARK: - A shortcut's letter
+
+    private let scan = SMTInput.Kind.keyScan.rawValue
+
+    func testOnlyLevelThreeTakesAShortcutsLetter() {
+        for level in 0...2 {
+            XCTAssertFalse(AgentConnection.takesShortcutLetters(inReply: ["scancodes": level]))
+        }
+        XCTAssertFalse(AgentConnection.takesShortcutLetters(inReply: [:]))
+        XCTAssertTrue(AgentConnection.takesShortcutLetters(inReply: ["scancodes": 3]))
+        // Each level keeps the ones below it.
+        XCTAssertTrue(AgentConnection.takesKeyCharacters(inReply: ["scancodes": 3]))
+        XCTAssertTrue(AgentConnection.takesScanCodes(inReply: ["scancodes": 3]))
+    }
+
+    /// The one difference between a letter that names a key and a character
+    /// to type is the modifiers byte's 0x20.
+    func testTheLetterRidesWithItsBit() {
+        XCTAssertEqual([UInt8](SMTInput.shortcutKey(code: 0x0010, letter: 0x61,
+                                                    modifiers: [.control, .capsLock])),
+                       [scan, 6, 0x00, 0x10, 1, 0x32, 0x00, 0x61])
+    }
+
+    /// A French Mac's ⌘A, at US Q's place, press, repeat and release, exactly
+    /// as each level of host is sent it. Below 3 it is what it always was.
+    func testAFrenchSelectAllAtEachLevel() {
+        for level in 0...3 {
+            let (capture, _) = capture(characters: level >= 2, letters: level >= 3)
+            defer { capture.disableCapture() }
+            capture.sendsScanCodes = level >= 1
+            var sent: [[UInt8]] = []
+            capture.onInput = { sent.append([UInt8]($0)) }
+            let left = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x08)
+            capture.handleKeyEvent(key(.keyDown, 0x0C, "a", flags: left))
+            capture.handleKeyEvent(key(.keyDown, 0x0C, "a", flags: left, repeat: true))
+            capture.handleKeyEvent(key(.keyUp, 0x0C, "a", flags: left))
+            let old = SMTInput.Kind.key.rawValue
+            let expected: [[UInt8]]
+            switch level {
+            case 0:
+                expected = [[old, 4, 0x00, 0xA2, 1, 0x02], [old, 4, 0x00, 0x51, 1, 0x02],
+                            [old, 4, 0x00, 0x51, 1, 0x02], [old, 4, 0x00, 0x51, 0, 0x02]]
+            case 1, 2:
+                expected = [[scan, 4, 0x00, 0x1D, 1, 0x02], [scan, 4, 0x00, 0x10, 1, 0x02],
+                            [scan, 4, 0x00, 0x10, 1, 0x02], [scan, 4, 0x00, 0x10, 0, 0x02]]
+            default:
+                expected = [[scan, 4, 0x00, 0x1D, 1, 0x02],
+                            [scan, 6, 0x00, 0x10, 1, 0x22, 0x00, 0x61],
+                            [scan, 6, 0x00, 0x10, 1, 0x22, 0x00, 0x61],
+                            [scan, 4, 0x00, 0x10, 0, 0x02]]
+            }
+            XCTAssertEqual(sent, expected, "level \(level)")
+        }
+    }
+
+    func testWhichShortcutsHaveALetter() {
+        func letter(_ characters: String?, ignoring: String? = nil, _ flags: NSEvent.ModifierFlags,
+                    command: String? = nil) -> String? {
+            InputCapture.shortcutLetter(characters: characters, ignoringModifiers: ignoring,
+                                        flags: flags, underCommand: { command })
+                .map { String(UnicodeScalar($0)) }
+        }
+        XCTAssertEqual(letter("a", [.command]), "a")
+        // Without its case, which goes as Shift, or is Caps Lock's.
+        XCTAssertEqual(letter("Z", [.command, .shift]), "z")
+        XCTAssertEqual(letter("A", [.command, .capsLock]), "a")
+        // Under ⌃ the characters are a control code.
+        XCTAssertEqual(letter("\u{01}", ignoring: "a", [.control]), "a")
+        XCTAssertEqual(letter("\u{1A}", ignoring: "Z", [.control, .shift]), "z")
+        // Under ⌥⌘ they are ⌥'s symbol.
+        XCTAssertEqual(letter("ç", ignoring: "j", [.command, .option], command: "c"), "c")
+        // Dvorak – QWERTY ⌘ and Russian: the letter ⌘ makes of the key.
+        XCTAssertEqual(letter("c", ignoring: "j", [.command]), "c")
+        XCTAssertEqual(letter("c", ignoring: "с", [.command]), "c")
+        // A Russian key's own letter is Cyrillic: by position.
+        XCTAssertNil(letter("\u{03}", ignoring: "с", [.control]))
+        // Digits, punctuation, other letters and other keys: by position.
+        for typed in ["1", "/", "-", "[", "`", "ñ", "é", "ı", "\r", "\t", " ", "\u{F702}", "", "ab"] {
+            XCTAssertNil(letter(typed, [.command]), typed)
+        }
+        XCTAssertNil(letter(nil, [.command]))
+        // Not a shortcut.
+        XCTAssertNil(letter("a", ignoring: "a", []))
+        XCTAssertNil(letter("å", ignoring: "a", [.option], command: "a"))
+    }
+
+    func testAShortcutOnADigitGoesByPosition() {
+        let (capture, packets) = capture(characters: true, letters: true)
+        defer { capture.disableCapture() }
+        capture.handleKeyEvent(key(.keyDown, 0x12, "1", flags: [.command]))
+        XCTAssertEqual(packets().last, [scan, 4, 0x00, 0x02, 1, 0x02])
+    }
+
+    /// A plainly typed letter still goes as a character, not as a key's name.
+    func testATypedLetterIsStillACharacter() {
+        let (capture, packets) = capture(characters: true, letters: true)
+        defer { capture.disableCapture() }
+        capture.handleKeyEvent(key(.keyDown, 0x0C, "a"))
+        XCTAssertEqual(packets().last, [scan, 6, 0x00, 0x10, 1, 0x00, 0x00, 0x61])
+    }
+
+    /// In Gaming mode a shortcut is a control, by position.
+    func testGamingModeSendsShortcutsByPosition() {
+        InputCapture.pointerMode = .gaming
+        let (capture, packets) = capture(characters: true, letters: true)
+        defer { capture.disableCapture() }
+        capture.handleKeyEvent(key(.keyDown, 0x0C, "a", flags: [.command]))
+        XCTAssertEqual(packets().last, [scan, 4, 0x00, 0x10, 1, 0x02])
+    }
+
+    /// ⌘ let go of first, with no release for the letter: the key is still
+    /// let go of, by the place its press named.
+    func testAShortcutsLetterIsLetGoWithCommand() {
+        let (capture, packets) = capture(characters: true, letters: true)
+        defer { capture.disableCapture() }
+        capture.isKeyPhysicallyDown = { _ in false }
+        capture.handleKeyEvent(key(.keyDown, 0x0C, "a", flags: [.command]))
+        capture.handleKeyEvent(NSEvent.keyEvent(
+            with: .flagsChanged, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: 0x37)!)
+        XCTAssertTrue(packets().contains([scan, 4, 0x00, 0x10, 0, 0x00]))
+    }
+
+    /// Focus leaves mid-shortcut: the key and Control are both let go of.
+    func testAShortcutsLetterIsLetGoWithFocus() {
+        let (capture, packets) = capture(characters: true, letters: true)
+        capture.handleKeyEvent(key(.keyDown, 0x0C, "a", flags: [.command]))
+        capture.disableCapture()
+        XCTAssertTrue(packets().contains([scan, 4, 0x00, 0x10, 0, 0x00]))
+        XCTAssertTrue(packets().contains([scan, 4, 0x00, 0x1D, 0, 0x00]))
+    }
+
+    /// Held across a restart it is pressed as the same letter, and by position
+    /// on a session whose host takes no letters.
+    func testAShortcutHeldAcrossARestartKeepsItsLetter() {
+        for letters in [true, false] {
+            let (capture, packets) = capture(characters: true, letters: true)
+            defer { capture.disableCapture() }
+            capture.isKeyPhysicallyDown = { $0 == 0x0C }
+            capture.modifierFlagsNow = { [.command] }
+            capture.handleKeyEvent(key(.keyDown, 0x0C, "a", flags: [.command]))
+            capture.sendsShortcutLetters = letters
+            capture.inputBecameLive()
+            let place: [UInt8] = [scan, 4, 0x00, 0x10, 1, 0x02]
+            let named: [UInt8] = [scan, 6, 0x00, 0x10, 1, 0x22, 0x00, 0x61]
+            XCTAssertEqual(packets().last, letters ? named : place)
+            capture.handleKeyEvent(key(.keyDown, 0x0C, "a", flags: [.command], repeat: true))
+            XCTAssertEqual(packets().last, letters ? named : place)
+        }
     }
 }
 

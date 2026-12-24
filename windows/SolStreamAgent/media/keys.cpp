@@ -314,6 +314,31 @@ int BuildCharKeyPress(const WCHAR* units, int unitCount, SHORT vkScan, WORD vkSc
     return n;
 }
 
+LetterPress DecideLetterPress(uint16_t code, WCHAR letter, SHORT vkScan, WORD vkScanCode,
+                              uint32_t holding) {
+    LetterPress result;
+    result.press = kHeldByScan | code;
+    // The letter's own virtual key, with no shift state asked for: Shift is
+    // the Mac's to hold, and is never added or lifted here.
+    if (letter >= L'a' && letter <= L'z' && vkScan == (SHORT) (letter - L'a' + 'A')
+        && vkScanCode > 0 && vkScanCode < 0x80) {
+        result.press = (uint32_t) vkScanCode << kHeldLetterShift | (uint32_t) (WORD) vkScan;
+    }
+    if (holding != 0 && holding != result.press) {
+        result.letGo = holding;
+    }
+    return result;
+}
+
+bool BuildLetterKeyInput(uint32_t key, bool down, INPUT* out) {
+    if (!IsLetterKey(key)) {
+        return false;
+    }
+    *out = KeyboardInput((WORD) (key & 0xFF), (WORD) (key >> kHeldLetterShift),
+                         down ? 0 : KEYEVENTF_KEYUP);
+    return true;
+}
+
 bool CapsLockNeedsReading(const CapsLockBelief& belief, uint64_t nowMs) {
     // A clock that has gone backwards says nothing about how old the belief
     // is, so it is asked again rather than trusted for ever.
