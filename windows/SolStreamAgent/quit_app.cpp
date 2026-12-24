@@ -2,6 +2,9 @@
 
 #include "quit_app.h"
 
+#include <propsys.h>
+#include <shellapi.h>
+
 #include "media/log.h"
 #include "util.h"
 
@@ -61,21 +64,51 @@ DWORD StoreAppInside(HWND frame, DWORD frame_pid) {
     return search.app;
 }
 
+/// PKEY_AppUserModel_ID, spelled out for the reason main.cpp gives.
+constexpr PROPERTYKEY kAppUserModelIdKey = {
+    {0x9f4c2855, 0x9f79, 0x4b39, {0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3}}, 5};
+
+/// The AppUserModelID a window was given, or empty. Its process may have one
+/// of its own besides, which is the same for all its windows and says nothing.
+std::wstring WindowAppId(HWND window) {
+    std::wstring id;
+    IPropertyStore* store = nullptr;
+    if (SUCCEEDED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&store))) && store) {
+        PROPVARIANT value;
+        PropVariantInit(&value);
+        if (SUCCEEDED(store->GetValue(kAppUserModelIdKey, &value)) && value.vt == VT_LPWSTR
+            && value.pwszVal) {
+            id = value.pwszVal;
+        }
+        PropVariantClear(&value);
+        store->Release();
+    }
+    return id;
+}
+
 }  // namespace
 
 std::vector<HWND> WindowsToClose(const std::vector<QuitCandidate>& windows, HWND streamed,
                                  const std::wstring& image_name) {
     std::vector<HWND> close;
+    std::wstring streamed_app;
+    for (const QuitCandidate& candidate : windows) {
+        if (candidate.window == streamed) { streamed_app = FoldCase(candidate.app_id); }
+    }
     for (const QuitCandidate& candidate : windows) {
         if (IsShellWindow(candidate.class_name)) {
             continue;
         }
         const bool shared = IsExplorer(image_name) || IsFrameHost(image_name);
+        // Only when both say, and differ. One that says nothing may well be
+        // the same application's, and closes with it as it always did.
+        const bool another_app = !streamed_app.empty() && !candidate.app_id.empty()
+            && FoldCase(candidate.app_id) != streamed_app;
         // The streamed window always, even owned or a tool window: an app whose
         // main window is owned by a hidden one of its own -- Delphi and VB6
         // apps are made that way -- would otherwise close nothing at all.
         if (candidate.window == streamed
-            || (!shared && candidate.visible && !candidate.owned)) {
+            || (!shared && !another_app && candidate.visible && !candidate.owned)) {
             close.push_back(candidate.window);
         }
     }
@@ -141,6 +174,7 @@ std::string QuitAppJson(HWND streamed, bool force) {
                 candidate.visible = IsWindowVisible(window) != FALSE
                     && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) == 0;
                 candidate.owned = GetWindow(window, GW_OWNER) != nullptr;
+                candidate.app_id = WindowAppId(window);
                 walk->windows.push_back(candidate);
                 return TRUE;
             },

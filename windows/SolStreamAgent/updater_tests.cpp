@@ -1940,6 +1940,24 @@ void TestWindowsToClose() {
     const auto palette = WindowsToClose({{owned_main, L"Tool", false, false}}, owned_main,
                                         L"tool.exe");
     CHECK(palette.size() == 1 && palette[0] == owned_main);
+
+    // A browser with a web app installed from it, all in one process: quitting
+    // the app leaves the browser, and quitting the browser leaves the app. A
+    // window that names no application goes with either, as before.
+    const HWND mail = reinterpret_cast<HWND>(0xB0);
+    const HWND tabs = reinterpret_cast<HWND>(0xC0);
+    const HWND more_tabs = reinterpret_cast<HWND>(0xD0);
+    const HWND unnamed = reinterpret_cast<HWND>(0xE0);
+    const std::vector<QuitCandidate> browser = {
+        {mail, L"Chrome_WidgetWin_1", true, false, L"Browser._crx_mail"},
+        {tabs, L"Chrome_WidgetWin_1", true, false, L"Browser"},
+        {more_tabs, L"Chrome_WidgetWin_1", true, false, L"BROWSER"},
+        {unnamed, L"Chrome_WidgetWin_1", true, false, L""},
+    };
+    CHECK((WindowsToClose(browser, mail, L"browser.exe") == std::vector<HWND>{mail, unnamed}));
+    CHECK((WindowsToClose(browser, tabs, L"browser.exe")
+           == std::vector<HWND>{tabs, more_tabs, unnamed}));
+    CHECK(WindowsToClose(browser, unnamed, L"browser.exe").size() == 4);
 }
 
 /// Force Quit ends the app's process, but never this host, another user's

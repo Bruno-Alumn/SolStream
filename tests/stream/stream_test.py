@@ -7,8 +7,8 @@ the token, the encrypted channel, that a paired Mac gets past a connection that
 proves nothing and has its own session back at once after a network change, the
 picture (decoded, and the right colour in
 the right place), the keys and the click that go back, the clipboard, a file
-sent over, that the PC is kept awake, that a second stream opens after the
-first, in packets that fit a Tailscale-sized link, that what is lost on the way
+sent over, that the PC is kept awake, that quitting a web app leaves the
+browser, that a second stream opens after the first, in packets that fit a Tailscale-sized link, that what is lost on the way
 is sent again to a client that asks and to no other, and that the host says it
 encodes in software and has no sound device, which is so of CI's runner and not
 of most PCs. Written from docs/transport-smt1.md and the host's README rather than
@@ -31,6 +31,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -617,6 +618,61 @@ def minimised(control, window):
         control.ask({"cmd": "lock", "on": 0, **this}, "locked")
 
 
+def web_app(control):
+    """Quitting a web app closes it, and not the browser that runs it.
+
+    With Edge, which every Windows has: a web app and an ordinary window, as
+    two shortcuts would open them, in a profile of this test's own.
+    """
+    print("Quitting a web app", flush=True)
+    edge = pathlib.Path(os.environ.get("ProgramFiles(x86)", ""),
+                        "Microsoft/Edge/Application/msedge.exe")
+    if not edge.exists():
+        print("  skipped: no Edge here", flush=True)
+        return
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        def page(name):
+            path = pathlib.Path(folder, name + ".html")
+            path.write_text(f"<title>{name}</title>{name}")
+            return path.as_uri()
+
+        common = [str(edge), f"--user-data-dir={pathlib.Path(folder, 'profile')}",
+                  "--no-first-run", "--no-default-browser-check", "--disable-sync"]
+
+        def listed(name):
+            return next((w for w in control.ask({"cmd": "windows"}, "windows")["windows"]
+                         if name in w["title"]), None)
+
+        def until(ready, what):
+            deadline = time.monotonic() + 40
+            while not ready():
+                if time.monotonic() > deadline:
+                    raise Failed(what)
+                time.sleep(0.5)
+
+        def process(window):
+            pid = ctypes.c_ulong()
+            ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(window["id"]),
+                                                          ctypes.byref(pid))
+            return pid.value
+
+        browser = subprocess.Popen(common + [page("SolStreamTabs")])
+        try:
+            until(lambda: listed("SolStreamTabs"), "Edge's window never appeared")
+            subprocess.Popen(common + ["--app=" + page("SolStreamWebApp")])
+            until(lambda: listed("SolStreamWebApp"), "the web app's window never appeared")
+            tabs, app = listed("SolStreamTabs"), listed("SolStreamWebApp")
+            check(process(tabs) == process(app) != 0, "Edge runs both in one process")
+            answer = control.ask({"cmd": "quit", "id": app["id"]}, "quit")
+            check(answer.get("ok") and answer.get("windows") == 1, f"one window is closed: {answer}")
+            until(lambda: not listed("SolStreamWebApp"), "the web app never closed")
+            time.sleep(1)
+            check(listed("SolStreamTabs") is not None, "and the browser is still there")
+        finally:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(browser.pid)],
+                           capture_output=True, check=False)
+
+
 def test(host_exe, address, token, artifacts):
     print("Pairing", flush=True)
     stranger = Control(address, token)
@@ -784,6 +840,7 @@ def test(host_exe, address, token, artifacts):
     print("  stats:", control.ask({"cmd": "media", "op": "stats"}, "media").get("stats"))
     control.ask({"cmd": "media", "op": "stop"}, "media")
     minimised(control, window)
+    web_app(control)
     control.close()
 
 

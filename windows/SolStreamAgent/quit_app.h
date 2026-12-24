@@ -20,6 +20,9 @@ struct QuitCandidate {
     std::wstring class_name;
     bool visible = false;
     bool owned = false;  ///< has an owner: a dialog or palette, closed with it
+    /// The AppUserModelID the window itself was given, which is what the
+    /// taskbar groups it by. Empty for most: they never say.
+    std::wstring app_id;
 };
 
 /// The windows Quit closes: `streamed`, and every visible top-level window of
@@ -27,7 +30,10 @@ struct QuitCandidate {
 /// quits rather than losing one. Only `streamed` when the process is shared: Explorer's is
 /// also the taskbar and the desktop -- closing those would end the shell or
 /// bring up "Shut down Windows" -- and ApplicationFrameHost draws the frame of
-/// every Store app at once. The shell's own windows are never closed, whatever
+/// every Store app at once. A window that was given another application's id
+/// than the streamed one is left alone too: Chrome and Edge run every web app
+/// installed from them in the browser's one process, and quitting such an app
+/// closed the browser with all its tabs. The shell's own windows are never closed, whatever
 /// process they turn up in.
 std::vector<HWND> WindowsToClose(const std::vector<QuitCandidate>& windows, HWND streamed,
                                  const std::wstring& image_name);
