@@ -399,6 +399,12 @@ bool Encoder::Impl::MakeProcessor(UINT srcWidth, UINT srcHeight) {
     out.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
     videoContext->VideoProcessorSetOutputColorSpace(processor, &out);
 
+    // On by default, and then the driver may apply what it has for films --
+    // noise reduction, edge enhancement, whatever its control panel is set to
+    // -- to a desktop, where it smears or rings the text. This is a colour
+    // conversion and a scale, and nothing else.
+    videoContext->VideoProcessorSetStreamAutoProcessingMode(processor, 0, FALSE);
+
     const RECT full{0, 0, (LONG) width, (LONG) height};
     videoContext->VideoProcessorSetOutputTargetRect(processor, TRUE, &full);
     const RECT source{0, 0, (LONG) srcWidth, (LONG) srcHeight};
