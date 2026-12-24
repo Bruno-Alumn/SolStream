@@ -1,5 +1,6 @@
 import AppKit
 import DesignSystem
+import MediaSession
 import Metal
 import CoreVideo
 import QuartzCore
@@ -167,6 +168,11 @@ public final class MetalView: NSView {
     /// as well and be sent twice.
     public var onInsertText: ((String) -> Void)?
 
+    /// The Edit menu's items, for the application in the picture, and whether
+    /// it can take one now; see the actions below.
+    public var onEditCommand: ((EditCommand) -> Void)?
+    public var takesEditCommands: (() -> Bool)?
+
     /// The input method's word as it is being composed, nil once it is
     /// settled or dropped; see `setMarkedText`.
     public var onMarkedText: ((String?) -> Void)?
@@ -211,6 +217,36 @@ public final class MetalView: NSView {
 
     /// Set while a key is with the input method, when it passes the key on.
     private var passedOn = false
+
+    // MARK: - The Edit menu
+
+    // Its items look for whoever answers these, the first responder first: in
+    // a stream window that is this view, and with none of them here the whole
+    // menu was grey over an application that pastes perfectly well.
+    @objc public func undo(_ sender: Any?) { edit(.undo) }
+    @objc public func redo(_ sender: Any?) { edit(.redo) }
+    @objc public func cut(_ sender: Any?) { edit(.cut) }
+    @objc public func copy(_ sender: Any?) { edit(.copy) }
+    @objc public func paste(_ sender: Any?) { edit(.paste) }
+    public override func selectAll(_ sender: Any?) { edit(.selectAll) }
+
+    private func edit(_ command: EditCommand) {
+        guard canEdit else { return }
+        onEditCommand?(command)
+    }
+
+    /// Only while this window has the keyboard. The menu goes on to ask the
+    /// main window's view when the key window has no answer, so with the
+    /// quality popover or Settings in front, ⌘V there would otherwise paste
+    /// into the application behind it.
+    private var canEdit: Bool {
+        window?.isKeyWindow == true && onEditCommand != nil && takesEditCommands?() == true
+    }
+
+    private static let editActions: Set<Selector> = [
+        #selector(undo(_:)), #selector(redo(_:)), #selector(cut(_:)), #selector(copy(_:)),
+        #selector(paste(_:)), #selector(selectAll(_:)),
+    ]
 
     // MARK: - Status overlay
 
@@ -557,6 +593,13 @@ private final class StatusOverlay: NSView {
 
     @objc private func retryTapped() {
         onRetry?()
+    }
+}
+
+extension MetalView: NSMenuItemValidation {
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let action = menuItem.action, Self.editActions.contains(action) else { return true }
+        return canEdit
     }
 }
 

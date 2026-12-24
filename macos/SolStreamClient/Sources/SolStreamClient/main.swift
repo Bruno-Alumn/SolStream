@@ -3281,7 +3281,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // every ⌘ combination it forwards, so ⌘V in a streamed window still
         // reaches Windows as Ctrl+V; and while the picker or a prompt is
         // focused, no stream window is key, so the monitor is not even
-        // installed and the menu handles it.
+        // installed and the menu handles it. Chosen with the mouse, an item
+        // reaches the streamed application through `MetalView`'s actions.
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")

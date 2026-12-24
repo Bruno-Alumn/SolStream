@@ -102,6 +102,8 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         inputCapture = capture
         view.onMouseDown = { [weak capture] event in capture?.handleViewPress(event) }
         view.onInsertText = { [weak capture] text in capture?.sendText(text) }
+        view.onEditCommand = { [weak capture] command in capture?.send(command) }
+        view.takesEditCommands = { [weak capture] in capture?.takesEditCommands ?? false }
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
         window.initialFirstResponder = view

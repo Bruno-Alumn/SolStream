@@ -864,6 +864,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // as the text it is. The view must have the keyboard focus for the
         // system to offer either.
         view.onInsertText = { [weak capture] text in capture?.sendText(text) }
+        view.onEditCommand = { [weak capture] command in capture?.send(command) }
+        view.takesEditCommands = { [weak capture] in capture?.takesEditCommands ?? false }
         // A Japanese, Chinese or Korean input method selected on the Mac
         // composes here, and only what it settles on goes to the PC.
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }

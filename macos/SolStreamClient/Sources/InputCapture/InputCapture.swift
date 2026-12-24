@@ -1743,6 +1743,61 @@ public final class InputCapture {
         }
     }
 
+    /// Whether the Edit menu can act on what is streamed here: this window
+    /// has the keyboard, and a running stream to send to. Not over the card
+    /// of a stream that has ended, whose PC may still be sending.
+    public var takesEditCommands: Bool {
+        isCapturing && onInput != nil && !pointerHeldBack && acceptsInput()
+    }
+
+    /// Press on the PC the shortcut an Edit menu item stands for.
+    ///
+    /// Ctrl, and Shift for Redo, are put down only if the PC is not holding
+    /// them already -- ⌘ is Ctrl there -- and let go straight after, as for a
+    /// pinch: neither is recorded as held, so a key the hand is really on is
+    /// never let go of under it.
+    ///
+    /// The letter goes by virtual key, which every host takes, rather than by
+    /// position; see `EditCommand.windowsKey`.
+    public func send(_ command: EditCommand) {
+        guard takesEditCommands else { return }
+        // The menu's own tracking loop takes the release of a modifier let go
+        // of over it, so what is held now is said first, as before a click.
+        // ⌥, and ⇧ where it is not wanted, are said to be up even if held:
+        // VoiceOver's keys are ⌃⌥, and Ctrl+Alt+V is not Paste. The next
+        // event that carries one puts it back.
+        var flags = modifierFlagsNow().subtracting(.option)
+        if !command.needsShift { flags.subtract(.shift) }
+
+        var modifiers = Self.modifiers(from: flags)
+        var pressed: [HostKey] = []
+        func press(_ key: HostKey, as modifier: SMTInput.Modifiers) {
+            modifiers.insert(modifier)
+            emit(keyPacket(key, pressed: true, modifiers: modifiers))
+            pressed.append(key)
+        }
+        let control = Self.modifierKeys[2].hostKey
+        // Ctrl before ⌥ comes up: Alt pressed and let go of with nothing in
+        // between opens the application's menu bar, which then has the letter.
+        if lastDeviceFlags & Self.controlOrCommandBits == 0,
+           flags.isDisjoint(with: [.control, .command]) {
+            press(control, as: .control)
+        }
+        syncModifiers(to: flags)
+        if pressed.isEmpty, lastDeviceFlags & Self.controlOrCommandBits == 0 {
+            press(control, as: .control)
+        }
+        if command.needsShift, !flags.contains(.shift) {
+            press(Self.modifierKeys[0].hostKey, as: .shift)
+        }
+        emit(SMTInput.key(code: command.windowsKey, pressed: true, modifiers: modifiers))
+        emit(SMTInput.key(code: command.windowsKey, pressed: false, modifiers: modifiers))
+        let after = Self.modifiers(from: flags)
+        for key in pressed.reversed() {
+            emit(keyPacket(key, pressed: false, modifiers: after))
+        }
+    }
+
     /// A trackpad pinch, as Windows applications zoom: the wheel with Ctrl
     /// held. Browsers, Office, Explorer, image viewers and maps all take it.
     /// Ctrl is pressed around the wheel only if it is not held already -- by
