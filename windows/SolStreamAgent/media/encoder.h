@@ -14,6 +14,7 @@
 //       so it presents as the input type being wrong.
 //   MFT_MESSAGE_SET_D3D_MANAGER -- without it the MFT accepts every call in the
 //       setup sequence and then never emits an event, which presents as a hang.
+//       One that refuses it is passed over for the next.
 
 #pragma once
 
@@ -51,10 +52,14 @@ public:
 
     /// `device` must be the same D3D11 device the capture textures live on.
     ///
+    /// Every encoder this PC has for the codec is tried until one opens, the
+    /// ones on `device`'s adapter first; see encoder_order.h. `softwareToo`
+    /// false leaves the software one out while there is hardware to try.
+    ///
     /// HEVC opens a hardware encoder or nothing: Windows has no software HEVC
     /// encoder to fall back to, unlike H.264's. See `HardwareSupports`.
     bool Open(ID3D11Device* device, UINT width, UINT height, UINT fps, UINT bitrateBps,
-              VideoCodec codec = VideoCodec::H264);
+              VideoCodec codec = VideoCodec::H264, bool softwareToo = true);
     void Close();
 
     /// Whether this PC has a hardware encoder for `codec`. Asks the registry,

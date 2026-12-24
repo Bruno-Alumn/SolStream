@@ -55,6 +55,7 @@
 #include "media/audio_downmix.h"
 #include "media/resampler.h"
 #include "media/audio_tree.h"
+#include "media/encoder_order.h"
 #include "media/feed_ledger.h"
 #include "media/overflow_gate.h"
 #include "media/receive_errors.h"
@@ -5617,6 +5618,53 @@ void TestFullScreen() {
     CHECK(!WaitingForMac(waiting, 3100));
 }
 
+/// Which encoder is tried first, and what is left when it will not open.
+void TestEncoderOrder() {
+    using media::EncoderCandidate;
+    using media::EncoderOrder;
+    using media::EncoderVendor;
+    using Order = std::vector<size_t>;
+    const unsigned intel = 0x8086, nvidia = 0x10DE, amd = 0x1002;
+    const EncoderCandidate software{false, false, 0};
+
+    // The usual PC: its one hardware encoder, and software behind it.
+    CHECK((EncoderOrder({{true, true, nvidia}, software}, nvidia) == Order{0, 1}));
+    CHECK((EncoderOrder({{true, false, 0}, software}, 0) == Order{0, 1}));
+    // One card with several: Windows' order, so the first is still the first.
+    CHECK((EncoderOrder({{true, true, intel}, {true, true, intel}, software}, intel)
+           == Order{0, 1, 2}));
+
+    // Two cards, and the first listed is the other one's.
+    CHECK((EncoderOrder({{true, false, intel}, {true, true, nvidia}, software}, nvidia)
+           == Order{1, 0, 2}));
+    // The first listed is on the capture's: unchanged.
+    CHECK((EncoderOrder({{true, true, intel}, {true, false, nvidia}, software}, intel)
+           == Order{0, 1, 2}));
+    // Two of one maker's: what Windows listed for the adapter tells them apart.
+    CHECK((EncoderOrder({{true, false, amd}, {true, true, amd}}, amd) == Order{1, 0}));
+    // Windows could not list by adapter: by maker.
+    CHECK((EncoderOrder({{true, false, intel}, {true, false, nvidia}}, nvidia) == Order{1, 0}));
+    // Everything listed for the adapter, another maker's too: that one is not.
+    CHECK((EncoderOrder({{true, true, intel}, {true, true, nvidia}}, nvidia) == Order{1, 0}));
+    // Nothing to tell them by, or none of them the capture's: Windows' order.
+    CHECK((EncoderOrder({{true, false, 0}, {true, false, 0}}, nvidia) == Order{0, 1}));
+    CHECK((EncoderOrder({{true, false, intel}, {true, false, nvidia}}, 0) == Order{0, 1}));
+    CHECK((EncoderOrder({{true, false, intel}, {true, false, nvidia}}, amd) == Order{0, 1}));
+
+    // A rebuild that waits for the hardware leaves software out -- unless
+    // software is all there is.
+    CHECK((EncoderOrder({{true, true, nvidia}, software}, nvidia, false) == Order{0}));
+    CHECK((EncoderOrder({software, software}, nvidia, false) == Order{0, 1}));
+    CHECK(EncoderOrder({}, nvidia).empty());
+
+    CHECK(EncoderVendor(L"VEN_10DE") == nvidia);
+    CHECK(EncoderVendor(L"VEN_10de") == nvidia);
+    CHECK(EncoderVendor(L"VEN_8086") == intel);
+    CHECK(EncoderVendor(L"VEN_QCOM") == 0);
+    CHECK(EncoderVendor(L"VEN_8086 ") == 0);
+    CHECK(EncoderVendor(L"") == 0);
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2) {
         std::fputs("usage: SolStreamUpdaterTests <path to tests/update-vector>\n", stderr);
@@ -5706,6 +5754,7 @@ int wmain(int argc, wchar_t** argv) {
     TestSoundReadTrouble();
     TestSoundReopener();
     TestSoundDefaultDevice();
+    TestEncoderOrder();
     TestFeedLedger();
     TestFeedLedgerAcrossPasses();
     TestOverflowGate();

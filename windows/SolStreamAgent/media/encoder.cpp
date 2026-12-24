@@ -1,7 +1,9 @@
 #include "encoder.h"
 
+#include "encoder_order.h"
 #include "feed_ledger.h"
 #include "log.h"
+#include "../util.h"
 
 #include <mfapi.h>
 #include <mferror.h>
@@ -10,6 +12,7 @@
 #include <codecapi.h>
 #include <icodecapi.h>
 #include <d3d11.h>
+#include <dxgi.h>
 #if defined(__MINGW32__) && !defined(__IMFTrackedSample_INTERFACE_DEFINED__)
 // The Windows SDK has both in mfidl.h. mingw has the interface only in evr.h,
 // which redefines what icodecapi.h defines, and does not declare the function
@@ -26,6 +29,7 @@ extern "C" HRESULT WINAPI MFCreateTrackedSample(IMFTrackedSample** sample);
 
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace solstream::media {
@@ -279,6 +283,12 @@ struct Encoder::Impl {
     bool FeedLocked();
     void Drain();
     void Emit(LONGLONG pictureTime, bool isIdr);
+    /// Make `mft` from `from`, set it up and start it. False when it will not
+    /// have it, with whatever it got as far as still to be closed.
+    bool OpenTransform(IMFActivate* from, bool hardware);
+    /// Stop the transform and let go of everything that is its own, leaving
+    /// the device and the textures for the next one tried.
+    void CloseTransform();
     /// Read MF_MT_MPEG_SEQUENCE_HEADER from the output type into
     /// `sequenceHeader`, if the transform has one to give.
     void ReadSequenceHeader();
@@ -969,30 +979,104 @@ void ApplyCodecSettings(Encoder::Impl& s) {
     }
 }
 
-bool Encoder::HardwareSupports(VideoCodec codec) {
+namespace {
+
+constexpr UINT32 kHardwareEncoders = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+constexpr UINT32 kSoftwareEncoders =
+    MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
+
+/// The encoders for `codec` that `flags` asks for, in Windows' order, each with
+/// a reference that is the caller's to release. With `adapter`, only the
+/// hardware ones of that adapter.
+std::vector<IMFActivate*> ListEncoders(VideoCodec codec, UINT32 flags,
+                                       const LUID* adapter = nullptr) {
     MFT_REGISTER_TYPE_INFO outInfo{
         MFMediaType_Video,
         codec == VideoCodec::Hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
     IMFActivate** activates = nullptr;
     UINT32 count = 0;
-    const HRESULT enumerated =
-        MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
-                  MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                  nullptr, &outInfo, &activates, &count);
-    for (UINT32 i = 0; i < count; ++i) { activates[i]->Release(); }
+    HRESULT enumerated = E_FAIL;
+    if (adapter) {
+        IMFAttributes* attributes = nullptr;
+        if (SUCCEEDED(MFCreateAttributes(&attributes, 1))) {
+            enumerated = attributes->SetBlob(MFT_ENUM_ADAPTER_LUID, (const UINT8*) adapter,
+                                             sizeof(*adapter));
+            if (SUCCEEDED(enumerated)) {
+                enumerated = MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &outInfo,
+                                      attributes, &activates, &count);
+            }
+            attributes->Release();
+        }
+    } else {
+        enumerated = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &outInfo,
+                               &activates, &count);
+    }
+    std::vector<IMFActivate*> found;
+    if (SUCCEEDED(enumerated) && activates) {
+        found.assign(activates, activates + count);
+    }
     if (activates) { CoTaskMemFree(activates); }
-    return SUCCEEDED(enumerated) && count > 0;
+    return found;
+}
+
+void ReleaseAll(std::vector<IMFActivate*>& activates) {
+    for (IMFActivate* activate : activates) { activate->Release(); }
+    activates.clear();
+}
+
+std::wstring StringOf(IMFActivate* activate, const GUID& key) {
+    WCHAR* text = nullptr;
+    UINT32 length = 0;
+    std::wstring value;
+    if (SUCCEEDED(activate->GetAllocatedString(key, &text, &length)) && text) {
+        value.assign(text, length);
+    }
+    CoTaskMemFree(text);
+    return value;
+}
+
+/// Whether two listings name the same encoder. Two enumerations never give the
+/// same object, so by what they say of themselves.
+bool SameEncoder(IMFActivate* a, IMFActivate* b) {
+    GUID first{}, second{};
+    a->GetGUID(MFT_TRANSFORM_CLSID_Attribute, &first);
+    b->GetGUID(MFT_TRANSFORM_CLSID_Attribute, &second);
+    return IsEqualGUID(first, second)
+        && StringOf(a, MFT_ENUM_HARDWARE_URL_Attribute)
+               == StringOf(b, MFT_ENUM_HARDWARE_URL_Attribute)
+        && StringOf(a, MFT_FRIENDLY_NAME_Attribute)
+               == StringOf(b, MFT_FRIENDLY_NAME_Attribute);
+}
+
+/// The adapter `device` is on: its LUID and PCI vendor id.
+bool AdapterOf(ID3D11Device* device, DXGI_ADAPTER_DESC& desc) {
+    IDXGIDevice* dxgi = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    const bool known =
+        SUCCEEDED(device->QueryInterface(__uuidof(IDXGIDevice), (void**) &dxgi))
+        && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&desc));
+    Release(adapter);
+    Release(dxgi);
+    return known;
+}
+
+}  // namespace
+
+bool Encoder::HardwareSupports(VideoCodec codec) {
+    std::vector<IMFActivate*> found = ListEncoders(codec, kHardwareEncoders);
+    const bool any = !found.empty();
+    ReleaseAll(found);
+    return any;
 }
 
 bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
-                   UINT bitrateBps, VideoCodec codec) {
+                   UINT bitrateBps, VideoCodec codec, bool softwareToo) {
     Impl& s = *impl_;
     Close();
     impl_->failed.store(false);
 
     s.videoCodec = codec;
     const bool hevc = codec == VideoCodec::Hevc;
-    const char* codecName = hevc ? "HEVC" : "H.264";
     // Both codecs want even dimensions in 4:2:0; a window can be any odd size
     // at all.
     s.width = width & ~1u;
@@ -1051,54 +1135,88 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     // Windows, and a store extension that adds one would be slower still than
     // the H.264 one; the session chooses HEVC only where HardwareSupports
     // says yes, and falls back to H.264 when this refuses.
-    MFT_REGISTER_TYPE_INFO outInfo{MFMediaType_Video,
-                                   hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
-    IMFActivate** activates = nullptr;
-    UINT32 count = 0;
-    HRESULT enumerated = S_OK;
-    bool hardware = false;
+    //
+    // Every one listed is tried until one opens; see encoder_order.h for the
+    // order.
+    std::vector<IMFActivate*> encoders;
     if (!s.cpuOnly) {
-        enumerated = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
-                               MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                               nullptr, &outInfo, &activates, &count);
-        hardware = SUCCEEDED(enumerated) && count > 0;
+        encoders = ListEncoders(codec, kHardwareEncoders);
     }
-    if (!hardware && hevc) {
-        if (activates) { CoTaskMemFree(activates); }
+    const size_t hardwareCount = encoders.size();
+    if (hardwareCount == 0 && hevc) {
         Log("[media] this PC has no hardware HEVC encoder");
         Close();
         return false;
     }
-    if (!hardware) {
-        if (activates) { CoTaskMemFree(activates); activates = nullptr; }
-        count = 0;
-        enumerated = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
-                               MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT
-                                   | MFT_ENUM_FLAG_SORTANDFILTER,
-                               nullptr, &outInfo, &activates, &count);
+    if (!hevc) {
+        const std::vector<IMFActivate*> software = ListEncoders(codec, kSoftwareEncoders);
+        encoders.insert(encoders.end(), software.begin(), software.end());
     }
-    if (FAILED(enumerated) || count == 0) {
-        if (activates) { CoTaskMemFree(activates); }
+    if (encoders.empty()) {
         Log("[media] this PC has no H.264 encoder at all, hardware or software");
         Close();
         return false;
     }
-    if (!hardware) {
-        Log("[media] no hardware H.264 encoder; falling back to software, which "
-            "will not keep up at a high resolution");
+
+    std::vector<EncoderCandidate> candidates(encoders.size());
+    for (size_t i = 0; i < hardwareCount; ++i) { candidates[i].hardware = true; }
+    DXGI_ADAPTER_DESC adapter{};
+    // With one there is nothing to choose between.
+    if (hardwareCount > 1 && AdapterOf(s.device, adapter)) {
+        std::vector<IMFActivate*> here =
+            ListEncoders(codec, kHardwareEncoders, &adapter.AdapterLuid);
+        for (size_t i = 0; i < hardwareCount; ++i) {
+            candidates[i].vendor =
+                EncoderVendor(StringOf(encoders[i], MFT_ENUM_HARDWARE_VENDOR_ID_Attribute));
+            for (IMFActivate* one : here) {
+                candidates[i].listedForAdapter =
+                    candidates[i].listedForAdapter || SameEncoder(encoders[i], one);
+            }
+        }
+        ReleaseAll(here);
     }
-    const HRESULT activated = activates[0]->ActivateObject(IID_PPV_ARGS(&s.mft));
-    if (SUCCEEDED(activated)) {
-        s.activate = activates[0];
-        s.activate->AddRef();
+
+    bool opened = false;
+    for (size_t i : EncoderOrder(candidates, adapter.VendorId, softwareToo)) {
+        const bool hardware = candidates[i].hardware;
+        std::string name = ToUtf8(StringOf(encoders[i], MFT_FRIENDLY_NAME_Attribute));
+        if (name.empty()) { name = "an unnamed encoder"; }
+        if (!hardware) {
+            Log("[media] %s; falling back to software, which will not keep up at a "
+                "high resolution",
+                hardwareCount == 0 ? "no hardware H.264 encoder"
+                                   : "no hardware H.264 encoder would open");
+        }
+        opened = s.OpenTransform(encoders[i], hardware);
+        if (opened) {
+            Log("[media] encoding with %s", name.c_str());
+            break;
+        }
+        Log("[media] %s would not open", name.c_str());
+        s.CloseTransform();
     }
-    for (UINT32 i = 0; i < count; ++i) { activates[i]->Release(); }
-    CoTaskMemFree(activates);
+    ReleaseAll(encoders);
+    if (!opened) {
+        Close();
+    }
+    return opened;
+}
+
+bool Encoder::Impl::OpenTransform(IMFActivate* from, bool hardware) {
+    Impl& s = *this;
+    const bool hevc = s.videoCodec == VideoCodec::Hevc;
+    const char* codecName = hevc ? "HEVC" : "H.264";
+    // Nothing of the one tried before this.
+    s.failed.store(false);
+    s.async = true;
+
+    const HRESULT activated = from->ActivateObject(IID_PPV_ARGS(&s.mft));
     if (FAILED(activated)) {
         Log("[media] the encoder would not activate (0x%08lX)", activated);
-        Close();
         return false;
     }
+    s.activate = from;
+    s.activate->AddRef();
 
     // Unlock and attach the device manager BEFORE type negotiation. Both fail
     // by pointing somewhere else if they are done in the order that reads
@@ -1106,22 +1224,32 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     {
         IMFAttributes* attributes = nullptr;
         if (SUCCEEDED(s.mft->GetAttributes(&attributes)) && attributes) {
-            UINT32 async = 0;
-            attributes->GetUINT32(MF_TRANSFORM_ASYNC, &async);
-            if (async) { attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1); }
-            s.async = async != 0;
+            UINT32 unlocks = 0;
+            attributes->GetUINT32(MF_TRANSFORM_ASYNC, &unlocks);
+            if (unlocks) { attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, 1); }
+            s.async = unlocks != 0;
             attributes->Release();
         }
     }
     if (hardware) {
         UINT token = 0;
-        if (FAILED(MFCreateDXGIDeviceManager(&token, &s.manager))) {
-            Log("[media] could not create the DXGI device manager");
-        } else if (FAILED(s.manager->ResetDevice(s.device, token))) {
-            Log("[media] could not reset the DXGI device manager");
-        } else {
-            s.mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
-                                  (ULONG_PTR) s.manager);
+        HRESULT managed = MFCreateDXGIDeviceManager(&token, &s.manager);
+        if (SUCCEEDED(managed)) {
+            managed = s.manager->ResetDevice(s.device, token);
+        }
+        if (SUCCEEDED(managed)) {
+            managed = s.mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+                                            (ULONG_PTR) s.manager);
+        }
+        // Without it one that is handed textures takes every call below and
+        // then never says a word -- what another graphics card's encoder does.
+        // One that is fed from memory does not need it.
+        if (FAILED(managed)) {
+            Log("[media] the encoder would not take the capture's graphics device (0x%08lX)",
+                managed);
+            if (s.async) {
+                return false;
+            }
         }
     }
 
@@ -1143,7 +1271,6 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     // log line below.
     if (FAILED(MFCreateMediaType(&outType)) || !outType) {
         Log("[media] could not create the %s output media type", codecName);
-        Close();
         return false;
     }
     outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -1163,14 +1290,12 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     if (FAILED(hr)) {
         Log("[media] the encoder refused %s %ux%u at %u kbit/s (0x%08lX)",
             codecName, s.width, s.height, s.bitrate / 1000, hr);
-        Close();
         return false;
     }
 
     IMFMediaType* inType = nullptr;
     if (FAILED(MFCreateMediaType(&inType)) || !inType) {
         Log("[media] could not create the NV12 input media type");
-        Close();
         return false;
     }
     inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -1185,7 +1310,6 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     Release(inType);
     if (FAILED(hr)) {
         Log("[media] the encoder refused NV12 %ux%u (0x%08lX)", s.width, s.height, hr);
-        Close();
         return false;
     }
 
@@ -1243,7 +1367,7 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
         s.callback->owner = &s;
         if (FAILED(s.events->BeginGetEvent(s.callback, nullptr))) {
             Log("[media] the encoder would not take its first event request");
-            s.failed.store(true);
+            return false;
         }
     } else {
         // Synchronous: nothing will ask for input, so Submit feeds and drains
@@ -1253,8 +1377,8 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     return true;
 }
 
-void Encoder::Close() {
-    Impl& s = *impl_;
+void Encoder::Impl::CloseTransform() {
+    Impl& s = *this;
     s.running.store(false);
     // Detach the callback FIRST, and block here until any Invoke that got past
     // its `running` test has left. Everything below this point releases
@@ -1291,6 +1415,17 @@ void Encoder::Close() {
     Release(s.codec);
     Release(s.mft);
     Release(s.manager);
+    s.sequenceHeader.clear();
+    // The need-input credits belonged to the transform that has just gone.
+    // Carrying them into the next one would feed a transform that never
+    // asked -- and now that a refused ProcessInput hands the credit back
+    // instead of swallowing it, that stale credit would be retried for ever.
+    s.needInput = 0;
+}
+
+void Encoder::Close() {
+    Impl& s = *impl_;
+    s.CloseTransform();
     Release(s.sourceView);
     s.sourceTexture = nullptr;
     Release(s.staging);
@@ -1313,14 +1448,8 @@ void Encoder::Close() {
     Release(s.videoDevice);
     Release(s.context);
     Release(s.device);
-    s.sequenceHeader.clear();
     s.sourceWidth = s.sourceHeight = 0;
-    // The need-input credits belonged to the transform that has just gone, and
-    // the pending frame points at a texture released above. Carrying either
-    // into a later Open on the same Encoder would feed a transform that never
-    // asked -- and now that a refused ProcessInput hands the credit back
-    // instead of swallowing it, that stale credit would be retried for ever.
-    s.needInput = 0;
+    // The pending frame points at a texture released above.
     s.havePending = false;
     // And the reference Submit took on the last captured texture, which is this
     // object's to drop rather than the capture's.

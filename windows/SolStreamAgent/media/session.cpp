@@ -305,6 +305,12 @@ struct MediaSession::Impl {
     /// still there under its name: rebuilt the same way, and said as what it
     /// was. Set with `deviceLost`. Capture thread only.
     bool displayClosed = false;
+    /// This pass rebuilds after a loss and is not the last try, so an H.264
+    /// hardware encoder that is there but will not open is waited for rather
+    /// than swapped for the software one: after a driver reset it opens a
+    /// second or two later, and the session would keep the software one to its
+    /// end. Capture thread only.
+    bool waitForHardware = false;
     /// When this pass started encoding, or 0 when it never got that far: a
     /// rebuild that fails before then is retried too. Capture thread only.
     long long encodingSince = 0;
@@ -527,6 +533,8 @@ void MediaSession::Impl::CaptureLoop() {
     bool lastCauseEncoder = false;
     bool lastCauseDisplay = false;
     while (running.load()) {
+        // Until the last try: see `waitForHardware`.
+        waitForHardware = recovering && recoveries < 3;
         retargetWanted.store(false);
         deviceLost = false;
         encoderFailed = false;
@@ -686,7 +694,8 @@ void MediaSession::Impl::RunCapture() {
         passCodec = codec;
     }
     bool encoding = encoder->Open(capture->Device(), encodeWidth, encodeHeight,
-                                  active.fps, active.bitrate, passCodec);
+                                  active.fps, active.bitrate, passCodec,
+                                  !waitForHardware);
     if (!encoding && passCodec == VideoCodec::Hevc) {
         // The registry said there was a hardware HEVC encoder and it would
         // not open at this size or rate. H.264 instead, if the Mac has not yet
@@ -704,12 +713,13 @@ void MediaSession::Impl::RunCapture() {
                 encodeWidth, encodeHeight);
             passCodec = VideoCodec::H264;
             encoding = encoder->Open(capture->Device(), encodeWidth, encodeHeight,
-                                     active.fps, active.bitrate, passCodec);
+                                     active.fps, active.bitrate, passCodec,
+                                     !waitForHardware);
         }
     }
     if (!encoding) {
-        // Hardware and the software fallback both: "hardware" said less than
-        // was tried.
+        // Not "hardware": for H.264 every hardware encoder and the software
+        // one were tried -- except on a rebuild, which waits for hardware.
         Log("[media] no %s encoder would open at %ux%u",
             VideoCodecName(passCodec), encodeWidth, encodeHeight);
         ReportOpened(std::string("no ") + VideoCodecName(passCodec)
