@@ -20,8 +20,6 @@ clipboard, so run it on a machine kept for tests, with no other host running.
 import argparse
 import base64
 import ctypes
-import hashlib
-import hmac
 import json
 import os
 import pathlib
@@ -33,74 +31,17 @@ import time
 import zlib
 
 import av
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-CONTROL_PORT = 47630
+from smt1 import (BYE, CONTROL_PORT, FEEDBACK, HOST_STAT, INPUT, PING, PONG, VIDEO,
+                  Failed, KeyPair, auth_proof, channel_keys, check, media_keys,
+                  takeover_proof)
+
 LOOPBACK_MTU = 4294967295  # what Windows gives it
 TARGET_COLOUR = (0xC8, 0x1E, 0x5A)
-PING, PONG, VIDEO, INPUT, FEEDBACK, HOST_STAT, BYE = 0x01, 0x02, 0x10, 0x30, 0x40, 0x41, 0x50
-
-
-class Failed(Exception):
-    pass
 
 
 class Closed(Failed):
     """The host closed the control connection."""
-
-
-def check(condition, what):
-    if not condition:
-        raise Failed(what)
-    print(f"  ok: {what}", flush=True)
-
-
-# ── Keys and records ─────────────────────────────────────────────────────────
-
-def hmac256(key, data):
-    return hmac.new(key, data, hashlib.sha256).digest()
-
-
-def hkdf_expand(prk, info, length):
-    out, block, counter = b"", b"", 1
-    while len(out) < length:
-        block = hmac256(prk, block + info + bytes([counter]))
-        out += block
-        counter += 1
-    return out[:length]
-
-
-class KeyPair:
-    def __init__(self):
-        self.private = ec.generate_private_key(ec.SECP256R1())
-        self.point = self.private.public_key().public_bytes(
-            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-
-    def agree(self, point):
-        peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
-        return self.private.exchange(ec.ECDH(), peer)
-
-
-class Direction:
-    """One direction's key: eight clear bytes, AES-256-GCM, the tag last."""
-
-    def __init__(self, key, fixed, tag):
-        self.aead, self.fixed, self.tag, self.counter = AESGCM(key), fixed, tag, 0
-
-    def seal(self, plaintext):
-        header = bytes([0x10, self.tag]) + self.counter.to_bytes(6, "big")
-        self.counter += 1
-        return header + self.aead.encrypt(self.fixed + header[2:], plaintext, header)
-
-    def open(self, record):
-        header = record[:8]
-        if header[0] != 0x10 or header[1] != self.tag:
-            raise InvalidTag
-        return (int.from_bytes(header[2:], "big"),
-                self.aead.decrypt(self.fixed + header[2:], record[8:], header))
 
 
 # ── The control channel ──────────────────────────────────────────────────────
@@ -162,9 +103,8 @@ class Control:
     def take_over(self, client, session=None):
         """Answer the takeover a `busy` line offered; returns what the host says."""
         cnonce = os.urandom(32)
-        proof = hmac256(self.token, b"SolStream agent takeover " + (b"v2" if session else b"v1")
-                        + bytes.fromhex(self.hello["challenge"]) + cnonce
-                        + client.encode() + (session or "").encode())
+        proof = takeover_proof(self.token, bytes.fromhex(self.hello["challenge"]), cnonce,
+                               client, session)
         self.send({"cmd": "takeover", "client": client, "cnonce": cnonce.hex(),
                    "proof": proof.hex(), **({"session": session} if session else {})})
         self.hello = self.read()
@@ -172,20 +112,17 @@ class Control:
 
     def authenticate(self, token=None, **who):
         token = self.token if token is None else token
-        challenge, cnonce, pair = self.hello["challenge"], os.urandom(32), KeyPair()
-        proof = hmac256(token, b"SolStream agent auth v2" + bytes.fromhex(challenge) + cnonce)
+        challenge, cnonce = bytes.fromhex(self.hello["challenge"]), os.urandom(32)
+        proof, pair = auth_proof(token, challenge, cnonce), KeyPair()
         answer = self.ask({"cmd": "auth", "proof": proof.hex(), "cnonce": cnonce.hex(),
                            "channelCrypto": 2, "cpub": pair.point.hex(), **who}, "auth")
         if not answer.get("ok"):
             return answer
         hpub = bytes.fromhex(answer["hpub"])
-        salt = hashlib.sha256(b"SolStream channel v2" + challenge.encode()
-                              + cnonce.hex().encode() + pair.point + hpub).digest()
-        keys = hkdf_expand(hmac256(salt, pair.agree(hpub) + token),
-                           b"SolStream channel keys v2", 100)
-        check(keys[76:88].hex() == answer["hauth"], "the host proves it holds the token too")
-        self.from_host = Direction(keys[0:32], keys[64:70], keys[75])
-        self.to_host = Direction(keys[32:64], keys[70:76], keys[75])
+        from_host, to_host, hauth = channel_keys(token, challenge, cnonce, pair.point, hpub,
+                                                 pair.agree(hpub))
+        check(hauth.hex() == answer["hauth"], "the host proves it holds the token too")
+        self.from_host, self.to_host = from_host, to_host
         return answer
 
 
@@ -202,13 +139,10 @@ class Stream:
         check(answer.get("ok") and answer.get("streaming") is True, "the stream opens")
         self.answer = answer
         hpub, hnonce = bytes.fromhex(answer["hpub"]), bytes.fromhex(answer["hnonce"])
-        transcript = hashlib.sha256(b"SMT/1" + pair.point + hpub + cnonce + hnonce
-                                    + int(answer["hcount"]).to_bytes(8, "big")).digest()
-        keys = hkdf_expand(hmac256(transcript, pair.agree(hpub) + control.token),
-                           b"SMT/1 keys v1\x00\x00" + transcript, 108)
-        check(keys[80:92].hex() == answer["hauth"], "both ends derive the same media keys")
-        self.from_host = Direction(keys[0:32], keys[64:70], keys[79])
-        self.to_host = Direction(keys[32:64], keys[70:76], keys[79])
+        self.from_host, self.to_host, hauth = media_keys(
+            control.token, pair.point, hpub, cnonce, hnonce, int(answer["hcount"]),
+            pair.agree(hpub))
+        check(hauth.hex() == answer["hauth"], "both ends derive the same media keys")
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
         self.socket.connect((address, answer["hport"]))
