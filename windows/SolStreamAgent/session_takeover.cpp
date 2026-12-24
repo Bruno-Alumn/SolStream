@@ -177,4 +177,17 @@ unsigned long long HearingSilentMs(HolderHearing& hearing, unsigned long long un
     return now > last ? now - last : 0;
 }
 
+PlaceWait DecidePlaceWait(bool holder_present, bool holder_retiring, bool occupant_present,
+                          unsigned long long occupant_since, unsigned long long now) {
+    if (holder_present) {
+        return holder_retiring ? PlaceWait::Wait : PlaceWait::Lost;
+    }
+    // Compared this way round, as in HearingSilentMs: a wrapped difference
+    // would end a connection that has only just arrived.
+    if (occupant_present && now > occupant_since && now - occupant_since >= kOccupantGraceMs) {
+        return PlaceWait::Retire;
+    }
+    return PlaceWait::Wait;
+}
+
 }  // namespace solstream

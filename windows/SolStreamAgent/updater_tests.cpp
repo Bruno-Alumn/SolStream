@@ -3365,6 +3365,28 @@ void TestSameConnection() {
     CHECK(DecideTakeover(true, "", true, "", 0, true) == TakeoverVerdict::Another);
 }
 
+/// What a Mac with the token does about whoever is in the one place.
+void TestPlaceWait() {
+    const unsigned long long since = 50000;
+    const unsigned long long grace = kOccupantGraceMs;
+
+    // Nobody: about to be free.
+    CHECK(DecidePlaceWait(false, false, false, 0, since) == PlaceWait::Wait);
+    // A connection that has proved nothing is let be while it may be a paired
+    // Mac about to, and no longer.
+    CHECK(DecidePlaceWait(false, false, true, since, since) == PlaceWait::Wait);
+    CHECK(DecidePlaceWait(false, false, true, since, since + grace - 1) == PlaceWait::Wait);
+    CHECK(DecidePlaceWait(false, false, true, since, since + grace) == PlaceWait::Retire);
+    CHECK(DecidePlaceWait(false, false, true, since, since + 120000) == PlaceWait::Retire);
+    // A clock behind the stamp is no time at all, not an enormous one.
+    CHECK(DecidePlaceWait(false, false, true, since, since - 1) == PlaceWait::Wait);
+    // The session a takeover has ended is on its way out.
+    CHECK(DecidePlaceWait(true, true, false, 0, since) == PlaceWait::Wait);
+    // One that proved the token meanwhile has won, however long it took.
+    CHECK(DecidePlaceWait(true, false, false, 0, since) == PlaceWait::Lost);
+    CHECK(DecidePlaceWait(true, false, true, since, since + grace) == PlaceWait::Lost);
+}
+
 /// When the session's Mac counts as heard from, through a long command that
 /// stops the serving thread reading. Times in ms; the session authenticated at
 /// 1000, and a launch runs from 2000 to 62000.
@@ -6640,6 +6662,7 @@ int wmain(int argc, wchar_t** argv) {
     TestClientId();
     TestDecideTakeover();
     TestSameConnection();
+    TestPlaceWait();
     TestHolderHearing();
     TestScanKeys();
     TestCharKeys();

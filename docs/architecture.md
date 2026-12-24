@@ -100,6 +100,22 @@ things deal with that, each working without the other:
   and gives nobody else one, since asking takes the token. A holder that proved
   the token after the knock was offered is the newer of two sockets, and is not
   ended for the older.
+
+  The same request gets a paired Mac past a connection that sits in the one
+  place and has proved nothing, such as a second Mac at its token sheet. The
+  offer's words then say that, not that anybody is streaming, and it carries
+  `"holder":"self"` (wait), so a Mac with no token to answer with goes on
+  knocking. Only 1.0.0, which knows neither field, takes it as final. A Mac that
+  proves the token has the place once the connection in it has had two seconds
+  to prove itself, which a paired Mac does in a round trip. One that proves the
+  token first keeps the place: proving it and being put out are settled under
+  one lock, whichever comes first. A proof that is wrong gets the close without
+  a word that every newcomer used to get.
+
+  This is for the accident. It does **not** stop a deliberate flood: whoever
+  opens connections faster than the place comes free can still get to it first,
+  and the four listeners can all be kept busy. A Mac that finds them so is
+  closed on arrival, and tries again.
 - A Mac reconnecting after losing a session treats a `busy` that names nobody
   (an older host) as "wait", and knocks again for 45 s, past the host's 30 s
   idle timeout, before showing it. A first connection still treats it as final.

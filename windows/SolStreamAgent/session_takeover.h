@@ -21,6 +21,10 @@
 // and gives to no other, and a knock that names the connection holding the
 // session has it at once.
 //
+// The same request lets a paired Mac past a connection that sits in the one
+// place and has proved nothing: another Mac waiting on its token sheet, or
+// anything else that opened the port and stayed.
+//
 // These are the parts of that decision that need no socket, so they can be
 // tested.
 
@@ -191,5 +195,34 @@ TakeoverVerdict DecideTakeover(bool proof_ok, const std::string& client_id,
                                bool holder_present, const std::string& holder_id,
                                unsigned long long holder_silent_ms,
                                bool same_connection = false);
+
+/// How long a connection may hold the place, having proved nothing, before a
+/// Mac that has proved the token may have it.
+///
+/// A paired Mac answers the greeting with its proof by itself, a round trip
+/// after it is let in. This is room for that, so that two paired Macs arriving
+/// together do not put each other out; what is still silent after it is waiting
+/// for a person, or for nothing.
+constexpr unsigned long long kOccupantGraceMs = 2000;
+
+/// What a Mac that has been granted the place does while it waits for it.
+enum class PlaceWait {
+    /// Whoever is in it is leaving, or has only just arrived.
+    Wait,
+    /// It is held by a connection that has proved nothing in its time: end it.
+    Retire,
+    /// Somebody proved the token meanwhile. The session is theirs.
+    Lost,
+};
+
+/// The decision, asked again on every look at the place: who is in it changes
+/// while the Mac waits.
+/// - Parameter holder_present: whether an authenticated session exists.
+/// - Parameter holder_retiring: whether a takeover has already ended it.
+/// - Parameter occupant_present: whether an unauthenticated connection has the
+///   place. Never with a holder: there is one place.
+/// - Parameter occupant_since: when that connection got it.
+PlaceWait DecidePlaceWait(bool holder_present, bool holder_retiring, bool occupant_present,
+                          unsigned long long occupant_since, unsigned long long now);
 
 }  // namespace solstream
