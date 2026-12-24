@@ -29,6 +29,7 @@ import struct
 import subprocess
 import sys
 import time
+import zlib
 
 import av
 from cryptography.exceptions import InvalidTag
@@ -321,6 +322,21 @@ def pixel(image, x, y):
     return tuple(int(v) for v in rgb[y][x])
 
 
+def save_png(image, path):
+    """The picture as a file, for whoever looks into a failure."""
+    rows = image.to_ndarray(format="rgb24", src_colorspace="ITU709", dst_colorspace="ITU709")
+
+    def chunk(kind, body):
+        return (struct.pack(">I", len(body)) + kind + body
+                + struct.pack(">I", zlib.crc32(kind + body)))
+
+    # Each row after a zero, for "not filtered".
+    pixels = b"".join(b"\0" + row.tobytes() for row in rows)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", image.width, image.height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
 def close_to(colour, wanted, tolerance=12):
     return all(abs(a - b) <= tolerance for a, b in zip(colour, wanted))
 
@@ -465,7 +481,7 @@ def test(host_exe, address, token, artifacts):
         image = stream.image
         x = (window["x"] - display["x"] + 50) * image.width // display["w"]
         y = (window["y"] - display["y"] + 50) * image.height // display["h"]
-        image.to_image().save(artifacts / "stream.png")
+        save_png(image, artifacts / "stream.png")
         seen = pixel(image, x, y)
         check(close_to(seen, TARGET_COLOUR), f"the window is in the picture: {seen} at {x},{y}")
         check(stream.pongs > 0, "the host answers pings")
