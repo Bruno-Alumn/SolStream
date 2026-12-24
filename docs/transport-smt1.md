@@ -89,6 +89,33 @@ failing that, the picture's first slice; the Mac's reassembler checks the first
 slice too. An IDR carries its parameter sets in front: SPS and PPS for H.264,
 VPS, SPS and PPS for HEVC.
 
+## The host's report
+
+Ten times a second the host sends type `0x41`, sixteen bytes inside the AEAD:
+
+```
+off  w  field
+ 0   1  type = 0x41
+ 1   1  conditions, below
+ 2   2  reserved, zero
+ 4   4  highest input sequence applied with none missing
+ 8   8  microseconds since the session started
+```
+
+The conditions are what the PC knows is wrong and the Mac cannot see. The Mac
+says each once per stream, as a note at the foot of the window:
+
+| Bit | Set when |
+| --- | --- |
+| `0x01` | the Mac asked for sound and the PC has had no usable sound output device for five seconds: for the whole PC's sound, no default one that opens; for the streamed apps' alone, no default one. Cleared as soon as there is one, so a switch from one device to another never shows |
+| `0x02` | the picture is encoded by Windows' software H.264 encoder |
+
+Nothing is negotiated. A host that predates the conditions sends zero there; a
+Mac that predates them reads only the acknowledgement; and a Mac ignores the
+bits it does not know. The layout is in
+`windows/SolStreamAgent/media/host_stat.h` and
+`macos/SolStreamClient/Sources/MediaSession/HostStat.swift`.
+
 ## The nonce, which is the part that must not be wrong
 
 ```

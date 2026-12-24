@@ -7,6 +7,7 @@
 
 #include "capture.h"
 #include "encoder.h"
+#include "host_stat.h"
 #include "input.h"
 #include "smt.h"
 #include "audio.h"
@@ -225,6 +226,11 @@ struct MediaSession::Impl {
     /// session was opened at. Set from the agent's command thread, read by
     /// the capture thread on every pass. See SetFrameRateCap.
     std::atomic<unsigned> rateCap{0};
+    /// The last encoder opened is a software one, for the report to the Mac.
+    /// Kept between passes, so a retarget does not say otherwise for the
+    /// moment there is no encoder. Set by the capture thread, read by the
+    /// sender.
+    std::atomic<bool> softwareEncoder{false};
     long long nextSlot = 0;
     double ticksPerByte = 0;
     /// The picture bytes in one video datagram; see video_payload.h. Written
@@ -729,6 +735,7 @@ void MediaSession::Impl::RunCapture() {
                      + std::to_string(encodeHeight));
         return;
     }
+    softwareEncoder.store(encoder->Software());
     Log("[media] capturing %ux%u, encoding %s %ux%u at %u fps, %u kbit/s",
         frame.width, frame.height, VideoCodecName(passCodec), encoder->Width(),
         encoder->Height(), active.fps, active.bitrate / 1000);
@@ -1025,16 +1032,14 @@ void MediaSession::Impl::SenderLoop() {
 
         // The host's own report, ten times a second: what input it has applied,
         // and its clock. Both are what the client needs to stop repeating
-        // events and to turn its echo into a round trip.
+        // events and to turn its echo into a round trip. And what is wrong
+        // here that the Mac cannot see; see host_stat.h.
         const long long now = Now();
         if (MillisBetween(lastStat, now) > 100.0) {
             lastStat = now;
-            unsigned char stat[16];
-            stat[0] = smt::kTypeHostStat;
-            stat[1] = 0;
-            stat[2] = stat[3] = 0;
-            smt::PutBE(stat + 4, input.Acknowledged(), 4);
-            smt::PutBE(stat + 8, (uint64_t) MicrosSinceStart(now), 8);
+            unsigned char stat[kHostStatBytes];
+            PackHostStat(stat, audio.NoDevice(), softwareEncoder.load(),
+                         input.Acknowledged(), (uint64_t) MicrosSinceStart(now));
             SendSealed(stat, sizeof(stat));
         }
 
@@ -1487,6 +1492,7 @@ bool MediaSession::Start(const unsigned char* okm, const MediaConfig& config,
     // session's best and its client's frame count are not this one's.
     s.lastGlassToWireMs = 0.0; s.minGlassToWireMs = 1e9; s.sumGlassToWireMs = 0.0;
     s.clientLastFrame = 0; s.clientDamaged = 0;
+    s.softwareEncoder = false;
     s.nextFrameId = 1;
 
     // The Mac's first choice this PC has a hardware encoder for, settled

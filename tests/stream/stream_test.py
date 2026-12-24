@@ -5,8 +5,10 @@
 Runs on a Windows desktop: starts the host, connects as a Mac does, and checks
 the token, the encrypted channel, the picture (decoded, and the right colour in
 the right place), the keys and the click that go back, the clipboard, a file
-sent over, that the PC is kept awake, and that a second stream opens after the
-first, in packets that fit a Tailscale-sized link. Written from docs/transport-smt1.md and the host's README rather than
+sent over, that the PC is kept awake, that a second stream opens after the
+first, in packets that fit a Tailscale-sized link, and that the host says it
+encodes in software and has no sound device, which is so of CI's runner and not
+of most PCs. Written from docs/transport-smt1.md and the host's README rather than
 from either program's code, so a change that breaks the wire breaks this.
 
 Needs `cryptography` and `av`. It uses the account's own SolStream token and
@@ -194,6 +196,7 @@ class Stream:
         self.first_is_key = None
         self.pongs, self.acknowledged, self.sequence, self.largest = 0, 0, 0, 0
         self.said_goodbye = False
+        self.conditions = 0
         self.last_ping = 0.0
         self.last_frame = 0
         self.pending = []
@@ -247,6 +250,7 @@ class Stream:
             elif body[0] == PONG:
                 self.pongs += 1
             elif body[0] == HOST_STAT:
+                self.conditions = body[1]
                 self.acknowledged = int.from_bytes(body[4:8], "big")
                 self.pending = [e for e in self.pending if e[0] > self.acknowledged]
             elif body[0] == BYE:
@@ -354,6 +358,9 @@ def test(host_exe, address, token, artifacts):
         seen = pixel(image, x, y)
         check(close_to(seen, TARGET_COLOUR), f"the window is in the picture: {seen} at {x},{y}")
         check(stream.pongs > 0, "the host answers pings")
+        check(stream.conditions == 0x02,
+              f"it says it encodes in software, and nothing of sound not asked for: "
+              f"{stream.conditions:#04x}")
 
         requests = awake_requests()
         if requests is None:
@@ -431,7 +438,7 @@ def test(host_exe, address, token, artifacts):
         check("SolStream" not in requests, "the PC may sleep again once it stops")
     small = loopback_mtu(1280)
     try:
-        second = Stream(control, address, display["name"], fps=60, audio=0)
+        second = Stream(control, address, display["name"], fps=60, audio=1)
         second.run(lambda: second.decoded >= 10, 40, "a second stream gave no picture")
     finally:
         loopback_mtu(LOOPBACK_MTU)
@@ -442,6 +449,9 @@ def test(host_exe, address, token, artifacts):
         print("  skipped: the MTU needs administrator rights", flush=True)
     check(second.answer.get("videoCodec") == "h264", "a Mac that names no codec gets H.264")
     second.run(lambda: second.pongs > 5, 10, "no pongs")
+    # The runner has no sound device; said once it has lasted five seconds.
+    second.run(lambda: second.conditions == 0x03, 15, "no word of the missing sound device")
+    check(True, "asked for sound, it says the PC has nothing to play it on")
     print("  stats:", control.ask({"cmd": "media", "op": "stats"}, "media").get("stats"))
     control.ask({"cmd": "media", "op": "stop"}, "media")
     control.close()
