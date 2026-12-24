@@ -414,123 +414,20 @@ bool InputInjector::ApplyOne(unsigned char kind, const unsigned char* body,
 }
 
 uint32_t InputInjector::Apply(const unsigned char* plaintext, size_t length) {
-    if (length < 4 || plaintext[0] != 0x30) {
-        return acked_.load();
+    if (!InputWalk::IsBatch(plaintext, length)) {
+        return walk_.Acknowledged();
     }
     if (owedKeysCount_ > 0 || owedButtons_ != 0) {
         RetryOwedReleases();
     }
-    // Each event needs at least a 4-byte sequence, kind, and body-length byte,
-    // so the count cannot honestly exceed this; ignore an implausible one.
-    const int count =
-        (std::min)(static_cast<int>(plaintext[1]), static_cast<int>((length - 4) / 6));
-    // A Mac since 11-03 says nothing below this datagram's first sequence will
-    // come again (see MediaClient.inputFloorFlag): those are done, applied or
-    // not, and the acknowledgement may step over them. An older Mac sends 0.
-    if ((plaintext[2] & kInputFloorFlag) != 0 && count > 0 && length >= 10) {
-        const uint32_t first = (uint32_t) smt::ReadBE(plaintext + 4, 4);
-        if (first > floor_) { floor_ = first; }
-    }
-    size_t at = 4;
-    for (int i = 0; i < count && at + 6 <= length; ++i) {
-        const uint32_t seq = (uint32_t) smt::ReadBE(plaintext + at, 4);
-        const unsigned char kind = plaintext[at + 4];
-        const size_t bodyLen = plaintext[at + 5];
-        const unsigned char* body = plaintext + at + 6;
-        at += 6 + bodyLen;
-        if (at > length) {
-            break;
-        }
-
-        // Deduplicate. The client repeats deliberately -- a lost key-up is a key
-        // that stays down -- so a repeat is the normal case and must be cheap
-        // and silent, not a warning.
-        //
-        // The window is only ASKED here. It used to be written here as well,
-        // before the event had been applied, so an event with a body too short
-        // for its kind, or one whose SendInput was rejected, was recorded as
-        // seen and then acknowledged like any other. The Mac deletes an
-        // acknowledged event: it keeps a tail of 32 and stops repeating 300 ms
-        // after the last new event, so the event was gone from both machines and
-        // a key-up lost that way left the key down with nothing to release it.
-        // Recording now happens below, after ApplyOne has had its attempt.
-        // Below the floor is given up on: one that arrives late -- reordered
-        // behind the datagram that said so -- is not applied after its time.
-        if (seq < floor_ || seen_.SeenOrTooOld(seq)) {
-            duplicates_.fetch_add(1);
-            continue;
-        }
-
-        // RECORDED WHETHER OR NOT IT APPLIED. A failure used to be left out of
-        // the window so the next copy could try again -- but the failures that
-        // happen are not the kind a retry fixes. A malformed body is malformed
-        // in every copy, and a SendInput refused because an elevated window
-        // has focus is refused for as long as it has. Meanwhile an unrecorded
-        // sequence is a hole the contiguous acknowledgement can never step
-        // over, so one bad event froze the ack for the rest of the session and
-        // every later event was repeated until the Mac's 300 ms give-up, for
-        // ever. The retry it bought was at most those same 300 ms. Counted, so
-        // the stats line says when input is being dropped on the floor.
-        //
-        // An event overtaken by a newer one for the same key or button is
-        // recorded too, and counted with the duplicates: see keys.h.
-        if (!HoldEventIsNewest(holdOrder_, HoldTarget(kind, body, bodyLen), seq)) {
-            duplicates_.fetch_add(1);
-        } else if (ApplyOne(kind, body, bodyLen)) {
-            applied_.fetch_add(1);
-        } else {
-            failed_.fetch_add(1);
-        }
-
-        seen_.Record(seq);
-    }
-
-    // The acknowledgement is the highest CONTIGUOUS sequence: the client stops
-    // repeating an event only when the host says it has everything up to it,
-    // and a gap has to hold that line or the missing event is never repeated.
-    //
-    // Counted UP FROM WHAT WAS LAST ACKNOWLEDGED, which starts at zero, rather
-    // than down from the highest sequence seen. Counting down made the top of
-    // the window into evidence about everything beneath it, and there is none:
-    // a session whose first datagram to survive the network carried seq 3
-    // answered "I have everything up to 1" about an event that had never reached
-    // this machine, and the Mac then deleted it. Counting up can only ever step
-    // over a sequence this injector has applied itself, so every number it
-    // reports is one it has actually earned -- and the same rule holds the line
-    // when a long blackout slides the window past a gap: `behind` runs off the
-    // end of the window, the ack stops there and stays there.
-    //
-    // A stuck acknowledgement costs repetition, which is cheap -- the client
-    // resends its eight newest events every 10 ms, with the releases it still
-    // owes for up to five seconds, and every one of them is still applied here
-    // exactly once. A wrong one costs an event that both ends have
-    // forgotten and neither applied, which for a key-up means a key held down
-    // until the session ends.
-    //
-    // Not wrap-aware, nor needs to be: see `seen_` in input.h.
-    uint32_t acked = acked_.load();
-    // Everything below the floor is done; see above.
-    if (floor_ > 0 && acked < floor_ - 1) {
-        acked = floor_ - 1;
-    }
-    while (seen_.started && acked < seen_.highest) {
-        const uint64_t behind = seen_.highest - (acked + 1);
-        if (behind >= 1024) { break; }
-        if (!((seen_.bits[behind / 64] >> (behind % 64)) & 1)) { break; }
-        ++acked;
-    }
-    acked_.store(acked);
-    return acked;
+    return walk_.Apply(plaintext, length,
+                       [this](unsigned char kind, const unsigned char* body, size_t bodyLen) {
+                           return ApplyOne(kind, body, bodyLen);
+                       });
 }
 
 void InputInjector::Reset() {
-    seen_ = {};
-    floor_ = 0;
-    acked_.store(0);
-    applied_.store(0);
-    duplicates_.store(0);
-    failed_.store(0);
-    holdOrder_ = HoldOrder{};
+    walk_.Reset();
     // Asked afresh each session: the PC's Caps Lock may have been changed at
     // the PC since the last one.
     capsLock_ = CapsLockBelief{};

@@ -4164,6 +4164,187 @@ void TestHoldOrder() {
     CHECK(HoldEventIsNewest(order, 0x1000000u, 1));
 }
 
+// ── One datagram's input events ──────────────────────────────────────────────
+
+/// What the walk handed over to be applied.
+struct AppliedInput {
+    unsigned char kind;
+    std::vector<unsigned char> body;
+};
+
+/// The host's walk with a stand-in for SendInput: everything applies but the
+/// kind `refused`.
+struct InputWalkRun {
+    media::InputWalk walk;
+    std::vector<AppliedInput> applied;
+    unsigned char refused = 0;
+
+    uint32_t Feed(const std::vector<unsigned char>& datagram) {
+        // Copied to exactly its size, so a read past the end is one past an
+        // allocation, which a sanitizer sees.
+        const std::vector<unsigned char> exact(datagram.begin(), datagram.end());
+        return walk.Apply(exact.data(), exact.size(),
+                          [this](unsigned char kind, const unsigned char* body, size_t length) {
+                              if (kind == refused) { return false; }
+                              applied.push_back({kind, {body, body + length}});
+                              return true;
+                          });
+    }
+};
+
+std::vector<unsigned char> InputEvent(uint32_t seq, unsigned char kind,
+                                      const std::vector<unsigned char>& body) {
+    std::vector<unsigned char> event(6);
+    smt::PutBE(event.data(), seq, 4);
+    event[4] = kind;
+    event[5] = (unsigned char) body.size();
+    event.insert(event.end(), body.begin(), body.end());
+    return event;
+}
+
+std::vector<unsigned char> InputDatagram(int count, unsigned char flags,
+                                         const std::vector<std::vector<unsigned char>>& events) {
+    std::vector<unsigned char> datagram = {smt::kTypeInput, (unsigned char) count, flags, 0};
+    for (const auto& event : events) {
+        datagram.insert(datagram.end(), event.begin(), event.end());
+    }
+    return datagram;
+}
+
+/// What decides whether an event is applied, and what the Mac is told: a
+/// key-up wrongly acknowledged is a key held down on the PC for good.
+void TestInputWalk() {
+    const std::vector<unsigned char> move = {0, 1, 0, 2};
+    const std::vector<unsigned char> keyDown = {0x00, 0x11, 1, 0};
+    const std::vector<unsigned char> keyUp = {0x00, 0x11, 0, 0};
+    // A key with its character: longer than a plain one, by its length byte.
+    const std::vector<unsigned char> keyWithCharacter = {0x00, 0x1E, 1, 0, 0x00, 0xE9};
+
+    // Not input, or with no room for the header: nothing.
+    InputWalkRun none;
+    CHECK(none.Feed({}) == 0);
+    CHECK(none.Feed({smt::kTypeInput, 1, 0}) == 0);
+    CHECK(none.Feed({smt::kTypePing, 1, 0, 0, 0, 0, 0, 1, 1, 0}) == 0);
+    CHECK(none.Feed({smt::kTypeInput, 5, 1, 0}) == 0);
+    CHECK(none.applied.empty());
+
+    // A count larger than what is there: what is there, and no further.
+    InputWalkRun overCounted;
+    CHECK(overCounted.Feed(InputDatagram(255, 0, {InputEvent(1, 8, keyWithCharacter),
+                                                  InputEvent(2, 1, move)})) == 2);
+    CHECK(overCounted.applied.size() == 2);
+    CHECK(overCounted.applied[0].kind == 8 && overCounted.applied[0].body == keyWithCharacter);
+    CHECK(overCounted.applied[1].kind == 1 && overCounted.applied[1].body == move);
+    // And a smaller one is kept to.
+    InputWalkRun underCounted;
+    CHECK(underCounted.Feed(InputDatagram(1, 0, {InputEvent(1, 1, move),
+                                                 InputEvent(2, 1, move)})) == 1);
+    CHECK(underCounted.applied.size() == 1);
+
+    // A body that runs past the datagram ends the walk, neither applied nor
+    // acknowledged, so the whole copy that comes next is.
+    InputWalkRun cutShort;
+    std::vector<unsigned char> cut =
+        InputDatagram(2, 0, {InputEvent(1, 1, move), InputEvent(2, 8, keyDown)});
+    cut.pop_back();
+    CHECK(cutShort.Feed(cut) == 1);
+    CHECK(cutShort.applied.size() == 1);
+    CHECK(cutShort.Feed(InputDatagram(1, 0, {InputEvent(2, 8, keyDown)})) == 2);
+    CHECK(cutShort.applied.size() == 2);
+
+    // A repeat is not applied again, and is counted.
+    InputWalkRun repeated;
+    const auto pair = InputDatagram(2, 0, {InputEvent(1, 8, keyDown), InputEvent(2, 8, keyUp)});
+    CHECK(repeated.Feed(pair) == 2);
+    CHECK(repeated.Feed(pair) == 2);
+    CHECK(repeated.applied.size() == 2);
+    CHECK(repeated.walk.Applied() == 2 && repeated.walk.Duplicates() == 2);
+
+    // A gap holds the acknowledgement, though what follows it is applied; the
+    // missing one is applied when it comes, and the line moves past them all.
+    InputWalkRun gap;
+    CHECK(gap.Feed(InputDatagram(1, 0, {InputEvent(1, 1, move)})) == 1);
+    CHECK(gap.Feed(InputDatagram(2, 0, {InputEvent(3, 1, move), InputEvent(4, 1, move)})) == 1);
+    CHECK(gap.applied.size() == 3);
+    CHECK(gap.Feed(InputDatagram(1, 0, {InputEvent(2, 1, move)})) == 4);
+    CHECK(gap.applied.size() == 4);
+    // The first datagram of a session to survive says nothing of those before.
+    InputWalkRun lateStart;
+    CHECK(lateStart.Feed(InputDatagram(1, 0, {InputEvent(3, 1, move)})) == 0);
+
+    // With the floor flag, what lies below the first event is done with: the
+    // acknowledgement steps over the gap, and one that turns up late from
+    // below it is passed over.
+    InputWalkRun floor;
+    CHECK(floor.Feed(InputDatagram(1, 0, {InputEvent(1, 1, move)})) == 1);
+    CHECK(floor.Feed(InputDatagram(1, 0x01, {InputEvent(5, 1, move)})) == 5);
+    CHECK(floor.applied.size() == 2);
+    CHECK(floor.Feed(InputDatagram(1, 0, {InputEvent(3, 8, keyDown)})) == 5);
+    CHECK(floor.applied.size() == 2 && floor.walk.Duplicates() == 1);
+    // A lower floor, from a datagram overtaken on the way, does not bring it down.
+    CHECK(floor.Feed(InputDatagram(1, 0x01, {InputEvent(4, 1, move)})) == 5);
+    CHECK(floor.applied.size() == 2);
+    // The bits beside it mean nothing yet.
+    InputWalkRun otherFlags;
+    CHECK(otherFlags.Feed(InputDatagram(1, 0xFE, {InputEvent(5, 1, move)})) == 0);
+
+    // One that failed to apply is acknowledged and not tried again: it would
+    // fail in every copy, and hold the line for the rest of the session.
+    InputWalkRun failing;
+    failing.refused = 8;
+    const auto refused = InputDatagram(2, 0, {InputEvent(1, 8, keyDown), InputEvent(2, 1, move)});
+    CHECK(failing.Feed(refused) == 2);
+    CHECK(failing.walk.Failed() == 1 && failing.walk.Applied() == 1);
+    failing.refused = 0;
+    CHECK(failing.Feed(refused) == 2);
+    CHECK(failing.applied.size() == 1 && failing.walk.Duplicates() == 2);
+
+    // A key's older event, overtaken by its newer one, is passed over and
+    // acknowledged all the same. See HoldOrder.
+    InputWalkRun overtaken;
+    CHECK(overtaken.Feed(InputDatagram(1, 0, {InputEvent(2, 8, keyDown)})) == 0);
+    CHECK(overtaken.Feed(InputDatagram(1, 0, {InputEvent(1, 8, keyUp)})) == 2);
+    CHECK(overtaken.applied.size() == 1 && overtaken.walk.Duplicates() == 1);
+
+    // A new session starts from 1 again, with nothing carried over.
+    floor.walk.Reset();
+    CHECK(floor.walk.Acknowledged() == 0 && floor.walk.Applied() == 0);
+    CHECK(floor.Feed(InputDatagram(1, 0, {InputEvent(1, 8, keyDown)})) == 1);
+    CHECK(floor.applied.size() == 3);
+}
+
+/// The datagram InputBatchTests.swift holds the Mac to, through the host's
+/// walk: the two programs agree on every byte of it.
+void TestInputVector(const std::wstring& dir) {
+    const std::string text = ReadVector(dir, L"..\\input-vector\\batch.hex");
+    std::string hex;
+    bool comment = false;
+    for (char c : text) {
+        if (c == '#') { comment = true; }
+        if (c == '\n') { comment = false; }
+        if (!comment && std::isxdigit((unsigned char) c)) { hex += c; }
+    }
+    const std::vector<unsigned char> datagram = FromHex(hex);
+
+    InputWalkRun run;
+    CHECK(run.Feed(datagram) == 0x108);
+    const std::vector<AppliedInput> expected = {
+        {1, {0x7F, 0xFF, 0x7F, 0xFF}},
+        {3, {1, 1}},
+        {8, {0x00, 0x1E, 1, 0x10, 0x00, 0xE9}},
+        {7, {0xD8, 0x3D, 0xDE, 0x00}},
+        {4, {0xFF, 0x88}},
+        {8, {0x00, 0x1E, 0, 0x10}},
+        {3, {1, 0}},
+    };
+    CHECK(run.applied.size() == expected.size());
+    for (size_t i = 0; i < expected.size() && i < run.applied.size(); ++i) {
+        CHECK(run.applied[i].kind == expected[i].kind && run.applied[i].body == expected[i].body);
+    }
+    CHECK(run.Feed(datagram) == 0x108);
+    CHECK(run.walk.Applied() == 7 && run.walk.Duplicates() == 7 && run.walk.Failed() == 0);
+}
+
 void TestStrandedWindows() {
     const HWND app = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1000));
     const HWND other_app = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x2000));
@@ -6232,6 +6413,8 @@ int wmain(int argc, wchar_t** argv) {
     TestTextInput();
     TestCapsLock();
     TestHoldOrder();
+    TestInputWalk();
+    TestInputVector(vector);
     TestStrandedWindows();
     TestForegroundBound();
     TestAudioSource();
