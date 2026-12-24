@@ -19,7 +19,8 @@
 // clipboard's privacy markers and line endings, when the sound capture opens
 // its device again, when the encoder spends a frame id, when a Mac may take
 // back the session it left behind, how a key the Mac sends by position is
-// pressed here, which media packets the replay window turns away, how a
+// pressed here, which media packets the replay window turns away, which lost
+// video is sent again and how much of it, how a
 // request's fields are read, which icon the picker is sent, and the other decisions of the host's that are
 // kept in small headers of their own so that they can be checked here.
 
@@ -67,6 +68,7 @@
 #include "media/smt.h"
 #include "media/video_codec.h"
 #include "media/video_payload.h"
+#include "media/video_resend.h"
 #include "quit_app.h"
 #include "links.h"
 #include "send_to_mac.h"
@@ -4575,10 +4577,8 @@ void TestInputWalk() {
     CHECK(floor.applied.size() == 3);
 }
 
-/// The datagram InputBatchTests.swift holds the Mac to, through the host's
-/// walk: the two programs agree on every byte of it.
-void TestInputVector(const std::wstring& dir) {
-    const std::string text = ReadVector(dir, L"..\\input-vector\\batch.hex");
+/// The digits of a vector file: "#" starts a comment, to the end of its line.
+std::string HexDigits(const std::string& text) {
     std::string hex;
     bool comment = false;
     for (char c : text) {
@@ -4586,7 +4586,14 @@ void TestInputVector(const std::wstring& dir) {
         if (c == '\n') { comment = false; }
         if (!comment && std::isxdigit((unsigned char) c)) { hex += c; }
     }
-    const std::vector<unsigned char> datagram = FromHex(hex);
+    return hex;
+}
+
+/// The datagram InputBatchTests.swift holds the Mac to, through the host's
+/// walk: the two programs agree on every byte of it.
+void TestInputVector(const std::wstring& dir) {
+    const std::vector<unsigned char> datagram =
+        FromHex(HexDigits(ReadVector(dir, L"..\\input-vector\\batch.hex")));
 
     InputWalkRun run;
     CHECK(run.Feed(datagram) == 0x108);
@@ -4605,6 +4612,183 @@ void TestInputVector(const std::wstring& dir) {
     }
     CHECK(run.Feed(datagram) == 0x108);
     CHECK(run.walk.Applied() == 7 && run.walk.Duplicates() == 7 && run.walk.Failed() == 0);
+}
+
+// ── Lost video, sent again ───────────────────────────────────────────────────
+
+/// A kept picture whose every datagram has gone out.
+media::SentVideo SentPicture(uint32_t frameId, size_t size, size_t sent) {
+    media::SentVideo video;
+    video.bytes.assign(size, (unsigned char) frameId);
+    video.frameId = frameId;
+    video.sent = sent;
+    return video;
+}
+
+/// Everything owed now, as "frame:offset+length" separated by spaces.
+std::string SentAgain(media::VideoResender& resender, size_t payload, double nowMs) {
+    std::string out;
+    media::VideoResender::Piece piece;
+    while (resender.Next(payload, nowMs, piece)) {
+        out += (out.empty() ? "" : " ") + std::to_string(piece.video->frameId) + ":"
+             + std::to_string(piece.offset) + "+" + std::to_string(piece.length);
+    }
+    return out;
+}
+
+void TestResendRequest() {
+    using namespace media;
+    ResendRange ranges[kMaxResendRanges];
+    std::vector<unsigned char> request = {0x42, 1, 0, 0, 0, 0, 0, 9, 0, 0, 5, 0, 1, 0};
+    CHECK(ParseResendRequest(request.data(), request.size(), ranges) == 1);
+    CHECK(ranges[0].frameId == 9 && ranges[0].start == 5 && ranges[0].end == 256);
+    // Cut short, at every length: nothing of it is taken.
+    for (size_t length = 0; length < request.size(); ++length) {
+        CHECK(ParseResendRequest(request.data(), length, ranges) == 0);
+    }
+    // No ranges, more than there may be, and one that ends where it starts.
+    request[1] = 0;
+    CHECK(ParseResendRequest(request.data(), request.size(), ranges) == 0);
+    request.resize(kResendHeader + 40 * kResendRangeBytes, 1);
+    request[1] = 33;
+    CHECK(ParseResendRequest(request.data(), request.size(), ranges) == 0);
+    const unsigned char empty[] = {0x42, 1, 0, 0, 0, 0, 0, 9, 0, 0, 5, 0, 0, 5};
+    CHECK(ParseResendRequest(empty, sizeof(empty), ranges) == 0);
+}
+
+void TestResend() {
+    using namespace media;
+    constexpr unsigned kBitrate = 12000000;
+    VideoResender resender;
+
+    // A Mac that did not say it would ask is sent nothing again.
+    resender.Reset(false, kBitrate);
+    resender.Keep(SentPicture(1, 5000, 5000), 0);
+    resender.Ask({1, 0, 1212});
+    CHECK(SentAgain(resender, 1212, 1).empty());
+
+    // The bytes asked for and no others, cut to the datagram.
+    resender.Reset(true, kBitrate);
+    resender.Keep(SentPicture(1, 5000, 5000), 0);
+    resender.Keep(SentPicture(2, 700, 700), 5);
+    resender.Ask({1, 1212, 2424});
+    CHECK(SentAgain(resender, 1212, 10) == "1:1212+1212");
+    resender.Ask({1, 1212, 3000});
+    CHECK(SentAgain(resender, 1212, 10) == "1:1212+1212 1:2424+576");
+    // "To the end" is the end there is, and a picture lost whole is all of it.
+    resender.Ask({1, 4848, kResendToEnd});
+    resender.Ask({2, 0, kResendToEnd});
+    CHECK(SentAgain(resender, 1212, 10) == "1:4848+152 2:0+700");
+    CHECK(resender.Refused() == 0);
+    // Past the end, or a picture never sent.
+    resender.Ask({2, 700, kResendToEnd});
+    CHECK(SentAgain(resender, 1212, 10).empty() && resender.Refused() == 0);
+    resender.Ask({3, 0, kResendToEnd});
+    CHECK(SentAgain(resender, 1212, 10).empty() && resender.Refused() == 1);
+
+    // Asked for twice before it went, it goes once.
+    resender.Reset(true, kBitrate);
+    resender.Keep(SentPicture(1, 5000, 5000), 0);
+    resender.Ask({1, 1212, 3636});
+    resender.Ask({1, 1212, 3636});
+    resender.Ask({1, 2424, 3636});
+    CHECK(SentAgain(resender, 1212, 1) == "1:1212+1212 1:2424+1212");
+
+    // A keyframe still going out: only what has already gone is late.
+    resender.Reset(true, kBitrate);
+    SentVideo& leaving = resender.Keep(SentPicture(7, 100000, 0), 0);
+    resender.Ask({7, 0, kResendToEnd});
+    CHECK(SentAgain(resender, 1212, 1).empty());
+    leaving.sent = 2424;
+    resender.Ask({7, 1212, kResendToEnd});
+    CHECK(SentAgain(resender, 1212, 1) == "7:1212+1212");
+    CHECK(resender.Refused() == 0);
+}
+
+/// What no Mac, and no path however bad, can make the host send.
+void TestResendLimits() {
+    using namespace media;
+    constexpr unsigned kBitrate = 12000000;
+    VideoResender resender;
+
+    // One picture: about once over, however often it is asked for. The clock
+    // moves so that the bitrate's share is not what stops it.
+    resender.Reset(true, kBitrate);
+    resender.Keep(SentPicture(1, 12120, 12120), 0);
+    size_t again = 0;
+    VideoResender::Piece piece;
+    for (int ask = 0; ask < 50; ++ask) {
+        resender.Ask({1, 0, kResendToEnd});
+        while (resender.Next(1212, ask * 10.0, piece)) { again += piece.length; }
+    }
+    CHECK(again == 12120);
+    CHECK(resender.Refused() >= 49);
+    // One datagram's worth may be tried four times: it can be lost again.
+    resender.Keep(SentPicture(2, 1212, 1212), 500);
+    again = 0;
+    for (int ask = 0; ask < 50; ++ask) {
+        resender.Ask({2, 0, kResendToEnd});
+        while (resender.Next(1212, 500 + ask, piece)) { ++again; }
+    }
+    CHECK(again == 4);
+
+    // All of it: a quarter of the bitrate over ten seconds, with half a second
+    // of that at once, from a Mac that asks for every picture whole.
+    resender.Reset(true, kBitrate);
+    size_t bytes = 0;
+    for (int frame = 1; frame <= 600; ++frame) {
+        const double now = frame * 1000.0 / 60.0;
+        resender.Keep(SentPicture((uint32_t) frame, 25000, 25000), now);
+        resender.Ask({(uint32_t) frame, 0, kResendToEnd});
+        while (resender.Next(1212, now, piece)) { bytes += piece.length + kVideoDatagramOverhead; }
+    }
+    const double share = kBitrate / 8.0 / 4.0;
+    CHECK(bytes <= share * 10.5);
+    CHECK(bytes >= share * 10.0);
+
+    // Asked for faster than it can be sent: no more than so many wait.
+    resender.Reset(true, kBitrate);
+    resender.Keep(SentPicture(1, 1000000, 1000000), 0);
+    for (uint32_t i = 0; i < 1000; ++i) { resender.Ask({1, i * 100, i * 100 + 1}); }
+    CHECK(resender.Refused() == 1000 - VideoResender::kMaxAsked);
+
+    // What is kept: a second of it, and 8 MiB.
+    resender.Reset(true, kBitrate);
+    for (uint32_t frame = 1; frame <= 1000; ++frame) {
+        resender.Keep(SentPicture(frame, 25000, 25000), frame * 10.0);
+    }
+    CHECK(resender.KeptPictures() == 101);
+    resender.Ask({899, 0, 1});
+    CHECK(SentAgain(resender, 1212, 10000).empty());
+    resender.Ask({900, 0, 1});
+    CHECK(SentAgain(resender, 1212, 10000) == "900:0+1");
+    // Nothing new sent, and the pictures there are have gone stale.
+    resender.Ask({1000, 0, 1});
+    CHECK(SentAgain(resender, 1212, 11001).empty());
+    for (uint32_t frame = 1001; frame <= 1040; ++frame) {
+        resender.Keep(SentPicture(frame, 1000000, 1000000), 10000);
+    }
+    CHECK(resender.KeptBytes() == 8000000 && resender.KeptPictures() == 8);
+    // One larger than all of that is kept alone, while it is the newest.
+    resender.Keep(SentPicture(1041, 10000000, 10000000), 10000);
+    CHECK(resender.KeptPictures() == 1);
+    resender.Keep(SentPicture(1042, 10, 10), 10000);
+    CHECK(resender.KeptPictures() == 1 && resender.KeptBytes() == 10);
+}
+
+/// The request VideoRepairTests.swift holds the Mac to: the two programs agree
+/// on every byte of it.
+void TestResendVector(const std::wstring& dir) {
+    const std::vector<unsigned char> request =
+        FromHex(HexDigits(ReadVector(dir, L"..\\resend-vector\\request.hex")));
+    media::ResendRange ranges[media::kMaxResendRanges];
+    CHECK(!request.empty() && request[0] == smt::kTypeResend);
+    CHECK(media::ParseResendRequest(request.data(), request.size(), ranges) == 3);
+    CHECK(ranges[0].frameId == 0x102 && ranges[0].start == 1212 && ranges[0].end == 2424);
+    CHECK(ranges[1].frameId == 0x102 && ranges[1].start == 4848
+          && ranges[1].end == media::kResendToEnd);
+    CHECK(ranges[2].frameId == 0x104 && ranges[2].start == 0
+          && ranges[2].end == media::kResendToEnd);
 }
 
 void TestStrandedWindows() {
@@ -6878,6 +7062,9 @@ int wmain(int argc, wchar_t** argv) {
     TestFeedLedgerAcrossPasses();
     TestOverflowGate();
     TestVideoPayload();
+    TestResendRequest();
+    TestResend();
+    TestResendLimits();
     TestTakeoverProof();
     TestTakeoverSessionProof();
     TestClientId();
@@ -6901,6 +7088,7 @@ int wmain(int argc, wchar_t** argv) {
     TestHoldOrder();
     TestInputWalk();
     TestInputVector(vector);
+    TestResendVector(vector);
     TestStrandedWindows();
     TestForegroundBound();
     TestAudioSource();

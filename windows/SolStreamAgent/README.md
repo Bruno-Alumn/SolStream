@@ -256,7 +256,10 @@ is answered `"system"`, and the Mac says so beside its sound. For compressed sou
 can decode, most wanted first (`"hevc,h264"`); without it the host sends H.264,
 and the reply's `videoCodec` names the one chosen. `"udpToChannel":1` says the
 Mac sends the stream to the address its channel reached, so the host binds the
-UDP socket there. With neither a display nor a window it still
+UDP socket there. `"resend":1` says the Mac will ask for the parts of a picture
+it lost: the host then keeps what it has sent for a second, answers
+`"resend":1`, and takes the request (`media/video_resend.h`). Without it nothing
+is kept, nothing is sent twice and the reply does not mention it. With neither a display nor a window it still
 agrees the keys, but `streaming` is false and `message` says why. The reply says whether capture and encoding really opened
 (`streaming`, with a `message` when they did not), names the UDP port in `hport`,
 and, when there is sound, says how it will be sent (`audioCodec`, `audioSource`).
