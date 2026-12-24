@@ -694,17 +694,25 @@ public final class MediaClient {
     /// - Parameter whole: nothing was cut to fit; see `inputFloorFlag`.
     private func sendInputBatch(_ events: [(seq: UInt32, blob: Data)], whole: Bool) {
         guard !events.isEmpty else { return }
+        let packet = Self.inputPacket(events, whole: whole)
+        guard packet.count <= SMT.maxPlaintext else { return }
+        sendRaw(packet)
+    }
+
+    /// `events` as one datagram's plaintext, laid out as the host's input.h
+    /// has it. Apart from the sending, so a test can hold it to the bytes the
+    /// host's own test reads.
+    static func inputPacket(_ events: [(seq: UInt32, blob: Data)], whole: Bool) -> Data {
         var packet = Data(capacity: 4 + events.reduce(0) { $0 + $1.blob.count + 4 })
         packet.append(SMT.typeInput)
         packet.append(UInt8(min(events.count, 255)))
-        packet.append(whole ? Self.inputFloorFlag : 0)
+        packet.append(whole ? inputFloorFlag : 0)
         packet.append(0)
         for event in events {
             packet.append(SMTPacket.be(UInt64(event.seq), 4))
             packet.append(event.blob)
         }
-        guard packet.count <= SMT.maxPlaintext else { return }
-        sendRaw(packet)
+        return packet
     }
 
     private func sendFeedback() {

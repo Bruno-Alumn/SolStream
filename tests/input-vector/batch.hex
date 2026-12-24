@@ -1,0 +1,13 @@
+# One input datagram, inside the AEAD, as the Mac sends it and the host reads
+# it: InputBatchTests.swift builds these bytes, TestInputVector in
+# updater_tests.cpp feeds them to the host's walk. Hexadecimal; "#" starts a
+# comment, and spaces and line ends are nothing.
+
+30 07 01 00             # type, seven events, nothing below the first comes again, reserved
+00000102 01 04 7fff7fff      # the pointer to the middle
+00000103 03 02 01 01         # left button down
+00000104 08 06 001e 01 10 00e9   # a key by position, Caps Lock on, with its character
+00000105 07 04 d83dde00      # text: one emoji, a surrogate pair
+00000106 04 02 ff88          # one click of the wheel, down
+00000107 08 04 001e 00 10    # that key up
+00000108 03 02 01 00         # left button up
