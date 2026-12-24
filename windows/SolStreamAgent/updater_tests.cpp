@@ -28,6 +28,7 @@
 #include <sddl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <oleacc.h>
 #include <winioctl.h>
 #include <cfgmgr32.h>
 #include <setupapi.h>
@@ -72,6 +73,8 @@
 #include "tray_tip.h"
 #include "startup_trouble.h"
 #include "banner_advice.h"
+#include "window_access.h"
+#include "window_accessible.h"
 #include "window_keys.h"
 #include "stranded.h"
 #include "follow.h"
@@ -3378,6 +3381,302 @@ void TestWindowKeys() {
     CHECK(KeyTarget(M::Setup, P::Choosing, Key::CtrlC) == KeyPress::None);
 }
 
+void TestWindowAccess() {
+    const auto piece = [](AccessRole role, const wchar_t* name, bool checked = false) {
+        AccessChild child;
+        child.role = role;
+        child.name = name;
+        child.checked = checked;
+        return child;
+    };
+    const auto text = [&](const wchar_t* name) { return piece(AccessRole::Text, name); };
+    const auto button = [&](const wchar_t* name) { return piece(AccessRole::Button, name); };
+    const auto box = [&](bool on) { return piece(AccessRole::CheckBox, L"Shortcut", on); };
+    using E = AccessEvent;
+    using Changes = std::vector<AccessChange>;
+
+    // Setup as it opens. Every child there can be is in the list, in reading
+    // order whatever order they were drawn in, each at its own number.
+    const AccessScreen choosing = MakeAccessScreen(
+        {{kAccessInstall, button(L"Install")},
+         {kAccessCancel, button(L"Cancel")},
+         {kAccessCheckDesktop, box(true)},
+         {kAccessHeadline, text(L"Install SolStream on this PC.")},
+         {kAccessWindow, text(L"no such child")},
+         {kAccessEnd, text(L"nor this")}},
+        kAccessWindow);
+    CHECK((long) choosing.children.size() == kAccessCount);
+    CHECK(choosing.focus == kAccessWindow);
+    CHECK(choosing.Find(kAccessWindow) == nullptr && choosing.Find(kAccessEnd) == nullptr);
+    CHECK(choosing.Find(-1) == nullptr);
+    CHECK(choosing.Find(kAccessCancel)->name == L"Cancel");
+    CHECK(choosing.Find(kAccessRetry) != nullptr && !choosing.Find(kAccessRetry)->shown());
+    std::vector<long> order;
+    for (long id = AccessStep(choosing, 0, true); id != 0; id = AccessStep(choosing, id, true)) {
+        order.push_back(id);
+    }
+    CHECK((order == std::vector<long>{kAccessHeadline, kAccessCheckDesktop, kAccessInstall,
+                                      kAccessCancel}));
+    CHECK(AccessStep(choosing, 0, false) == kAccessCancel);
+    CHECK(AccessStep(choosing, kAccessCancel, false) == kAccessInstall);
+    CHECK(AccessStep(choosing, kAccessHeadline, false) == 0);
+
+    // Nothing changed, nothing said; opened, the headline is.
+    CHECK(AccessChanges(choosing, choosing).empty());
+    CHECK((AccessChanges(MakeAccessScreen({}, 0), choosing)
+           == Changes{{E::Children, 0}, {E::Announce, kAccessHeadline}}));
+
+    // The focus lands on a box, and the box is unticked.
+    AccessScreen focused = choosing;
+    focused.focus = kAccessCheckDesktop;
+    CHECK((AccessChanges(choosing, focused) == Changes{{E::Focus, kAccessCheckDesktop}}));
+    AccessScreen unticked = focused;
+    unticked.children[kAccessCheckDesktop - 1].checked = false;
+    CHECK((AccessChanges(focused, unticked) == Changes{{E::State, kAccessCheckDesktop}}));
+
+    // Working, then failed. Install went from under the focus, which is the
+    // window's again; what is left keeps its number, and what is said comes
+    // after the focus.
+    AccessScreen pressed = choosing;
+    pressed.focus = kAccessInstall;
+    const AccessScreen working = MakeAccessScreen(
+        {{kAccessHeadline, text(L"Installing SolStream\u2026")},
+         {kAccessDetail, text(L"Copying SolStream into Program Files\u2026")},
+         {kAccessProgress, piece(AccessRole::Progress, L"Working")}},
+        kAccessInstall);
+    CHECK(working.focus == kAccessWindow);
+    CHECK((AccessChanges(pressed, working)
+           == Changes{{E::Children, 0}, {E::Focus, 0}, {E::Name, kAccessHeadline},
+                      {E::Announce, kAccessHeadline}, {E::Announce, kAccessDetail}}));
+    const AccessScreen failed = MakeAccessScreen(
+        {{kAccessHeadline, text(L"Setup didn't finish.")},
+         {kAccessDetail, text(L"The permission prompt was closed.")},
+         {kAccessRetry, button(L"Try again")},
+         {kAccessClose, button(L"Close")}},
+        kAccessWindow);
+    CHECK((AccessChanges(working, failed)
+           == Changes{{E::Children, 0}, {E::Name, kAccessHeadline}, {E::Name, kAccessDetail},
+                      {E::Announce, kAccessHeadline}, {E::Announce, kAccessDetail}}));
+
+    // A row or a button that says something else is told as a new name, and
+    // spoken over nobody; a banner that goes is not announced.
+    const AccessScreen host = MakeAccessScreen(
+        {{kAccessBanner, text(L"Update available: 9.9.9")},
+         {kAccessRow, text(L"Address: 10.0.0.1")},
+         {kAccessCopyToken, button(L"Copy")}},
+        kAccessCopyToken);
+    CHECK(host.focus == kAccessCopyToken);
+    AccessScreen copied = host;
+    copied.children[kAccessCopyToken - 1].name = L"Copied";
+    copied.children[kAccessRow - 1].name = L"Address: 10.0.0.2";
+    copied.children[kAccessBanner - 1] = {};
+    CHECK((AccessChanges(host, copied)
+           == Changes{{E::Children, 0}, {E::Name, kAccessRow}, {E::Name, kAccessCopyToken}}));
+
+    // The focus is never on text.
+    CHECK(MakeAccessScreen({{kAccessHeadline, text(L"Ready")}}, kAccessHeadline).focus
+          == kAccessWindow);
+}
+
+constexpr UINT kAccessTestAsk = WM_APP;
+constexpr UINT kAccessTestPublish = WM_APP + 1;
+constexpr UINT kAccessTestObject = WM_APP + 2;
+constexpr UINT kAccessTestRetire = WM_APP + 3;
+std::atomic<long> g_access_asked{0};
+std::atomic<IAccessible*> g_access_object{nullptr};
+
+/// One of two screens: a headline and its button, both of them saying `even`.
+AccessScreen AccessTestScreen(bool even) {
+    AccessChild headline, button;
+    headline.role = AccessRole::Text;
+    headline.name = even ? L"even" : L"odd";
+    button.role = AccessRole::Button;
+    button.name = headline.name;
+    button.right = 10;
+    button.bottom = 10;
+    return MakeAccessScreen({{kAccessHeadline, headline}, {kAccessCancel, button}}, 0);
+}
+
+LRESULT CALLBACK AccessTestProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    switch (message) {
+        case WM_GETOBJECT:
+            if ((LONG) (DWORD) lparam == OBJID_CLIENT) {
+                if (const LRESULT reply = AccessObject(wparam)) {
+                    return reply;
+                }
+            }
+            break;
+        case kAccessTestAsk:
+            g_access_asked = (long) wparam * 1000 + (long) lparam;
+            return 0;
+        case kAccessTestPublish:
+            AccessPublish(AccessTestScreen(wparam != 0), false);
+            return 0;
+        case kAccessTestObject: {
+            // The object itself, as code injected into this process gets it:
+            // unmarshalled on the thread it was marshalled on.
+            IAccessible* object = nullptr;
+            const LRESULT reply = SendMessageW(window, WM_GETOBJECT, 0, OBJID_CLIENT);
+            if (reply != 0
+                && SUCCEEDED(ObjectFromLresult(reply, __uuidof(IAccessible), 0,
+                                               (void**) &object))) {
+                g_access_object = object;
+            }
+            return 0;
+        }
+        case kAccessTestRetire:
+            AccessRetire();
+            return 0;
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+/// The object a screen reader holds, asked from many threads while the window
+/// goes from one screen to the next and then goes itself, in a process that
+/// lives on: what the host is while its stream winds down.
+void TestAccessibleObject() {
+    std::atomic<HWND> made{nullptr};
+    std::thread owner([&] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = AccessTestProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"SolStreamAccessTest";
+        RegisterClassW(&wc);
+        const HWND window = CreateWindowExW(0, wc.lpszClassName, L"Access", WS_POPUP, 0, 0, 100,
+                                            100, nullptr, nullptr, wc.hInstance, nullptr);
+        AccessAttach(window, nullptr, kAccessTestAsk);
+        AccessPublish(AccessTestScreen(true), false);
+        SendMessageW(window, kAccessTestObject, 0, 0);
+        made = window;
+        MSG message{};
+        while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+            DispatchMessageW(&message);
+        }
+        CoUninitialize();
+    });
+    while (made == nullptr) {
+        Sleep(1);
+    }
+    const HWND window = made;
+    IAccessible* const object = g_access_object;
+    CHECK(object != nullptr);
+
+    const auto numbered = [](long id) {
+        VARIANT which{};
+        which.vt = VT_I4;
+        which.lVal = id;
+        return which;
+    };
+    if (object != nullptr) {
+        BSTR text = nullptr;
+        VARIANT value{};
+        long count = 0;
+        CHECK(object->get_accChildCount(&count) == S_OK && count == kAccessCount);
+        CHECK(object->get_accName(numbered(kAccessCancel), &text) == S_OK
+              && std::wstring(text) == L"even");
+        SysFreeString(text);
+        CHECK(object->get_accRole(numbered(kAccessCancel), &value) == S_OK
+              && value.lVal == ROLE_SYSTEM_PUSHBUTTON);
+        CHECK(object->get_accState(numbered(kAccessInstall), &value) == S_OK
+              && value.lVal == STATE_SYSTEM_INVISIBLE);
+        CHECK(object->accNavigate(NAVDIR_NEXT, numbered(kAccessHeadline), &value) == S_OK
+              && value.lVal == kAccessCancel);
+        // A number that is not one, nothing to put an answer in, and a press
+        // of text or of a button that is not on the screen.
+        CHECK(object->get_accName(numbered(kAccessEnd), &text) == E_INVALIDARG
+              && text == nullptr);
+        CHECK(object->get_accName(VARIANT{}, &text) == E_INVALIDARG);
+        CHECK(object->get_accName(numbered(kAccessCancel), nullptr) == E_POINTER);
+        CHECK(object->accDoDefaultAction(numbered(kAccessHeadline)) == DISP_E_MEMBERNOTFOUND);
+        CHECK(object->accDoDefaultAction(numbered(kAccessInstall)) == DISP_E_MEMBERNOTFOUND);
+        // A press is posted, so whoever asks never waits for what it does.
+        CHECK(object->accDoDefaultAction(numbered(kAccessCancel)) == S_OK);
+        SendMessageW(window, WM_NULL, 0, 0);
+        for (int waited = 0; waited < 2000 && g_access_asked == 0; ++waited) {
+            Sleep(1);
+        }
+        CHECK(g_access_asked == (long) AccessAsk::Press * 1000 + kAccessCancel);
+    }
+
+    // Half of them have the object itself, half reach it through COM.
+    std::atomic<bool> stop{false};
+    std::atomic<int> answered{0}, wrong{0}, refused_after{0}, holding{0};
+    std::atomic<bool> retiring{false}, retired{false};
+    std::vector<std::thread> askers;
+    for (int each = 0; each < 8; ++each) {
+        askers.emplace_back([&, each] {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            IAccessible* mine = object;
+            if (each % 2 != 0
+                && FAILED(AccessibleObjectFromWindow(window, (DWORD) OBJID_CLIENT,
+                                                     __uuidof(IAccessible), (void**) &mine))) {
+                mine = nullptr;
+            }
+            ++holding;
+            while (mine != nullptr && !stop) {
+                const bool gone = retired;
+                BSTR name = nullptr;
+                VARIANT state{};
+                const HRESULT hr = mine->get_accName(numbered(kAccessCancel), &name);
+                mine->get_accState(numbered(kAccessCancel), &state);
+                if (hr == S_OK) {
+                    const std::wstring said = name != nullptr ? name : L"";
+                    if (gone || (said != L"even" && said != L"odd")) {
+                        ++wrong;
+                    }
+                    ++answered;
+                } else if (gone) {
+                    ++refused_after;
+                } else if (!retiring) {
+                    ++wrong;
+                }
+                SysFreeString(name);
+            }
+            BSTR last = nullptr;
+            if (mine != nullptr && FAILED(mine->get_accName(numbered(kAccessCancel), &last))) {
+                ++refused_after;
+            } else {
+                ++wrong;
+            }
+            if (mine != nullptr) {
+                mine->Release();
+            }
+            CoUninitialize();
+        });
+    }
+    while (holding < 8) {
+        Sleep(1);
+    }
+    for (int turn = 0; turn < 500; ++turn) {
+        SendMessageW(window, kAccessTestPublish, turn % 2, 0);
+    }
+    retiring = true;
+    SendMessageW(window, kAccessTestRetire, 0, 0);
+    retired = true;
+    Sleep(50);
+    stop = true;
+    for (std::thread& asker : askers) {
+        asker.join();
+    }
+    CHECK(answered > 0);
+    CHECK(refused_after >= 8);
+    CHECK(wrong == 0);
+    if (wrong != 0) {
+        std::printf("  accessible object: %d answered, %d wrong\n", answered.load(), wrong.load());
+    }
+    PostMessageW(window, WM_CLOSE, 0, 0);
+    owner.join();
+    // The window and its thread have gone, and what is held still says no.
+    CHECK(object == nullptr
+          || object->accDoDefaultAction(numbered(kAccessCancel)) == CO_E_OBJNOTCONNECTED);
+}
+
 void TestCharKeys() {
     using namespace media;
     INPUT out[32];
@@ -5880,6 +6179,8 @@ int wmain(int argc, wchar_t** argv) {
     TestPortTaken();
     TestAdvicePlace();
     TestWindowKeys();
+    TestWindowAccess();
+    TestAccessibleObject();
     TestTextInput();
     TestCapsLock();
     TestHoldOrder();

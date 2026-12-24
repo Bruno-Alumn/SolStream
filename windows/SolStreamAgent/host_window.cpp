@@ -14,11 +14,15 @@
 // colour role, and a stock button can honour none of them. The token is the exception: it is a real EDIT, because
 // selection, the caret and Ctrl+C are the entire reason that field exists and
 // hand-rolling text selection to get them back would be absurd.
+//
+// A screen reader sees none of what is painted, so each piece is also recorded
+// as it is drawn (Spoken), and window_accessible.cpp answers from that.
 
 #include "host_window.h"
 #include "tray_tip.h"
 #include "banner_advice.h"
 #include "window_keys.h"
+#include "window_accessible.h"
 #include "crash_report.h"
 
 #include "media/log.h"
@@ -137,6 +141,9 @@ constexpr UINT WM_SOLSTREAM_JOB_DISPLAY = WM_APP + 6;
 /// it, so they are written on one thread only and an older status can never
 /// land after a newer update's.
 constexpr UINT WM_SOLSTREAM_STATUS = WM_APP + 7;
+/// Posted by the accessible object: an AccessAsk in wparam, an AccessId in
+/// lparam.
+constexpr UINT WM_SOLSTREAM_ACCESS = WM_APP + 8;
 constexpr UINT kTrayIconId = 1;
 // The tray menu's items: kTrayOpen and the rest, in tray_tip.h.
 
@@ -292,18 +299,27 @@ std::atomic<bool> g_update_prepared{false};
 HWND g_window = nullptr;
 HWND g_token_edit = nullptr;
 
-/// COM as the window thread took it for the token's accessible name, given
-/// back in WM_DESTROY; and whether the name went on, so it is taken off there.
-HRESULT g_token_name_com = E_FAIL;
+/// COM as the window's thread took it before making the window, for the
+/// accessible object and the token's accessible name; given back once the
+/// message loop is over, when no call can be under way on it.
+HRESULT g_window_com = E_FAIL;
+
+void ReleaseWindowCom() {
+    if (SUCCEEDED(g_window_com)) {
+        CoUninitialize();
+        g_window_com = E_FAIL;
+    }
+}
+
+/// Whether the token's name went on, so it is taken off in WM_DESTROY.
 bool g_token_named = false;
 
 /// The token field's name for a screen reader. The label above it is drawn,
 /// not a STATIC, so Windows has nothing to name the EDIT from, and Narrator
 /// read it as "edit, read only" and the token. The name is an annotation on
 /// the EDIT's own accessible object, which UI Automation's proxy for it reads
-/// as well; COM stays up on this thread while the annotation is needed.
+/// as well.
 void NameTokenEdit() {
-    g_token_name_com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     IAccPropServices* services = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_IAccPropServices, (void**) &services))) {
@@ -317,8 +333,7 @@ void NameTokenEdit() {
     }
 }
 
-/// Takes the annotation off before the EDIT goes, as Windows asks, and gives
-/// back the COM NameTokenEdit took.
+/// Takes the annotation off before the EDIT goes, as Windows asks.
 void UnnameTokenEdit() {
     if (g_token_named) {
         IAccPropServices* services = nullptr;
@@ -329,10 +344,6 @@ void UnnameTokenEdit() {
             services->Release();
         }
         g_token_named = false;
-    }
-    if (SUCCEEDED(g_token_name_com)) {
-        CoUninitialize();
-        g_token_name_com = E_FAIL;
     }
 }
 HFONT g_edit_font = nullptr;
@@ -906,6 +917,91 @@ void DrawCheck(const Check& check) {
     }
 }
 
+// ── What a screen reader is given ────────────────────────────────────────────
+
+/// Each drawn control's number for a screen reader (window_access.h).
+constexpr struct { int control; long id; } kAccessControls[] = {
+    {kIdCopyToken, kAccessCopyToken},
+    {kIdBannerFix, kAccessBannerButton},
+    {kIdInstall, kAccessInstall},
+    {kIdCancel, kAccessCancel},
+    {kIdOpenApp, kAccessOpenApp},
+    {kIdClose, kAccessClose},
+    {kIdRetry, kAccessRetry},
+    {kIdRemove, kAccessRemove},
+    {kIdGetMacApp, kAccessGetMacApp},
+    {kIdGetTailscale, kAccessGetTailscale},
+    {kIdShowLog, kAccessShowLog},
+    {kIdCheckDesktop, kAccessCheckDesktop},
+    {kIdCheckStartMenu, kAccessCheckStartMenu},
+    {kIdCheckLogon, kAccessCheckLogon},
+    {kIdCheckDisplay, kAccessCheckDisplay},
+};
+
+long AccessIdOf(int control) {
+    for (const auto& pair : kAccessControls) {
+        if (pair.control == control) {
+            return pair.id;
+        }
+    }
+    return kAccessWindow;
+}
+
+int ControlOf(long id) {
+    for (const auto& pair : kAccessControls) {
+        if (pair.id == id) {
+            return pair.control;
+        }
+    }
+    return 0;
+}
+
+/// Everything but the buttons and tick boxes, recorded as this painting drew
+/// it, so what is read out is what is on the screen.
+std::vector<std::pair<long, AccessChild>> g_spoken;
+/// The window has just been given the keyboard: said with the next painting.
+bool g_focus_came = false;
+
+AccessChild AccessPiece(AccessRole role, std::wstring name, const D2D1_RECT_F& rect) {
+    const float scale = g_dpi / 96.0f;
+    AccessChild piece;
+    piece.role = role;
+    piece.name = std::move(name);
+    piece.left = std::lround(rect.left * scale);
+    piece.top = std::lround(rect.top * scale);
+    piece.right = std::lround(rect.right * scale);
+    piece.bottom = std::lround(rect.bottom * scale);
+    return piece;
+}
+
+void Spoken(long id, std::wstring text, const D2D1_RECT_F& rect,
+            AccessRole role = AccessRole::Text) {
+    if (!text.empty()) {
+        g_spoken.emplace_back(id, AccessPiece(role, std::move(text), rect));
+    }
+}
+
+/// What has just been painted, handed to whoever reads the screen.
+void PublishAccess() {
+    std::vector<std::pair<long, AccessChild>> drawn = g_spoken;
+    for (const Button& button : g_buttons) {
+        if (button.visible) {
+            drawn.emplace_back(AccessIdOf(button.id),
+                               AccessPiece(AccessRole::Button, button.caption, button.rect));
+        }
+    }
+    for (const Check& check : g_checks) {
+        if (check.visible) {
+            AccessChild box = AccessPiece(AccessRole::CheckBox, check.caption, check.rect);
+            box.checked = check.checked;
+            drawn.emplace_back(AccessIdOf(check.id), std::move(box));
+        }
+    }
+    const bool came = g_focus_came;
+    g_focus_came = false;
+    AccessPublish(MakeAccessScreen(std::move(drawn), AccessIdOf(g_focus)), came);
+}
+
 // ── What the window is currently saying ──────────────────────────────────────
 
 /// What the banner's button does. Decided by Describe, the same function that
@@ -1200,6 +1296,8 @@ void DrawLockup(float left, float top, float right) {
     Text(std::wstring(L"Version ") + kVersion, g_fmt_caption,
          D2D1::RectF(left, top, right, top + kLockupH), g_palette.textMuted,
          DWRITE_TEXT_ALIGNMENT_TRAILING);
+    Spoken(kAccessVersion, std::wstring(L"SolStream version ") + kVersion,
+           D2D1::RectF(left, top, right, top + kLockupH));
 }
 
 /// Make the window exactly as tall as what was just laid out.
@@ -1250,7 +1348,9 @@ void FitToContent(HWND window, float content_bottom, bool shrink) {
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+/// The start of a painting: nothing is on the screen until it is drawn.
 void HideAllControls() {
+    g_spoken.clear();
     for (Button& button : g_buttons) {
         button.visible = false;
     }
@@ -1417,6 +1517,7 @@ struct SummaryLine {
     bool mono_detail = false;  ///< an address or a link: Cascadia Mono
     int button = 0;
     std::wstring button_caption;
+    long access = 0;       ///< its number for a screen reader
 };
 
 /// A card of summary lines, hairlines between them, from `top`. Returns where
@@ -1471,6 +1572,11 @@ float DrawSummaryCard(const std::vector<SummaryLine>& lines, float pad, float to
                              y + title_h + 2.0f + detail_h[i]),
                  g_palette.textSecondary);
         }
+        Spoken(line.access,
+               (line.number.empty() ? L"" : line.number + L". ") + line.title
+                   + (line.detail.empty() ? L"" : L". " + line.detail),
+               D2D1::RectF(text_left, y, text_left + text_w[i],
+                           y + title_h + (line.detail.empty() ? 0.0f : 2.0f + detail_h[i])));
         if (line.button) {
             if (Button* button = FindButton(line.button)) {
                 const float button_top = y + (block - metric::kButtonH) / 2.0f;
@@ -1512,6 +1618,7 @@ float DrawSetupSummary(float pad, float top, float right) {
         host.title = L"SolStream is installed";
         host.detail = g_outcome;
     }
+    host.access = kAccessDoneHost;
     done.push_back(host);
 
     SummaryLine display;
@@ -1598,6 +1705,7 @@ float DrawSetupSummary(float pad, float top, float right) {
         display.detail = L"You can set up a virtual display any time from SolStream's "
                          L"window.";
     }
+    display.access = kAccessDoneDisplay;
     done.push_back(display);
 
     // Away from home. Read now rather than when setup opened: somebody may
@@ -1621,6 +1729,7 @@ float DrawSetupSummary(float pad, float top, float right) {
             away.button_caption = L"Get Tailscale";
         }
     }
+    away.access = kAccessDoneAway;
     done.push_back(away);
 
     float y = DrawSummaryCard(done, pad, top, right);
@@ -1629,6 +1738,7 @@ float DrawSetupSummary(float pad, float top, float right) {
     const float label_h = LineHeight(g_fmt_body);
     Text(L"Next, on your Mac", g_fmt_body, D2D1::RectF(pad, y, right, y + label_h),
          g_palette.textMuted);
+    Spoken(kAccessNext, L"Next, on your Mac", D2D1::RectF(pad, y, right, y + label_h));
     y += label_h + space::kSm;
 
     wchar_t name[MAX_COMPUTERNAME_LENGTH + 1] = {0};
@@ -1647,6 +1757,9 @@ float DrawSetupSummary(float pad, float top, float right) {
     steps[2].number = L"3";
     steps[2].title = L"Type the pairing token, once";
     steps[2].detail = L"Open SolStream here to see it.";
+    steps[0].access = kAccessStepGet;
+    steps[1].access = kAccessStepOpen;
+    steps[2].access = kAccessStepToken;
     return DrawSummaryCard(steps, pad, y, right);
 }
 
@@ -1675,17 +1788,21 @@ void LayoutAndPaintSetup(HWND window) {
     const float title_h = MeasureHeight(copy.headline, g_fmt_title, width);
     Text(copy.headline, g_fmt_title, D2D1::RectF(pad, y, right, y + title_h),
          g_palette.text);
+    Spoken(kAccessHeadline, copy.headline, D2D1::RectF(pad, y, right, y + title_h));
     y += title_h;
     if (!copy.lead.empty()) {
         y += space::kSm;
         const float lead_h = MeasureHeight(copy.lead, g_fmt_body, width);
         Text(copy.lead, g_fmt_body, D2D1::RectF(pad, y, right, y + lead_h),
              g_palette.textSecondary);
+        Spoken(kAccessDetail, copy.lead, D2D1::RectF(pad, y, right, y + lead_h));
         y += lead_h;
     }
     if (g_phase == Phase::Working) {
         y += space::kLgr;
         DrawWorkingBar(pad, y, right);
+        Spoken(kAccessProgress, L"Working", D2D1::RectF(pad, y, right, y + 4.0f),
+               AccessRole::Progress);
         y += 4.0f;
     }
     if (g_phase == Phase::Failed) {
@@ -1697,6 +1814,7 @@ void LayoutAndPaintSetup(HWND window) {
         const float log_h = MeasureHeight(log, g_fmt_caption, width);
         Text(log, g_fmt_caption, D2D1::RectF(pad, y, right, y + log_h),
              g_palette.textMuted);
+        Spoken(kAccessLog, log, D2D1::RectF(pad, y, right, y + log_h));
         y += log_h;
     }
 
@@ -1741,6 +1859,10 @@ void LayoutAndPaintSetup(HWND window) {
             Text(copy.bullets[i], g_fmt_body,
                  D2D1::RectF(bullet_left, inner, right - inset, inner + bullet_h[i]),
                  g_palette.text);
+            if (kAccessBullet + (long) i <= kAccessBulletLast) {
+                Spoken(kAccessBullet + (long) i, copy.bullets[i],
+                       D2D1::RectF(bullet_left, inner, right - inset, inner + bullet_h[i]));
+            }
             inner += bullet_h[i] + space::kSm;
         }
         y += card_h;
@@ -1753,6 +1875,7 @@ void LayoutAndPaintSetup(HWND window) {
         const float label_h = LineHeight(g_fmt_body);
         Text(L"Also", g_fmt_body, D2D1::RectF(pad, y, right, y + label_h),
              g_palette.textMuted);
+        Spoken(kAccessAlso, L"Also", D2D1::RectF(pad, y, right, y + label_h));
         y += label_h;
         // The box sits on the content edge, in line with everything above it.
         // Its focus ring reaches kFocusClearance outside that, into the 24 DIP
@@ -1768,6 +1891,7 @@ void LayoutAndPaintSetup(HWND window) {
         const float where_h = MeasureHeight(where, g_fmt_caption, width);
         Text(where, g_fmt_caption, D2D1::RectF(pad, y, right, y + where_h),
              g_palette.textMuted);
+        Spoken(kAccessWhere, where, D2D1::RectF(pad, y, right, y + where_h));
         y += where_h;
         // What ticking the display box agrees to, said before the prompts
         // that follow it: a download, from whom, checked how, and the second
@@ -1784,6 +1908,7 @@ void LayoutAndPaintSetup(HWND window) {
             const float about_h = MeasureHeight(about, g_fmt_caption, width);
             Text(about, g_fmt_caption, D2D1::RectF(pad, y, right, y + about_h),
                  g_palette.textMuted);
+            Spoken(kAccessAboutDisplay, about, D2D1::RectF(pad, y, right, y + about_h));
             y += about_h;
         }
     }
@@ -1917,12 +2042,14 @@ void LayoutAndPaint(HWND window) {
     const float title_h = MeasureHeight(screen.headline, g_fmt_title, width);
     Text(screen.headline, g_fmt_title, D2D1::RectF(pad, y, right, y + title_h),
          g_palette.text);
+    Spoken(kAccessHeadline, screen.headline, D2D1::RectF(pad, y, right, y + title_h));
     y += title_h;
     if (!screen.subtitle.empty()) {
         y += space::kSm;
         const float sub_h = MeasureHeight(screen.subtitle, g_fmt_body, width);
         Text(screen.subtitle, g_fmt_body, D2D1::RectF(pad, y, right, y + sub_h),
              g_palette.textSecondary);
+        Spoken(kAccessDetail, screen.subtitle, D2D1::RectF(pad, y, right, y + sub_h));
         y += sub_h;
     }
     y += space::kLgr;
@@ -1964,12 +2091,17 @@ void LayoutAndPaint(HWND window) {
         Text(screen.what, g_fmt_headline,
              D2D1::RectF(text_left, inner, text_left + what_w, inner + what_h),
              g_palette.text);
+        Spoken(kAccessBanner,
+               screen.code.empty() ? screen.what : screen.what + L" " + screen.code,
+               D2D1::RectF(text_left, inner, right - inset, inner + what_h));
         inner += what_h;
         if (why_h > 0.0f) {
             inner += space::kXs;
             Text(screen.why, g_fmt_body,
                  D2D1::RectF(text_left, inner, right - inset, inner + why_h),
                  g_palette.textSecondary);
+            Spoken(kAccessBannerDetail, screen.why,
+                   D2D1::RectF(text_left, inner, right - inset, inner + why_h));
             inner += why_h;
         }
 
@@ -2078,6 +2210,11 @@ void LayoutAndPaint(HWND window) {
             DrawMark(value_right - value_w - space::kSm - metric::kDot / 2.0f,
                      ry + metric::kRowH / 2.0f, row.mark);
         }
+        if (kAccessRow + (long) i <= kAccessRowLast) {
+            // The whole value, though the row may end it in "…".
+            Spoken(kAccessRow + (long) i, std::wstring(row.label) + L": " + row.value,
+                   D2D1::RectF(label_left, ry, value_right, ry + metric::kRowH));
+        }
         ry += metric::kRowH;
     }
     y = list_top + list_h;
@@ -2098,6 +2235,8 @@ void LayoutAndPaint(HWND window) {
         Text(L"Your Mac asks for it once", g_fmt_body,
              D2D1::RectF(pad, y, right, y + label_h), g_palette.textMuted,
              DWRITE_TEXT_ALIGNMENT_TRAILING);
+        Spoken(kAccessTokenLabel, L"Pairing token. Your Mac asks for it once.",
+               D2D1::RectF(pad, y, right, y + label_h));
         y += label_h + space::kSm;
 
         // Copy is a secondary button beside the field, not a full-width
@@ -2119,6 +2258,7 @@ void LayoutAndPaint(HWND window) {
         } else {
             Stroke(field, metric::kRadiusField, g_palette.hairline);
         }
+        Spoken(kAccessToken, L"Pairing token", field, AccessRole::Field);
 
         // The EDIT sits inside the drawn rect, so the border is ours and never
         // the system's, and its one line of text is centred in the field.
@@ -3627,6 +3767,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                 NameTokenEdit();
                 AddTrayIcon(window);
             }
+            AccessAttach(window, g_token_edit, WM_SOLSTREAM_ACCESS);
 
             // No Mica. Solar's ground is a flat colour by design — the darkest
             // thing on screen, so the streamed application stays the brightest
@@ -3722,6 +3863,42 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         case WM_SOLSTREAM_STATUS:
             RefreshTrayTip(window);
             return 0;
+
+        case WM_GETOBJECT:
+            // Only the low half: a 32-bit client's number arrives unsigned.
+            if ((LONG) (DWORD) lparam == OBJID_CLIENT) {
+                if (const LRESULT reply = AccessObject(wparam)) {
+                    return reply;
+                }
+            }
+            break;
+
+        case WM_SOLSTREAM_ACCESS: {
+            // A screen reader's press or focus: the key's own guards, a
+            // control still on show in a window somebody can see, and then
+            // the key's own way.
+            const int id = ControlOf((long) lparam);
+            if (!IsWindowVisible(window) || (id == 0 && lparam != kAccessWindow)
+                || (id != 0 && !IsShownControl(id))) {
+                return 0;
+            }
+            if ((AccessAsk) wparam == AccessAsk::Focus) {
+                if (id != 0) {
+                    g_focus = id;
+                    g_keyboard_nav = true;
+                }
+                SetFocus(window);
+                InvalidateRect(window, nullptr, FALSE);
+            } else if ((AccessAsk) wparam == AccessAsk::Press && id != 0) {
+                Activate(window, id);
+            }
+            return 0;
+        }
+
+        case WM_SETFOCUS:
+            g_focus_came = true;
+            InvalidateRect(window, nullptr, FALSE);
+            break;
 
         case WM_SOLSTREAM_UPDATE:
             ApplyUpdateCheck(window,
@@ -3990,6 +4167,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                 LayoutAndPaintSetup(window);
             }
             EndPaint(window, &paint);
+            PublishAccess();
             return 0;
         }
 
@@ -4084,6 +4262,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             }
             RemoveTrayIcon(window);
             // Children are still alive in the parent's WM_DESTROY.
+            AccessRetire();
             UnnameTokenEdit();
             DiscardTarget();
             PostQuitMessage(0);
@@ -4147,6 +4326,7 @@ bool ShowHostWindow(WindowMode mode, bool start_hidden) {
     const wchar_t* title = mode == WindowMode::Host      ? L"SolStream"
                          : mode == WindowMode::Uninstall ? L"Remove SolStream"
                                                          : L"SolStream Setup";
+    g_window_com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     g_window = CreateWindowExW(
         0, class_name, title,
         // Not resizable: every part of this is a fixed-height card, and a
@@ -4165,6 +4345,7 @@ bool ShowHostWindow(WindowMode mode, bool start_hidden) {
         wanted.right - wanted.left, wanted.bottom - wanted.top,
         nullptr, nullptr, wc.hInstance, nullptr);
     if (!g_window) {
+        ReleaseWindowCom();
         return false;
     }
     // Let through from programs with fewer rights. A host started as
@@ -4307,6 +4488,7 @@ int RunHostWindowLoop() {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    ReleaseWindowCom();
     return (int) message.wParam;
 }
 

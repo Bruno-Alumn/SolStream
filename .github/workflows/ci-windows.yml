@@ -99,6 +99,16 @@ jobs:
           path: stream-test
           if-no-files-found: ignore
 
+      # The setup, uninstall and host windows, found and used through UI
+      # Automation and MSAA as Narrator and NVDA do, and closed while they are
+      # being read. It never presses Install; see tests/windows/access_test.py.
+      - name: Install the window test's needs
+        run: python -m pip install --quiet --disable-pip-version-check -r tests/windows/requirements.txt
+      - name: Use the windows as a screen reader does
+        run: |
+          $version = Get-Content VERSION -TotalCount 1
+          python tests/windows/access_test.py --exe "dist\SolStreamSetup-$version.exe"
+
   windows-cross:
     name: Windows host (mingw syntax check)
     runs-on: ubuntu-latest
