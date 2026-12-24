@@ -278,7 +278,8 @@ Once the token is proved the agent also pushes lines nobody asked for.
 `{"type":"windowsChanged"}` says the set of windows the picker lists has changed,
 and the Mac asks for `windows` again, reusing the `apps` list it has. `{"type":"closed","id":N}` says
 a window the Mac is managing is gone. `{"type":"occluded","id":N,"by":"…"}` says
-something now covers one, and `by` is empty once it is clear.
+something now covers one, and `by` is empty once it is clear, or once the window
+is itself minimised or hidden: `window` says which.
 `{"type":"cursor","shape":"arrow","reportsHidden":1}` carries the pointer's shape,
 or `"hidden"` while an application has taken the cursor off the screen.
 

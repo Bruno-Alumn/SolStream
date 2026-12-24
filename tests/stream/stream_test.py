@@ -19,6 +19,7 @@ clipboard, so run it on a machine kept for tests, with no other host running.
 
 import argparse
 import base64
+import ctypes
 import hashlib
 import hmac
 import json
@@ -110,6 +111,7 @@ class Control:
         self.socket = socket.create_connection((address, CONTROL_PORT), timeout=20)
         self.buffer = b""
         self.to_host = self.from_host = None
+        self.covered = []
         self.hello = self.read()
 
     def close(self):
@@ -151,6 +153,8 @@ class Control:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             answer = self.read()
+            if answer.get("type") == "occluded":
+                self.covered.append(answer["by"])
             if answer.get("type") in (reply, "error"):
                 return answer
         raise Failed(f"no {reply} reply to {message.get('cmd')}")
@@ -472,6 +476,34 @@ def picker_icons(control, window):
     check(sum(took) < 10, "and soon enough")
 
 
+def minimised(control, window):
+    """A streamed window minimised on the PC is covered by nothing."""
+    print("Minimised", flush=True)
+    show, this = ctypes.windll.user32.ShowWindow, {"id": window["id"]}
+    check(control.ask({"cmd": "lock", "on": 1, **this}, "locked").get("ok"),
+          "the host takes charge of the window")
+
+    def watched(seconds):
+        """What the window's replies say of it over that long, the last of them."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            status = control.ask({"cmd": "window", **this}, "window")
+            time.sleep(0.1)
+        return status
+
+    try:
+        watched(2)
+        print("  covered by, before:", control.covered, flush=True)
+        control.covered.clear()
+        show(window["id"], 6)  # SW_MINIMIZE
+        check(watched(3).get("minimized") is True, "its status says it is minimised")
+        check(not any(control.covered), f"and nothing is said to be in front: {control.covered}")
+        show(window["id"], 9)  # SW_RESTORE
+        check(watched(2).get("minimized") is False, "and that it is back")
+    finally:
+        control.ask({"cmd": "lock", "on": 0, **this}, "locked")
+
+
 def test(host_exe, address, token, artifacts):
     print("Pairing", flush=True)
     stranger = Control(address, token)
@@ -605,6 +637,7 @@ def test(host_exe, address, token, artifacts):
     check(True, "asked for sound, it says the PC has nothing to play it on")
     print("  stats:", control.ask({"cmd": "media", "op": "stats"}, "media").get("stats"))
     control.ask({"cmd": "media", "op": "stop"}, "media")
+    minimised(control, window)
     control.close()
 
 

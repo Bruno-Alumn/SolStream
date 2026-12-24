@@ -257,6 +257,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// the common case, and a host stuck on a slow request must not have a
     /// queue of these building up behind it. Nor asked while a launch is out:
     /// it would only be answered once the launch is, and the push still comes.
+    ///
+    /// The same answer says whether the window is on the PC's screen at all,
+    /// and while it is not the next is a second away; see `OffScreenWatch`.
     private func startWatchingForExit() {
         let timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             guard let self, !self.isClosing, !self.statusInFlight,
@@ -275,6 +278,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                         // instead -- Steam, Discord -- and nothing is left to show.
                         self.hostWindowClosed(noticedBy: "quit to the notification area")
                     } else if status.isAlive {
+                        self.reportOffScreen(status)
                         self.reportOcclusion(status)
                         self.adoptCaption(status.captionInset)
                     } else {
@@ -572,6 +576,23 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     private func repositionOwned() {
         ownedWindows.forEach { $0.reposition() }
+    }
+
+    private var offScreen = OffScreenWatch()
+
+    /// Say when the streamed window is minimised or hidden on the PC, and stop
+    /// once it is back.
+    private func reportOffScreen(_ status: RemoteWindowStatus) {
+        guard !isClosing else { return }
+        let before = offScreen.said
+        if offScreen.take(status, placed: lastPlacement != nil) {
+            // The timer goes on at its own pace from there.
+            lifeTimer?.fireDate = Date(timeIntervalSinceNow: 1)
+        }
+        guard offScreen.said != before else { return }
+        Log.info("[window] \"\(window?.title ?? "")\" is "
+                 + (offScreen.said.map { "\($0) on the PC" } ?? "back on the PC's screen"))
+        applySubtitle()
     }
 
     /// Whether the last poll said something was covering the host window, so
@@ -2099,7 +2120,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     private func applySubtitle() {
         // Not "in front" while a dialog is shown over it: what covers the
         // picture on the PC is, most likely, that dialog, there to be seen.
-        window?.subtitle = Self.subtitle(inputBlocked: inputBlocked,
+        window?.subtitle = Self.subtitle(inputBlocked: inputBlocked, offScreen: offScreen.said,
                                          occludedBy: ownedWindows.isEmpty ? occludedBy : nil)
     }
 
@@ -2107,9 +2128,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// sits in a right-hand accessory, so a long subtitle runs under the pill
     /// on a narrow window instead of being truncated clear of it. Input
     /// blocked first: it is why nothing works, where a window in front only
-    /// covers part of the picture.
-    static func subtitle(inputBlocked: String?, occludedBy: String?) -> String {
+    /// covers part of the picture. Minimised or hidden before in front: a host
+    /// from before it knew the difference names the desktop, "Program Manager",
+    /// as covering a window that is not there.
+    static func subtitle(inputBlocked: String?, offScreen: OffScreenWatch.Reason?,
+                         occludedBy: String?) -> String {
         if let inputBlocked, !inputBlocked.isEmpty { return "⚠ \(inputBlocked)" }
+        if let offScreen { return "⚠ \(offScreen.words)" }
         if let occludedBy, !occludedBy.isEmpty { return "⚠ \(occludedBy) in front" }
         return ""
     }

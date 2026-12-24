@@ -76,6 +76,7 @@
 #include "foreground.h"
 #include "full_screen.h"
 #include "mouse_fence.h"
+#include "occlusion.h"
 #include "agent_rules.h"
 #include "tailscale.h"
 #include "transfer.h"
@@ -3876,18 +3877,8 @@ void RescueStrandedWindows() {
     }
 }
 
-/// What the agent last told the Mac was covering each streamed window, and how
-/// long the current answer has held. Watcher thread only.
-struct OcclusionState {
-    HWND reported = nullptr;   // what the Mac has been told about
-    HWND candidate = nullptr;  // what the last sample saw
-    int stable_ticks = 0;
-    /// The tenancy this is about. A slot handed to another window between two
-    /// ticks -- Switch App -- kept what the last one had been told, and the new
-    /// one, covered by the same dialog on the same tile, was never said to be.
-    uint64_t generation = 0;
-};
-OcclusionState g_occlusion[kMaxLocks];
+/// One for each slot of g_locks. Watcher thread only.
+solstream::OcclusionState g_occlusion[kMaxLocks];
 
 /// Say when a window belonging to something else is sitting on top of the one
 /// being streamed.
@@ -3915,6 +3906,9 @@ OcclusionState g_occlusion[kMaxLocks];
 /// windows, and every one of them would otherwise be reported as something
 /// covering the application — which, to the person who just opened the menu, it
 /// plainly is not.
+///
+/// Nor is anything an occluder of a window that is not on the screen itself:
+/// see CanBeCovered.
 void ReportOcclusion() {
     for (int i = 0; i < kMaxLocks; ++i) {
         HWND window = nullptr;
@@ -3930,11 +3924,11 @@ void ReportOcclusion() {
         }
         LeaveCriticalSection(&g_lock_cs);
         if (!window) {
-            g_occlusion[i] = OcclusionState{};
+            g_occlusion[i] = solstream::OcclusionState{};
             continue;
         }
         if (g_occlusion[i].generation != generation) {
-            g_occlusion[i] = OcclusionState{};
+            g_occlusion[i] = solstream::OcclusionState{};
             g_occlusion[i].generation = generation;
         }
 
@@ -3954,7 +3948,12 @@ void ReportOcclusion() {
         };
 
         HWND found = nullptr;
+        const bool there = solstream::CanBeCovered(IsWindowVisible(window) != FALSE,
+                                                   IsIconic(window) != FALSE);
         for (const POINT& point : samples) {
+            if (!there) {
+                break;
+            }
             HWND hit = WindowFromPoint(point);
             if (!hit) {
                 continue;
@@ -3972,21 +3971,9 @@ void ReportOcclusion() {
             break;
         }
 
-        // Hold an answer for a few ticks before believing it. The watcher runs
-        // every 120ms and a window being dragged across the screen is not worth
-        // a message in each direction.
-        if (found == g_occlusion[i].candidate) {
-            if (g_occlusion[i].stable_ticks < 100) {
-                ++g_occlusion[i].stable_ticks;
-            }
-        } else {
-            g_occlusion[i].candidate = found;
-            g_occlusion[i].stable_ticks = 0;
-        }
-        if (g_occlusion[i].stable_ticks < 4 || found == g_occlusion[i].reported) {
+        if (!solstream::NextOcclusion(g_occlusion[i], found)) {
             continue;
         }
-        g_occlusion[i].reported = found;
 
         // Read wide and converted, because the title goes to the Mac: the ANSI
         // calls answer in the PC's code page, and a French "Sécurité Windows"
@@ -4005,7 +3992,9 @@ void ReportOcclusion() {
             Log("[occlusion] [%s] \"%s\" is on top of the streamed window",
                 cls.empty() ? "?" : cls.c_str(), title.empty() ? "(untitled)" : title.c_str());
         } else {
-            Log("[occlusion] the streamed window is clear again");
+            Log("[occlusion] %s", there ? "the streamed window is clear again"
+                                        : "the streamed window is minimised or hidden, so "
+                                          "nothing is on top of it");
         }
 
         // Empty means "nothing is on top any more", and it has to stay empty
