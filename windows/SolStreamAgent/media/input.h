@@ -28,7 +28,6 @@
 
 #include <windows.h>
 
-#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -94,13 +93,13 @@ public:
     /// for the log line -- while the receive thread is writing them. Plain
     /// integers here would be a data race in the language's terms, not merely a
     /// number that may be a datagram out of date.
-    uint32_t Acknowledged() const { return acked_.load(); }
-    uint64_t Applied() const { return applied_.load(); }
-    uint64_t Duplicates() const { return duplicates_.load(); }
+    uint32_t Acknowledged() const { return walk_.Acknowledged(); }
+    uint64_t Applied() const { return walk_.Applied(); }
+    uint64_t Duplicates() const { return walk_.Duplicates(); }
     /// Events that were recorded as seen without having been applied: a body
     /// too short for its kind, a kind this host does not know, or a SendInput
     /// that Windows refused -- typically because an elevated window has focus.
-    uint64_t Failed() const { return failed_.load(); }
+    uint64_t Failed() const { return walk_.Failed(); }
 
     /// Release everything currently held. Called when the session ends, because
     /// a client that disappears mid-drag otherwise leaves the host's mouse
@@ -136,29 +135,10 @@ private:
     mutable std::mutex targetLock_;
     InputTarget target_;
 
-    std::atomic<uint32_t> acked_{0};
-    std::atomic<uint64_t> applied_{0};
-    std::atomic<uint64_t> duplicates_{0};
-    std::atomic<uint64_t> failed_{0};
-
-    /// A 1024-slot window of sequence numbers already applied: the replay
-    /// window a layer below, for the same reason -- repeats must be free, and
-    /// an event must never be applied twice. Only the receive thread touches
-    /// it; Reset runs with that thread joined.
-    ///
-    /// The 32-bit sequence is compared as a plain number here, in the
-    /// acknowledgement and in keys.h, with no wrap handling, and that is a
-    /// bound rather than an oversight: the Mac spends one sequence per event and
-    /// starts again at 1 every session, so wrapping takes 2^32 events in one
-    /// unbroken session -- 49 days of a thousand events a second, and the Mac
-    /// sends far fewer. Past it, input would stop until the next session.
-    smt::ReplayWindow seen_;
-    /// The lowest sequence the Mac may still send: see Apply. Receive thread.
-    uint32_t floor_ = 0;
-    static constexpr unsigned char kInputFloorFlag = 0x01;
-    /// Each key's and button's newest event applied, so an older one that
-    /// arrives after it is passed over. See keys.h; cleared with the above.
-    HoldOrder holdOrder_;
+    /// Which events are new, which are repeats, and what is acknowledged. See
+    /// keys.h. Applied to by the receive thread; Reset runs with that thread
+    /// joined.
+    InputWalk walk_;
 
     /// Note a key going down or up, so ReleaseAll can let go of it.
     void TrackKey(uint32_t key, bool down);

@@ -14,6 +14,8 @@ on:
       # UpdaterTests reads the test vector, and the production key out of the
       # contract.
       - 'tests/update-vector/**'
+      # InputBatchTests reads the datagram the host's test reads.
+      - 'tests/input-vector/**'
       - 'docs/updates.md'
       - '.github/workflows/ci-macos.yml'
   pull_request:
@@ -26,6 +28,8 @@ on:
       # UpdaterTests reads the test vector, and the production key out of the
       # contract.
       - 'tests/update-vector/**'
+      # InputBatchTests reads the datagram the host's test reads.
+      - 'tests/input-vector/**'
       - 'docs/updates.md'
       - '.github/workflows/ci-macos.yml'
   workflow_dispatch:
