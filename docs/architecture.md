@@ -154,5 +154,6 @@ and crops, which is what lets several windows share one encoder.
 | Input | lands within a pixel of where it was aimed |
 | Sustained frame rate | **49 fps at 3600×2338**, capture-bound; the encoder and transport kept up with all of it |
 | Swap-chain applications | WGC sees them, per-window and per-display alike — not black rectangles |
+| A whole stream, on every change to the host | `tests/stream/stream_test.py`, on CI's Windows Server 2022: software H.264 at 1024×768, no sound |
 | Behaviour under real loss | **unmeasured**; no recovery tier has been exercised |
 | Windows 10, AMD, Intel | **untested**; every figure here is one RTX 4070 SUPER on Windows 11 |

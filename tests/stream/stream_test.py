@@ -1,0 +1,496 @@
+"""Stream from a real SolStream host and check what arrives.
+
+    python stream_test.py --host-exe path\\to\\SolStreamAgent.exe
+
+Runs on a Windows desktop: starts the host, connects as a Mac does, and checks
+the token, the encrypted channel, the picture (decoded, and the right colour in
+the right place), the keys and the click that go back, the clipboard, a file
+sent over, that the PC is kept awake, and that a second stream opens after the
+first, in packets that fit a Tailscale-sized link. Written from docs/transport-smt1.md and the host's README rather than
+from either program's code, so a change that breaks the wire breaks this.
+
+Needs `cryptography` and `av`. It uses the account's own SolStream token and
+clipboard, so run it on a machine kept for tests, with no other host running.
+"""
+
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+import av
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+CONTROL_PORT = 47630
+LOOPBACK_MTU = 4294967295  # what Windows gives it
+TARGET_COLOUR = (0xC8, 0x1E, 0x5A)
+PING, PONG, VIDEO, INPUT, FEEDBACK, HOST_STAT, BYE = 0x01, 0x02, 0x10, 0x30, 0x40, 0x41, 0x50
+
+
+class Failed(Exception):
+    pass
+
+
+def check(condition, what):
+    if not condition:
+        raise Failed(what)
+    print(f"  ok: {what}", flush=True)
+
+
+# ── Keys and records ─────────────────────────────────────────────────────────
+
+def hmac256(key, data):
+    return hmac.new(key, data, hashlib.sha256).digest()
+
+
+def hkdf_expand(prk, info, length):
+    out, block, counter = b"", b"", 1
+    while len(out) < length:
+        block = hmac256(prk, block + info + bytes([counter]))
+        out += block
+        counter += 1
+    return out[:length]
+
+
+class KeyPair:
+    def __init__(self):
+        self.private = ec.generate_private_key(ec.SECP256R1())
+        self.point = self.private.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+    def agree(self, point):
+        peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+        return self.private.exchange(ec.ECDH(), peer)
+
+
+class Direction:
+    """One direction's key: eight clear bytes, AES-256-GCM, the tag last."""
+
+    def __init__(self, key, fixed, tag):
+        self.aead, self.fixed, self.tag, self.counter = AESGCM(key), fixed, tag, 0
+
+    def seal(self, plaintext):
+        header = bytes([0x10, self.tag]) + self.counter.to_bytes(6, "big")
+        self.counter += 1
+        return header + self.aead.encrypt(self.fixed + header[2:], plaintext, header)
+
+    def open(self, record):
+        header = record[:8]
+        if header[0] != 0x10 or header[1] != self.tag:
+            raise InvalidTag
+        return (int.from_bytes(header[2:], "big"),
+                self.aead.decrypt(self.fixed + header[2:], record[8:], header))
+
+
+# ── The control channel ──────────────────────────────────────────────────────
+
+class Control:
+    def __init__(self, address, token):
+        self.token = bytes.fromhex(token)
+        self.socket = socket.create_connection((address, CONTROL_PORT), timeout=20)
+        self.buffer = b""
+        self.to_host = self.from_host = None
+        self.hello = self.read()
+
+    def close(self):
+        self.socket.close()
+
+    def _need(self, enough):
+        while not enough():
+            data = self.socket.recv(65536)
+            if not data:
+                raise Failed("the host closed the control connection")
+            self.buffer += data
+
+    def read(self):
+        if self.from_host is None:
+            self._need(lambda: b"\n" in self.buffer)
+            line, self.buffer = self.buffer.split(b"\n", 1)
+            return json.loads(line)
+        self._need(lambda: len(self.buffer) >= 4)
+        size = int.from_bytes(self.buffer[:4], "big")
+        self._need(lambda: len(self.buffer) >= 4 + size)
+        record, self.buffer = self.buffer[4:4 + size], self.buffer[4 + size:]
+        counter, plaintext = self.from_host.open(record)
+        if counter != self.from_host.counter:
+            raise Failed(f"record {counter} arrived where {self.from_host.counter} was due")
+        self.from_host.counter += 1
+        return json.loads(plaintext)
+
+    def send(self, message):
+        data = json.dumps(message).encode()
+        if self.to_host is None:
+            self.socket.sendall(data + b"\n")
+        else:
+            record = self.to_host.seal(data)
+            self.socket.sendall(len(record).to_bytes(4, "big") + record)
+
+    def ask(self, message, reply):
+        """Send a command and return its reply, passing over what the host pushes."""
+        self.send(message)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            answer = self.read()
+            if answer.get("type") in (reply, "error"):
+                return answer
+        raise Failed(f"no {reply} reply to {message.get('cmd')}")
+
+    def authenticate(self, token=None):
+        token = self.token if token is None else token
+        challenge, cnonce, pair = self.hello["challenge"], os.urandom(32), KeyPair()
+        proof = hmac256(token, b"SolStream agent auth v2" + bytes.fromhex(challenge) + cnonce)
+        answer = self.ask({"cmd": "auth", "proof": proof.hex(), "cnonce": cnonce.hex(),
+                           "channelCrypto": 2, "cpub": pair.point.hex()}, "auth")
+        if not answer.get("ok"):
+            return answer
+        hpub = bytes.fromhex(answer["hpub"])
+        salt = hashlib.sha256(b"SolStream channel v2" + challenge.encode()
+                              + cnonce.hex().encode() + pair.point + hpub).digest()
+        keys = hkdf_expand(hmac256(salt, pair.agree(hpub) + token),
+                           b"SolStream channel keys v2", 100)
+        check(keys[76:88].hex() == answer["hauth"], "the host proves it holds the token too")
+        self.from_host = Direction(keys[0:32], keys[64:70], keys[75])
+        self.to_host = Direction(keys[32:64], keys[70:76], keys[75])
+        return answer
+
+
+# ── The stream ───────────────────────────────────────────────────────────────
+
+class Stream:
+    def __init__(self, control, address, display, **options):
+        pair, cnonce = KeyPair(), os.urandom(32)
+        answer = control.ask({"cmd": "media", "op": "open", "cpub": pair.point.hex(),
+                              "cnonce": cnonce.hex(), "display": display,
+                              "udpToChannel": 1, **options}, "media")
+        print("  media open:", {k: v for k, v in answer.items()
+                                if k not in ("hpub", "hnonce", "hauth")}, flush=True)
+        check(answer.get("ok") and answer.get("streaming") is True, "the stream opens")
+        self.answer = answer
+        hpub, hnonce = bytes.fromhex(answer["hpub"]), bytes.fromhex(answer["hnonce"])
+        transcript = hashlib.sha256(b"SMT/1" + pair.point + hpub + cnonce + hnonce
+                                    + int(answer["hcount"]).to_bytes(8, "big")).digest()
+        keys = hkdf_expand(hmac256(transcript, pair.agree(hpub) + control.token),
+                           b"SMT/1 keys v1\x00\x00" + transcript, 108)
+        check(keys[80:92].hex() == answer["hauth"], "both ends derive the same media keys")
+        self.from_host = Direction(keys[0:32], keys[64:70], keys[79])
+        self.to_host = Direction(keys[32:64], keys[70:76], keys[79])
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
+        self.socket.connect((address, answer["hport"]))
+        self.socket.settimeout(0.05)
+        self.decoder = av.CodecContext.create(answer.get("videoCodec", "h264"), "r")
+        self.parts, self.pictures, self.decoded, self.image = {}, 0, 0, None
+        self.first_is_key = None
+        self.pongs, self.acknowledged, self.sequence, self.largest = 0, 0, 0, 0
+        self.said_goodbye = False
+        self.last_ping = 0.0
+        self.last_frame = 0
+        self.pending = []
+
+    def _packet(self, plaintext):
+        self.socket.send(self.to_host.seal(plaintext))
+
+    def _video(self, body):
+        flags, frame, offset = body[1], int.from_bytes(body[4:8], "big"), \
+            int.from_bytes(body[8:11], "big")
+        held = self.parts.setdefault(frame, {"parts": {}, "end": None, "flags": flags})
+        held["parts"][offset] = body[16:]
+        if flags & 0x04:
+            held["end"] = offset + len(body) - 16
+        if held["end"] is None or sum(map(len, held["parts"].values())) != held["end"]:
+            return
+        data = b"".join(part for _, part in sorted(held["parts"].items()))
+        del self.parts[frame]
+        self.pictures += 1
+        self.last_frame = max(self.last_frame, frame)
+        if self.first_is_key is None:
+            self.first_is_key = bool(flags & 0x08)
+        for image in self.decoder.decode(av.Packet(data)):
+            self.decoded += 1
+            self.image = image
+
+    def run(self, until, seconds, what):
+        """Receive until `until()` holds; failing with `what` when it never does."""
+        deadline = time.monotonic() + seconds
+        while not until():
+            now = time.monotonic()
+            if now > deadline:
+                raise Failed(f"{what} (after {seconds} s: {self.pictures} pictures, "
+                             f"{self.decoded} decoded, {len(self.parts)} incomplete, "
+                             f"{self.pongs} pongs, input acknowledged to {self.acknowledged})")
+            if now - self.last_ping > 0.1:
+                self.last_ping = now
+                self._packet(bytes([PING]) + struct.pack(">Q", int(now * 1e6)))
+                want_key = 0x01 if self.pictures == 0 else 0
+                self._packet(bytes([FEEDBACK, want_key, 0, 0])
+                             + struct.pack(">IIII", self.last_frame, 0, 0, 0))
+                self._repeat_input()
+            try:
+                datagram = self.socket.recv(2048)
+            except (TimeoutError, ConnectionResetError):
+                continue
+            self.largest = max(self.largest, len(datagram))
+            _, body = self.from_host.open(datagram)
+            if body[0] == VIDEO:
+                self._video(body)
+            elif body[0] == PONG:
+                self.pongs += 1
+            elif body[0] == HOST_STAT:
+                self.acknowledged = int.from_bytes(body[4:8], "big")
+                self.pending = [e for e in self.pending if e[0] > self.acknowledged]
+            elif body[0] == BYE:
+                self.said_goodbye = True
+
+    # Input: sequence, kind, length, body; repeated until acknowledged.
+
+    def _repeat_input(self):
+        if self.pending:
+            self._packet(bytes([INPUT, len(self.pending), 0, 0])
+                         + b"".join(event for _, event in self.pending))
+
+    def input(self, kind, body):
+        self.sequence += 1
+        self.pending.append((self.sequence,
+                             struct.pack(">IBB", self.sequence, kind, len(body)) + body))
+
+    def move(self, x, y):
+        self.input(1, struct.pack(">HH", x, y))
+
+    def button(self, down):
+        self.input(3, bytes([1, down]))
+
+    def key(self, scan, modifiers=0, character=""):
+        self.input(8, struct.pack(">HBB", scan, 1, modifiers) + character.encode("utf-16-be"))
+        self.input(8, struct.pack(">HBB", scan, 0, modifiers))
+
+    def chord(self, scan, letter=""):
+        """Ctrl and a key: by its position, or by the letter it is on the Mac."""
+        control, modifiers = 0x1D, 0x02 | (0x20 if letter else 0)
+        self.input(8, struct.pack(">HBB", control, 1, 0x02))
+        self.key(scan, modifiers, letter)
+        self.input(8, struct.pack(">HBB", control, 0, 0))
+
+    def settle(self, what):
+        self.run(lambda: self.acknowledged >= self.sequence, 10, what)
+
+
+# ── The test ─────────────────────────────────────────────────────────────────
+
+def target_window(control):
+    for window in control.ask({"cmd": "windows"}, "windows")["windows"]:
+        if window["title"].startswith("SolStreamTest"):
+            return window
+    return None
+
+
+def pixel(image, x, y):
+    # BT.709 by name: the decoder assumes BT.601 otherwise, and reds shift.
+    rgb = image.to_ndarray(format="rgb24", src_colorspace="ITU709", dst_colorspace="ITU709")
+    return tuple(int(v) for v in rgb[y][x])
+
+
+def close_to(colour, wanted, tolerance=12):
+    return all(abs(a - b) <= tolerance for a, b in zip(colour, wanted))
+
+
+def loopback_mtu(size):
+    """Set the loopback interface's MTU; False without administrator rights."""
+    return subprocess.run(["netsh", "interface", "ipv4", "set", "subinterface",
+                           "Loopback Pseudo-Interface 1", f"mtu={size}", "store=active"],
+                          capture_output=True).returncode == 0
+
+
+def awake_requests():
+    """`powercfg /requests`, which needs administrator rights."""
+    done = subprocess.run(["powercfg", "/requests"], capture_output=True, text=True)
+    return done.stdout if done.returncode == 0 else None
+
+
+def test(host_exe, address, token, artifacts):
+    print("Pairing", flush=True)
+    stranger = Control(address, token)
+    check(stranger.hello.get("needsAuth") is True, "the host asks for the token")
+    refused = stranger.ask({"cmd": "windows"}, "windows")
+    check(refused.get("type") == "error", "it lists no windows without it")
+    wrong = stranger.authenticate(os.urandom(16))
+    check(wrong.get("ok") is False, "it refuses a wrong token")
+    stranger.close()
+    time.sleep(1)
+
+    control = Control(address, token)
+    check(control.authenticate().get("ok") is True, "it takes the right one")
+    displays = control.ask({"cmd": "displays"}, "displays")["displays"]
+    print("  displays:", displays, flush=True)
+    display = next((d for d in displays if d.get("primary")), displays[0])
+    deadline = time.monotonic() + 20
+    while (window := target_window(control)) is None:
+        if time.monotonic() > deadline:
+            raise Failed("the test window is not in the host's list")
+        time.sleep(0.5)
+    print("  window:", window, flush=True)
+
+    print("Picture", flush=True)
+    stream = Stream(control, address, display["name"], fps=30, bitrate=8000000,
+                    audio=0, videoCodecs="hevc,h264")
+    try:
+        stream.run(lambda: stream.decoded >= 60, 40, "60 pictures never arrived")
+        check(stream.first_is_key, "the first picture is one decoding can start from")
+        check(stream.largest <= 1472, "no datagram is larger than an Ethernet packet holds")
+        image = stream.image
+        x = (window["x"] - display["x"] + 50) * image.width // display["w"]
+        y = (window["y"] - display["y"] + 50) * image.height // display["h"]
+        image.to_image().save(artifacts / "stream.png")
+        seen = pixel(image, x, y)
+        check(close_to(seen, TARGET_COLOUR), f"the window is in the picture: {seen} at {x},{y}")
+        check(stream.pongs > 0, "the host answers pings")
+
+        requests = awake_requests()
+        if requests is None:
+            print("  skipped: powercfg needs administrator rights", flush=True)
+        else:
+            check("SolStream" in requests, "the PC is kept awake while it streams")
+
+        print("Input", flush=True)
+        control.ask({"cmd": "focus", "id": window["id"]}, "focused")
+        stream.move((window["x"] - display["x"] + 50) * 65535 // display["w"],
+                    (window["y"] - display["y"] + 50) * 65535 // display["h"])
+        stream.button(1)
+        stream.button(0)
+        stream.settle("the click was never acknowledged")
+        check(stream.answer.get("scancodes", 0) >= 3, "the host takes a shortcut's letter")
+        typed = []
+
+        def expect(what, name):
+            typed.append(name)
+            wanted, title = "SolStreamTest " + " ".join(typed), ""
+            stream.settle(f"{what}: never acknowledged")
+            deadline = time.monotonic() + 5
+            while title != wanted and time.monotonic() < deadline:
+                found = target_window(control)
+                title = found["title"] if found else ""
+                stream.run(lambda: True, 1, "")
+                time.sleep(0.05)
+            check(title == wanted, f"{what}: {title!r}")
+
+        # Scan codes: A 1E, Q 10, C 2E, F8 42, F9 43, F11 57.
+        stream.key(0x1E, character="a")
+        expect("a letter", "a")
+        stream.key(0x10, character="z")
+        expect("a character another key makes here", "z")
+        stream.chord(0x2E)
+        expect("Ctrl+C by position", "ctrl+c")
+        stream.chord(0x10, "a")
+        expect("a French Mac's Command-A on a US PC", "ctrl+a")
+        stream.key(0x43)
+        expect("the PC goes over to a French keyboard", "F9")
+        stream.chord(0x1E)
+        expect("by position, a US Mac's Command-A is Ctrl+Q there", "ctrl+q")
+        stream.chord(0x1E, "a")
+        expect("with its letter it is Ctrl+A", "ctrl+a")
+        stream.key(0x57)
+        expect("the PC goes over to a Russian keyboard", "F11")
+        stream.chord(0x2E)
+        expect("Ctrl+C by position there", "ctrl+c")
+        stream.chord(0x2E, "c")
+        expect("Command-C where the layout has no C", "ctrl+c")
+        stream.key(0x42)
+        expect("and back", "F8")
+
+        print("Clipboard and files", flush=True)
+        text = f"héllo {time.time()}"
+        check(control.ask({"cmd": "clipboard", "text": text}, "clipboard").get("ok"),
+              "the clipboard takes text")
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(back.get("text") == text, "and gives the same text back")
+        data = os.urandom(5000)
+        sent = control.ask({"cmd": "upload", "name": "SolStream cafe\u0301 \u1112\u1161\u11ab.bin", "offset": 0,
+                            "total": len(data), "data": base64.b64encode(data).decode()},
+                           "upload")
+        path = pathlib.Path(sent.get("path", ""))
+        check(sent.get("done") and path.read_bytes() == data, "a file arrives whole")
+        composed = path.stem.startswith("SolStream caf\u00e9 \ud55c")
+        path.unlink()
+        check(composed, f"under its name as Windows writes it: {path.name!a}")
+    finally:
+        control.ask({"cmd": "media", "op": "stop"}, "media")
+
+    print("Again", flush=True)
+    requests = awake_requests()
+    if requests is not None:
+        check("SolStream" not in requests, "the PC may sleep again once it stops")
+    small = loopback_mtu(1280)
+    try:
+        second = Stream(control, address, display["name"], fps=60, audio=0)
+        second.run(lambda: second.decoded >= 10, 40, "a second stream gave no picture")
+    finally:
+        loopback_mtu(LOOPBACK_MTU)
+    if small:
+        check(second.largest == 1280 - 28,
+              f"a 1280-byte link gets packets that fill it and fit: {second.largest + 28}")
+    else:
+        print("  skipped: the MTU needs administrator rights", flush=True)
+    check(second.answer.get("videoCodec") == "h264", "a Mac that names no codec gets H.264")
+    second.run(lambda: second.pongs > 5, 10, "no pongs")
+    print("  stats:", control.ask({"cmd": "media", "op": "stats"}, "media").get("stats"))
+    control.ask({"cmd": "media", "op": "stop"}, "media")
+    control.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host-exe", required=True)
+    parser.add_argument("--artifacts", default=".", type=pathlib.Path)
+    options = parser.parse_args()
+    options.artifacts.mkdir(parents=True, exist_ok=True)
+
+    token = subprocess.run([options.host_exe, "--print-token"], capture_output=True,
+                           text=True, check=True).stdout.strip()
+    here = pathlib.Path(__file__).resolve().parent
+    # Port 47630 on every address, so the token is asked for as it is of a Mac.
+    host = subprocess.Popen([options.host_exe, "--headless", "--listen-all"],
+                            stdout=open(options.artifacts / "host.txt", "wb"),
+                            stderr=subprocess.STDOUT)
+    target = subprocess.Popen([sys.executable, str(here / "target.py"),
+                               str(options.artifacts / "keys.txt")])
+    failure = None
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", CONTROL_PORT), timeout=2).close()
+                break
+            except OSError:
+                if host.poll() is not None or time.monotonic() > deadline:
+                    raise Failed(f"the host is not listening (exit code {host.poll()})")
+                time.sleep(0.5)
+        time.sleep(1)
+        test(options.host_exe, "127.0.0.1", token, options.artifacts)
+        check(host.poll() is None, "the host is still running")
+    except Failed as error:
+        failure = str(error)
+    finally:
+        target.kill()
+        host.kill()
+        host.wait()
+    if failure:
+        print(f"FAILED: {failure}", flush=True)
+        print((options.artifacts / "keys.txt").read_text(errors="replace")[-3000:])
+        print((options.artifacts / "host.txt").read_text(errors="replace")[-12000:])
+        return 1
+    print("Everything arrived.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

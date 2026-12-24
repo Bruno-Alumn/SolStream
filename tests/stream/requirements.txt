@@ -1,0 +1,7 @@
+# What stream_test.py needs. Pinned: a new release of one should not fail a build.
+av==19.1.0
+cffi==2.1.1
+cryptography==51.0.1
+numpy==2.5.5
+pillow==13.0.0
+pycparser==3.12

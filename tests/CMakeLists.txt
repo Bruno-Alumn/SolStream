@@ -12,9 +12,11 @@
 # tree look as though a C++ suite exists to be run.
 #
 # Most tests are the Swift ones in macos/SolStreamClient/Tests/SolStreamClientTests,
-# run with `swift test`. Beyond the updater, the Windows side is verified by
-# running it, which docs/architecture.md is honest about under "What is
-# measured, and what is not".
+# run with `swift test`. Beyond the updater, stream/stream_test.py streams from
+# the built host on CI's Windows runner and checks what arrives; what that
+# cannot reach -- a graphics card's encoder, sound, a real network -- is
+# verified by running it, which docs/architecture.md is honest about under
+# "What is measured, and what is not".
 #
 # This file stays behind as a comment rather than being deleted because the
 # top-level CMakeLists.txt still does add_subdirectory(tests) inside

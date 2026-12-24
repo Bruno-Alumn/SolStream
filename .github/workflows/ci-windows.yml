@@ -45,6 +45,20 @@ jobs:
         # What release.yml runs: the MSVC build, then the setup under its
         # release name, refused if its version block disagrees with VERSION.
         run: ./scripts/package-windows.ps1
+      - name: Check that Media Foundation is loaded late
+        # Windows N and KN come without it, and an ordinary import of a DLL that
+        # is not there stops the program before it can say so.
+        run: |
+          $version = Get-Content VERSION -TotalCount 1
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          $imports = & $dumpbin /nologo /imports "dist\SolStreamSetup-$version.exe"
+          $late = ($imports | Select-String 'delay load imports').LineNumber
+          $found = @($imports | Select-String '^\s+(mf\w*|mfplat)\.dll\s*$')
+          $found | ForEach-Object { "$($_.LineNumber): $($_.Line.Trim()) (delayed from line $late)" }
+          if (-not $late -or $found.Count -ne 1 -or $found[0].LineNumber -lt $late) {
+              throw "mfplat.dll must be the only Media Foundation import, and a delayed one"
+          }
       - name: Check update signatures with the built setup
         # The host is its own updater; this is the contract's CLI
         # (docs/updates.md) run against the test vector, on the setup under its
@@ -65,6 +79,25 @@ jobs:
         run: cmake --build build --target SolStreamUpdaterTests --config Release
       - name: Run updater tests
         run: ctest --test-dir build -C Release -R '^updater$' --output-on-failure --no-tests=error
+
+      # The packaged host, streaming this runner's own desktop to a client that
+      # speaks the protocol from the documents: the picture, the input, the
+      # clipboard and the rest, end to end. The runner has no graphics card and
+      # no sound device, so it is the software encoder and no sound that this
+      # covers; see tests/stream/stream_test.py.
+      - name: Install the stream test's needs
+        run: python -m pip install --quiet --disable-pip-version-check -r tests/stream/requirements.txt
+      - name: Stream from the host
+        run: |
+          $version = Get-Content VERSION -TotalCount 1
+          python tests/stream/stream_test.py --host-exe "dist\SolStreamSetup-$version.exe" --artifacts stream-test
+      - name: Keep what the stream test saw
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stream-test
+          path: stream-test
+          if-no-files-found: ignore
 
   windows-cross:
     name: Windows host (mingw syntax check)
