@@ -20,7 +20,7 @@
 // its device again, when the encoder spends a frame id, when a Mac may take
 // back the session it left behind, how a key the Mac sends by position is
 // pressed here, which media packets the replay window turns away, how a
-// request's fields are read, and the other decisions of the host's that are
+// request's fields are read, which icon the picker is sent, and the other decisions of the host's that are
 // kept in small headers of their own so that they can be checked here.
 
 #include "updater.cpp"
@@ -41,6 +41,7 @@
 #include <cstring>
 
 #include "agent_crypto.h"
+#include "app_icons.h"
 #include "capture_display.h"
 #include "clipboard.h"
 #include "display_mode.h"
@@ -4999,6 +5000,186 @@ void TestMouseFence() {
     CHECK(ResendFlags(WM_MOUSEMOVE, 0, data) == 0);
 }
 
+/// A square of nothing with a solid rectangle in it.
+std::vector<unsigned char> Drawn(int size, const RECT& where, unsigned char blue,
+                                 unsigned char green, unsigned char red) {
+    std::vector<unsigned char> bgra(static_cast<size_t>(size) * size * 4);
+    for (LONG y = where.top; y < where.bottom; ++y) {
+        for (LONG x = where.left; x < where.right; ++x) {
+            unsigned char* pixel = &bgra[(static_cast<size_t>(y) * size + x) * 4];
+            pixel[0] = blue;
+            pixel[1] = green;
+            pixel[2] = red;
+            pixel[3] = 255;
+        }
+    }
+    return bgra;
+}
+
+/// Which of the shell's artwork is large enough to be worth sending, and when
+/// a program's icon stands in for its window's.
+void TestIconArtwork() {
+    // A small icon set in a large frame, in its corner or its middle.
+    CHECK(!FillsItsFrame(Drawn(256, {0, 0, 48, 48}, 1, 2, 3), 256));
+    CHECK(!FillsItsFrame(Drawn(256, {104, 104, 152, 152}, 1, 2, 3), 256));
+    CHECK(!FillsItsFrame(Drawn(48, {8, 8, 40, 40}, 1, 2, 3), 48));
+    // The same 32 in 48, once drawn at the picker's 64: a pixel of blur wider.
+    CHECK(!FillsItsFrame(Drawn(64, {10, 10, 54, 54}, 1, 2, 3), 64));
+    CHECK(FillsItsFrame(Drawn(256, {0, 0, 256, 256}, 1, 2, 3), 256));
+    CHECK(FillsItsFrame(Drawn(256, {16, 16, 240, 240}, 1, 2, 3), 256));
+    CHECK(FillsItsFrame(Drawn(256, {110, 0, 146, 256}, 1, 2, 3), 256));
+    CHECK(!FillsItsFrame(std::vector<unsigned char>(64 * 64 * 4), 64));
+    // A shadow's faint tail does not make a small icon a large one.
+    std::vector<unsigned char> shadowed = Drawn(64, {0, 0, 20, 20}, 1, 2, 3);
+    shadowed[(63 * 64 + 63) * 4 + 3] = 8;
+    CHECK(!FillsItsFrame(shadowed, 64));
+    CHECK(!FillsItsFrame(shadowed, 32));
+    CHECK(!FillsItsFrame({}, 0));
+
+    // Every pixel the average of those it replaces, alpha as well.
+    const std::vector<unsigned char> down = DrawnDown(Drawn(8, {0, 0, 2, 4}, 200, 100, 40), 8, 4);
+    CHECK(down.size() == 2 * 2 * 4);
+    CHECK(down[0] == 100 && down[1] == 50 && down[2] == 20 && down[3] == 128);
+    CHECK(std::all_of(down.begin() + 4, down.end(), [](unsigned char c) { return c == 0; }));
+    CHECK(DrawnDown(Drawn(8, {0, 0, 8, 8}, 255, 255, 255), 8, 4)
+          == std::vector<unsigned char>(2 * 2 * 4, 255));
+    CHECK(DrawnDown(Drawn(8, {0, 0, 8, 8}, 1, 2, 3), 8, 3).empty());
+    CHECK(DrawnDown(Drawn(8, {0, 0, 8, 8}, 1, 2, 3), 16, 4).empty());
+
+    // One icon scaled twice over differs a little everywhere.
+    const std::vector<unsigned char> icon = Drawn(32, {2, 2, 30, 30}, 200, 120, 20);
+    std::vector<unsigned char> rescaled = icon;
+    for (size_t i = 0; i < rescaled.size(); ++i) {
+        rescaled[i] = static_cast<unsigned char>(
+            std::clamp(rescaled[i] + (i % 3 == 0 ? 18 : -18), 0, 255));
+    }
+    CHECK(SamePicture(icon, icon));
+    CHECK(SamePicture(icon, rescaled));
+    // An app installed from a browser wears another picture altogether, and a
+    // badge in one corner is another picture too.
+    CHECK(!SamePicture(icon, Drawn(32, {2, 2, 30, 30}, 20, 120, 200)));
+    std::vector<unsigned char> badged = icon;
+    for (int y = 20; y < 30; ++y) {
+        for (int x = 20; x < 30; ++x) {
+            badged[(static_cast<size_t>(y) * 32 + x) * 4 + 2] = 255;
+        }
+    }
+    CHECK(!SamePicture(icon, badged));
+    CHECK(!SamePicture(icon, Drawn(64, {4, 4, 60, 60}, 200, 120, 20)));
+    CHECK(!SamePicture({}, {}));
+}
+
+/// How much a 64-pixel picture changes inside its own two-by-two squares: none
+/// for a 32-pixel one doubled, little for one stretched smoothly.
+long long FineDetail(const std::vector<unsigned char>& bgra) {
+    constexpr size_t kSide = 64;
+    long long sum = 0;
+    for (size_t y = 0; y + 1 < kSide; y += 2) {
+        for (size_t x = 0; x + 1 < kSide; x += 2) {
+            for (size_t channel = 0; channel < 4; ++channel) {
+                const auto at = [&](size_t dx, size_t dy) {
+                    return static_cast<int>(bgra[((y + dy) * kSide + x + dx) * 4 + channel]);
+                };
+                sum += std::abs(at(0, 0) - at(1, 0)) + std::abs(at(0, 0) - at(0, 1))
+                     + std::abs(at(0, 0) - at(1, 1));
+            }
+        }
+    }
+    return sum;
+}
+
+/// The 32-pixel icon of a program's file, as its window would show it.
+HICON SmallIconOf(const std::wstring& path) {
+    HICON icon = nullptr;
+    ExtractIconExW(path.c_str(), 0, &icon, nullptr, 1);
+    return icon;
+}
+
+/// The icons Windows itself really gives, for a program every PC has.
+void TestSystemIcons(const std::wstring& scratch) {
+    if (UnderWine()) {
+        return;  // Its programs come without the large artwork.
+    }
+    wchar_t windows[MAX_PATH] = {};
+    GetWindowsDirectoryW(windows, MAX_PATH);
+    const std::wstring regedit = std::wstring(windows) + L"\\regedit.exe";
+    const std::wstring explorer = std::wstring(windows) + L"\\explorer.exe";
+
+    std::vector<unsigned char> sharp;
+    CHECK(SharpIcon(regedit, sharp));
+    CHECK(sharp.size() == static_cast<size_t>(kIconSize) * kIconSize * 4);
+    if (sharp.size() != static_cast<size_t>(kIconSize) * kIconSize * 4) {
+        return;
+    }
+    HICON own = SmallIconOf(regedit);
+    HICON another = SmallIconOf(explorer);
+    std::vector<unsigned char> stretched;
+    CHECK(own && another && IconToBgra(own, kIconSize, stretched));
+    if (stretched.size() == sharp.size()) {
+        // Not the 32 pixels doubled, nor the same made smooth.
+        CHECK(FineDetail(sharp) > 0);
+        CHECK(FineDetail(sharp) > FineDetail(stretched) * 5 / 4);
+    }
+
+    // A shortcut to it is the same picture, without the arrow Explorer adds.
+    const std::wstring shortcut = scratch + L"\\Registry.lnk";
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IShellLinkW* link = nullptr;
+    IPersistFile* file = nullptr;
+    bool saved = false;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&link)))) {
+        link->SetPath(regedit.c_str());
+        if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&file)))) {
+            saved = SUCCEEDED(file->Save(shortcut.c_str(), TRUE));
+            file->Release();
+        }
+        link->Release();
+    }
+    if (SUCCEEDED(com)) {
+        CoUninitialize();
+    }
+    CHECK(saved);
+    std::vector<unsigned char> linked;
+    CHECK(SharpIcon(shortcut, linked));
+    CHECK(linked == sharp);
+
+    // A window wearing its program's icon is sent the program's; one wearing
+    // another, or none, keeps what it has.
+    std::vector<unsigned char> window;
+    CHECK(SharpWindowIcon(own, regedit, window));
+    CHECK(window == sharp);
+    CHECK(!SharpWindowIcon(another, regedit, window));
+    CHECK(!SharpWindowIcon(nullptr, regedit, window));
+    CHECK(!SharpWindowIcon(own, L"", window));
+    CHECK(!SharpWindowIcon(own, L"\\\\server\\share\\regedit.exe", window));
+
+    // This program has no icon, and neither has a file that is not there: the
+    // shell's blank one is not an answer.
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    CHECK(!SharpIcon(self, window));
+    CHECK(!SharpIcon(scratch + L"\\gone.exe", window));
+
+    // A picker of a few hundred rows, over and over, for as long as the host
+    // runs: what each icon opened is closed again.
+    const DWORD gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    const DWORD user = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    for (int i = 0; i < 100; ++i) {
+        SharpIcon(shortcut, window);
+        SharpWindowIcon(own, regedit, window);
+        SharpWindowIcon(another, regedit, window);
+    }
+    CHECK(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) < gdi + 20);
+    CHECK(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS) < user + 20);
+    if (own) {
+        DestroyIcon(own);
+    }
+    if (another) {
+        DestroyIcon(another);
+    }
+}
+
 void TestPointerMath() {
     using namespace media;
     // Every pixel the Mac aims at (pixel * 65535 / extent, rounded down) comes
@@ -6585,6 +6766,8 @@ int wmain(int argc, wchar_t** argv) {
 
     TestVersions();
     TestAppIds();
+    TestIconArtwork();
+    TestSystemIcons(scratch);
     TestPointerMath();
     TestMouseFence();
     TestDibAsBmp();

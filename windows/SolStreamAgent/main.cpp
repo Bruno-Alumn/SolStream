@@ -45,7 +45,6 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <shellscalingapi.h>
-#include <commoncontrols.h>
 
 #include <algorithm>
 #include <cstdarg>
@@ -66,6 +65,7 @@
 #include <vector>
 
 #include "agent_crypto.h"
+#include "app_icons.h"
 #include "startup_trouble.h"
 #include "capture_display.h"
 #include "clipboard.h"
@@ -1746,62 +1746,6 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
 // and the Mac builds an NSImage straight from the bytes. An icon is a few KB, so
 // the size difference does not matter over a LAN.
 
-/// Render an HICON into a straight-alpha BGRA buffer.
-///
-/// Icons come back from Windows as two bitmaps — colour and mask — and the colour
-/// one is only sometimes 32-bit with real alpha. Drawing onto a black DIB and
-/// taking the mask into account handles both cases, which matters because the
-/// 16-colour icons some old executables still carry would otherwise come out as
-/// solid rectangles.
-bool IconToBgra(HICON icon, int size, std::vector<unsigned char>& out) {
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = size;
-    info.bmiHeader.biHeight = -size;  // top-down
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    HDC screen = GetDC(nullptr);
-    if (!screen) {
-        return false;
-    }
-    void* bits = nullptr;
-    HBITMAP bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    HDC memory = CreateCompatibleDC(screen);
-    ReleaseDC(nullptr, screen);
-    if (!bitmap || !memory || !bits) {
-        if (bitmap) DeleteObject(bitmap);
-        if (memory) DeleteDC(memory);
-        return false;
-    }
-    HGDIOBJ previous = SelectObject(memory, bitmap);
-    std::memset(bits, 0, static_cast<size_t>(size) * size * 4);
-    const BOOL drawn = DrawIconEx(memory, 0, 0, icon, size, size, 0, nullptr, DI_NORMAL);
-    SelectObject(memory, previous);
-
-    if (drawn) {
-        out.assign(static_cast<unsigned char*>(bits),
-                   static_cast<unsigned char*>(bits) + static_cast<size_t>(size) * size * 4);
-        // DrawIconEx leaves alpha at zero for icons without an alpha channel, which
-        // would make them invisible. If nothing is opaque, treat any coloured pixel
-        // as solid.
-        bool anyAlpha = false;
-        for (size_t i = 3; i < out.size(); i += 4) {
-            if (out[i] != 0) { anyAlpha = true; break; }
-        }
-        if (!anyAlpha) {
-            for (size_t i = 0; i < out.size(); i += 4) {
-                const bool coloured = out[i] || out[i + 1] || out[i + 2];
-                out[i + 3] = coloured ? 0xFF : 0x00;
-            }
-        }
-    }
-    DeleteObject(bitmap);
-    DeleteDC(memory);
-    return drawn != FALSE;
-}
-
 std::string Base64Encode(const std::vector<unsigned char>& bytes) {
     if (bytes.empty()) {
         return {};
@@ -1819,6 +1763,10 @@ std::string Base64Encode(const std::vector<unsigned char>& bytes) {
     out.resize(strlen(out.c_str()));
     return out;
 }
+
+using solstream::kIconSize;
+using solstream::kLargeIconSize;
+using solstream::ShellImageListIcon;
 
 /// A window's own icon, asked for politely then taken from the class.
 HICON WindowIcon(HWND window) {
@@ -1838,60 +1786,26 @@ HICON WindowIcon(HWND window) {
     return reinterpret_cast<HICON>(GetClassLongPtrW(window, GCLP_HICONSM));
 }
 
-constexpr int kIconSize = 64;
-/// For a launcher in the Mac's Dock, which draws icons up to 256 points.
-constexpr int kLargeIconSize = 256;
-
-/// The shell's icon for a file from one of its image lists -- SHIL_JUMBO is
-/// 256 pixels, a shortcut's target's as Explorer shows it at its largest. An
-/// application with nothing that big comes back drawn small in the corner of
-/// the 256 square, which the Mac trims. Null when the shell has no such icon.
-///
-/// A Store application's shell:AppsFolder path is no file, so it is parsed
-/// into the shell's own name for the item first, and its icon is the one the
-/// Start menu shows.
-HICON ShellImageListIcon(const std::wstring& path, int image_list) {
-    // COM for the image list, scoped to this call as in Launch: the client
-    // thread's apartment belongs to the media path's WinRT calls.
-    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    HICON icon = nullptr;
-    SHFILEINFOW info{};
-    bool indexed = false;
-    if (IsAppsFolderPath(path)) {
-        PIDLIST_ABSOLUTE item = nullptr;
-        if (SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr)) && item) {
-            indexed = SHGetFileInfoW(reinterpret_cast<const wchar_t*>(item), 0, &info,
-                                     sizeof(info), SHGFI_PIDL | SHGFI_SYSICONINDEX) != 0;
-            CoTaskMemFree(item);
-        }
-    } else {
-        indexed = SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info), SHGFI_SYSICONINDEX) != 0;
-    }
-    if (indexed) {
-        IImageList* list = nullptr;
-        if (SUCCEEDED(SHGetImageList(image_list, IID_PPV_ARGS(&list))) && list) {
-            list->GetIcon(info.iIcon, ILD_TRANSPARENT, &icon);
-            list->Release();
-        }
-    }
-    if (SUCCEEDED(com)) {
-        CoUninitialize();
-    }
-    return icon;
-}
-
-std::string IconJson(const std::string& id, HICON icon, bool destroy, int size = kIconSize) {
-    std::vector<unsigned char> bgra;
-    const bool ok = icon && IconToBgra(icon, size, bgra);
-    if (destroy && icon) {
-        DestroyIcon(icon);
-    }
-    if (!ok) {
+/// The reply for an icon already drawn, `size` pixels square; empty says there
+/// is none.
+std::string IconReply(const std::string& id, const std::vector<unsigned char>& bgra, int size) {
+    if (bgra.empty()) {
         return "{\"type\":\"icon\",\"ok\":false,\"id\":\"" + JsonEscape(id) + "\"}";
     }
     return "{\"type\":\"icon\",\"ok\":true,\"id\":\"" + JsonEscape(id) + "\",\"w\":"
          + std::to_string(size) + ",\"h\":" + std::to_string(size)
          + ",\"bgra\":\"" + Base64Encode(bgra) + "\"}";
+}
+
+std::string IconJson(const std::string& id, HICON icon, bool destroy, int size = kIconSize) {
+    std::vector<unsigned char> bgra;
+    if (icon && !solstream::IconToBgra(icon, size, bgra)) {
+        bgra.clear();
+    }
+    if (destroy && icon) {
+        DestroyIcon(icon);
+    }
+    return IconReply(id, bgra, size);
 }
 
 // ── Authentication ───────────────────────────────────────────────────────────
@@ -5928,7 +5842,17 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
             if (!window) {
                 return "{\"type\":\"icon\",\"ok\":false,\"id\":\"" + std::to_string(id) + "\"}";
             }
-            return IconJson(std::to_string(id), WindowIcon(window), false);
+            // A window's own icon is 32 pixels at 100% scaling. Where it is its
+            // program's icon, the program has the same picture larger; where it
+            // is not, the window's own says what the window is, and is sent.
+            const HICON own = WindowIcon(window);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(window, &pid);
+            std::vector<unsigned char> sharp;
+            if (solstream::SharpWindowIcon(own, ProcessImagePath(pid), sharp)) {
+                return IconReply(std::to_string(id), sharp, kIconSize);
+            }
+            return IconJson(std::to_string(id), own, false);
         }
         std::string path;
         if (!FieldString(line, "path", path)) {
@@ -5959,6 +5883,11 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
                 return IconJson(path, jumbo, true, kLargeIconSize);
             }
         }
+        std::vector<unsigned char> sharp;
+        if (solstream::SharpIcon(wide, sharp)) {
+            return IconReply(path, sharp, kIconSize);
+        }
+        // Nothing larger that the shell can vouch for: 32 pixels, stretched.
         HICON large = nullptr;
         // ExtractIconEx resolves a .lnk to its target on its own. A .url is not
         // a file it can read icons from; the shell knows its icon instead.
