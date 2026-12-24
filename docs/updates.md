@@ -105,6 +105,13 @@ Switch App and Retry do not count as the stream closing. Quitting SolStream
 closes it too: an update asked for during the stream is installed as the app
 quits, and not relaunched.
 
+Nor is one downloaded beside a stream. The Mac app downloads an update it finds
+straight away, unless a stream is open; then it waits for the stream to close or
+to go back to the picker, and a stream opening stops a download under way. An
+archive an earlier run already downloaded is still recognised during a stream,
+which takes only `SHA256SUMS` and its signature. The stream's window says once
+per version that an update is there, when no other note is up.
+
 - **Mac.** Unzip into a temporary directory with `ditto -x -k`; check the
   bundle is `com.solstream.macclient` at exactly the release's version and that
   `codesign --verify --deep --strict` accepts it; move the running bundle aside,

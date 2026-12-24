@@ -1711,6 +1711,46 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Something that can wait, shown for `seconds` once no other note is up,
+    /// and out of the way of any that comes: the input blocked or a PC left
+    /// behind matters more, now. Its time starts again after one.
+    /// - Parameter onShown: called when it is first on screen, and not before.
+    func tellQuietly(_ text: String, for seconds: TimeInterval = 12,
+                     onShown: @escaping () -> Void) {
+        noteState.quiet = text
+        quietTime = seconds
+        onQuietShown = onShown
+        showNote()
+    }
+
+    /// One is on screen or waiting to be.
+    var hasQuietNote: Bool { noteState.quiet != nil }
+
+    private var quietTime: TimeInterval = 0
+    private var onQuietShown: (() -> Void)?
+    private var quietExpiry: DispatchWorkItem?
+
+    /// Count the quiet note's time only while it is the one shown.
+    private func timeQuietNote() {
+        guard noteState.showsQuiet, let text = noteState.quiet else {
+            quietExpiry?.cancel()
+            quietExpiry = nil
+            return
+        }
+        guard quietExpiry == nil else { return }
+        let expiry = DispatchWorkItem { [weak self] in
+            self?.noteState.quiet = nil
+            self?.showNote()
+        }
+        quietExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + quietTime, execute: expiry)
+        if let shown = onQuietShown {
+            onQuietShown = nil
+            if window?.isKeyWindow == true { Self.speak(text, priority: .medium) }
+            shown()
+        }
+    }
+
     /// A transfer's progress line, held under any note flashed over it; nil
     /// takes it away.
     func holdNote(_ text: String?, as source: TransferNoteState.Source) {
@@ -1750,6 +1790,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     private func showNote() {
+        timeQuietNote()
         // Only while the note is up: put away, it keeps the height of the
         // last words it had.
         compositionClearsNote?.isActive = noteState.shown != nil
@@ -2255,7 +2296,8 @@ struct StreamCardVoice: Equatable {
 
 /// What the note at the foot of a stream window shows: a flashed note for its
 /// time, over the progress lines held beneath it -- sending, receiving, or
-/// news held until replaced -- the earliest begun shown while several are.
+/// news held until replaced -- the earliest begun shown while several are;
+/// and under them all the quiet one, shown only when nothing else is.
 /// One note for all of them, each kept apart, so a file's report is not
 /// wiped by the next file's 0% and a send's result by a receive's percent.
 struct TransferNoteState: Equatable {
@@ -2264,6 +2306,7 @@ struct TransferNoteState: Equatable {
     private(set) var held: [Source] = []
     private var heldText: [Source: String] = [:]
     private(set) var flashed: String?
+    var quiet: String?
 
     mutating func hold(_ text: String?, as source: Source) {
         guard let text else {
@@ -2278,5 +2321,7 @@ struct TransferNoteState: Equatable {
     mutating func flash(_ text: String) { flashed = text }
     mutating func expireFlash() { flashed = nil }
 
-    var shown: String? { flashed ?? held.first.flatMap { heldText[$0] } }
+    private var pressing: String? { flashed ?? held.first.flatMap { heldText[$0] } }
+    var shown: String? { pressing ?? quiet }
+    var showsQuiet: Bool { pressing == nil && quiet != nil }
 }

@@ -33,6 +33,28 @@ final class TransferNoteStateTests: XCTestCase {
         XCTAssertNil(note.shown)
     }
 
+    /// An update waiting is said when nothing else is: never over the input
+    /// blocked (held) or a PC with an older SolStream (flashed), whichever
+    /// came first, and back once they are gone.
+    func testTheQuietNoteGivesWayToEveryOther() {
+        var note = TransferNoteState()
+        note.flash("older SolStream")
+        note.quiet = "update"
+        XCTAssertEqual(note.shown, "older SolStream")
+        XCTAssertFalse(note.showsQuiet)
+        note.expireFlash()
+        XCTAssertEqual(note.shown, "update")
+        XCTAssertTrue(note.showsQuiet)
+        note.hold("input blocked", as: .told)
+        XCTAssertEqual(note.shown, "input blocked")
+        XCTAssertFalse(note.showsQuiet)
+        note.hold(nil, as: .told)
+        XCTAssertEqual(note.shown, "update")
+        note.quiet = nil
+        XCTAssertNil(note.shown)
+        XCTAssertFalse(note.showsQuiet)
+    }
+
     func testANewerFlashReplacesTheOlder() {
         var note = TransferNoteState()
         note.flash("one")

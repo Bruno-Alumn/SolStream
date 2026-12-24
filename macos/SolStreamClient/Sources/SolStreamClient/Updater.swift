@@ -7,9 +7,9 @@ import SolStreamLogging
 /// contract in docs/updates.md.
 ///
 /// Quiet by design. It checks a few seconds after launch and then once a day,
-/// downloads and verifies what it finds while nothing is streaming, and then
-/// waits: an update is announced in Settings and on the connect window, and
-/// installed only when the person presses the button -- never in the middle of
+/// downloads and verifies what it finds while no picture is streaming, and then
+/// waits: an update is announced in Settings, on the connect window and once in
+/// a stream's own window, and installed only when the person presses the button -- never in the middle of
 /// a stream, and never with a dialog that was not asked for.
 ///
 /// GitHub answers 404 while nothing is published, which this reads as
@@ -65,6 +65,8 @@ final class Updater {
         /// The version and path of an archive "Show download" moved to the
         /// person's Downloads.
         static let revealedDownload = "SolStream.update.revealedDownload"
+        /// The last version a stream's window said was there.
+        static let toldInStream = "SolStream.update.toldInStream"
     }
 
     /// Seconds, not a minute: the Mac app is often opened for one stream and
@@ -88,13 +90,32 @@ final class Updater {
     /// can still check but never installs over itself.
     let installTarget: URL?
 
-    /// Set by the app delegate. Nothing downloads, installs or restarts while
-    /// it is true.
-    var isStreaming = false {
+    /// Where a session with a PC is, as far as an update is concerned.
+    enum Session: Equatable {
+        case none
+        /// A stream is open or opening. The archive is not downloaded beside
+        /// it, and nothing installs or restarts.
+        case streaming
+        /// Back at the picker a stream went to, on the same connection: still
+        /// the session, so an install or a restart, which would take the
+        /// picker away, goes on waiting. Nothing is streaming for a download
+        /// to slow down, so that does not.
+        case atPicker
+    }
+
+    /// From the first stream until the picker it goes back to is left: what
+    /// an install and a restart wait for.
+    var isStreaming: Bool {
+        get { session != .none }
+        set { session = newValue ? .streaming : .none }
+    }
+
+    /// Set by the app delegate.
+    var session = Session.none {
         didSet {
-            guard isStreaming != oldValue else { return }
+            guard session != oldValue else { return }
             announce()
-            if isStreaming {
+            if session == .streaming {
                 // A download already under way stops as well: it would share
                 // the uplink with the stream. It starts again when the stream
                 // closes.
@@ -105,11 +126,11 @@ final class Updater {
             // `installBeforeQuit`.
             guard !quitting else { return }
             switch state {
-            case .waitingForStream(let version):
+            case .waitingForStream(let version) where session == .none:
                 if let downloaded, downloaded.version == version {
                     install(version: version, zip: downloaded.zip, sha256: downloaded.sha256)
                 }
-            case .installed(let version):
+            case .installed(let version) where session == .none:
                 restart(into: version)
             case .available where installTarget != nil:
                 Task { await download() }
@@ -325,7 +346,7 @@ final class Updater {
                     state = readyState(version)
                 } else {
                     state = .available(version)
-                    if !isStreaming, installTarget != nil {
+                    if mayDownload(version), installTarget != nil {
                         await download()
                     } else {
                         // Nothing to fetch now: stamped, or a copy sitting on
@@ -419,10 +440,26 @@ final class Updater {
 
     // MARK: - Downloading
 
-    /// Fetch and verify the update found by the last check. Not during a
-    /// stream: the download waits for it to close.
+    /// Whether `download` has anything to do now. Beside a stream only when
+    /// an archive of `version` is already here: recognising it takes the sums
+    /// and their signature, a few hundred bytes, and "Install after stream"
+    /// can then be offered from inside the stream.
+    private func mayDownload(_ version: String) -> Bool {
+        session != .streaming
+            || FileManager.default.fileExists(atPath: keptArchive(of: version).path)
+            || revealedDownload(of: version).map { FileManager.default.fileExists(atPath: $0.path) } == true
+    }
+
+    /// Where the archive of `version` is downloaded to, and kept.
+    private func keptArchive(of version: String) -> URL {
+        downloadsFolder.appendingPathComponent(UpdateSource.zipName(for: version))
+    }
+
+    /// Fetch and verify the update found by the last check. The archive is
+    /// never fetched during a stream: that waits for it to close, or to go
+    /// back to the picker.
     func download() async {
-        guard let release = offered, !isStreaming else { return }
+        guard let release = offered, mayDownload(release.version.text) else { return }
         switch state {
         case .checking, .downloading, .installing, .installed: return
         default: break
@@ -442,7 +479,13 @@ final class Updater {
             state = .available(version)
             // The stream may have closed again before the cancel landed, and
             // its closing found the download still running.
-            if !isStreaming, installTarget != nil { Task { await download() } }
+            if session != .streaming, installTarget != nil {
+                Task { await download() }
+            } else {
+                // As when nothing could be fetched: an archive kept here that
+                // is not the release's would be asked about every hour.
+                defaults.set(Date(), forKey: Key.lastCheck)
+            }
         } catch {
             let failure = UpdateError(error)
             Log.error("[update] \(version) discarded: \(failure.detail)")
@@ -450,12 +493,16 @@ final class Updater {
             // the network, or GitHub's own trouble. A release that will never
             // verify -- a bad signature, a missing file -- is not fetched
             // whole every hour; it waits for the next day's check.
+            let mayPass: Bool
             switch failure {
-            case .transport: break
-            case .http(let status) where status >= 500: break
-            default: defaults.set(Date(), forKey: Key.lastCheck)
+            case .transport: mayPass = true
+            case .http(let status) where status >= 500: mayPass = true
+            default: mayPass = false
             }
-            state = .failed(failure.reason)
+            if !mayPass { defaults.set(Date(), forKey: Key.lastCheck) }
+            // During a stream this was only a look at an archive kept here:
+            // the update is still there, and downloads after the stream.
+            state = mayPass && session == .streaming ? .available(version) : .failed(failure.reason)
         }
     }
 
@@ -497,7 +544,7 @@ final class Updater {
         try FileManager.default.createDirectory(at: downloadsFolder, withIntermediateDirectories: true,
                                                 attributes: owner)
         try FileManager.default.setAttributes(owner, ofItemAtPath: downloadsFolder.path)
-        let file = downloadsFolder.appendingPathComponent(zipName)
+        let file = keptArchive(of: version)
         // Anything else in there is an older release's, and goes.
         for leftover in (try? FileManager.default.contentsOfDirectory(
             at: downloadsFolder, includingPropertiesForKeys: nil)) ?? []
@@ -545,7 +592,7 @@ final class Updater {
         // Looked at again here, not only when the download began: the sums
         // and the signature take a moment, and a stream may have opened. From
         // the next line on, a stream opening cancels the fetch itself.
-        guard !isStreaming else { throw UpdateTransport.Failure.cancelled }
+        guard session != .streaming else { throw UpdateTransport.Failure.cancelled }
         let transport = self.transport
         let zipRequest = request(for: zipAsset)
         let fetch = Task {
@@ -932,8 +979,8 @@ final class Updater {
         case .available(let version):
             // Only a copy that can install downloads by itself once the
             // stream closes; any other waits for Download.
-            return isStreaming && installTarget != nil ? "Update \(version) downloads after the stream."
-                                                       : "Update \(version) is available."
+            return session == .streaming && installTarget != nil ? "Update \(version) downloads after the stream."
+                                                                 : "Update \(version) is available."
         case .downloading(let version, let fraction):
             return fraction.map { "Downloading \(version)… \(Int(($0 * 100).rounded()))%" }
                 ?? "Downloading \(version)…"
@@ -961,6 +1008,26 @@ final class Updater {
         default:
             return nil
         }
+    }
+
+    /// The version a stream's window has still to mention: the only place a
+    /// person who always arrives through a launcher is looking. Once for
+    /// each, whichever stream or run it is; and not one already asked for.
+    var versionToTellInStream: String? {
+        if case .waitingForStream = state { return nil }
+        guard let version = announcedVersion,
+              version != defaults.string(forKey: Key.toldInStream) else { return nil }
+        return version
+    }
+
+    func toldInStream(_ version: String) {
+        defaults.set(version, forKey: Key.toldInStream)
+    }
+
+    /// Said whatever stage the update is at: Settings has the button for it.
+    nonisolated static func streamNote(_ version: String) -> String {
+        "SolStream \(version) is available. Install it from SolStream's Settings when you're "
+            + "done streaming."
     }
 
     private func announce() {

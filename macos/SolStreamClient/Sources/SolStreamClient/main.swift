@@ -1604,22 +1604,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // finishes during it must not quit the app halfway through, with
             // no session yet for quitting to close. Set back on each way out
             // that ends without a window; `presentApps` keeps it set.
-            // Put back as it was on a way out with no window: still set when
+            // Put back as it was on a way out with no window: at the picker when
             // this open came from the picker a stream was switched away from,
             // which is the same session (see `endStream`).
-            let wasStreaming = Updater.shared.isStreaming
-            Updater.shared.isStreaming = true
+            let sessionBefore = Updater.shared.session
+            Updater.shared.session = .streaming
             guard let media = await agent.openMediaSession(request) else {
                 // Only for the connection still in use: one left meanwhile
                 // has had the flag set by whatever left it.
-                if self.isCurrent(agent) { Updater.shared.isStreaming = wasStreaming }
+                if self.isCurrent(agent) { Updater.shared.session = sessionBefore }
                 Log.error("[app] \(host) refused the media session")
                 self.failOpen("\(self.pcLabel(host)) didn't start streaming. Try again; if it keeps happening, "
                               + "restart SolStream on the PC.", for: agent)
                 return
             }
             guard media.streaming else {
-                if self.isCurrent(agent) { Updater.shared.isStreaming = wasStreaming }
+                if self.isCurrent(agent) { Updater.shared.session = sessionBefore }
                 Log.error("[app] \(host) agreed keys but did not start: "
                           + (media.message ?? "no reason given"))
                 self.failOpen(Self.startTroubleText(media.message, host: self.pcLabel(host)), for: agent)
@@ -1706,8 +1706,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mediaRestarts = []
         streamEnded = false
         pictureLive = false
-        // Nothing downloads or installs while this is set; see Updater.
-        MainActor.assumeIsolated { Updater.shared.isStreaming = true }
+        // No archive downloads and nothing installs while this is set; see
+        // Updater.
+        MainActor.assumeIsolated { Updater.shared.session = .streaming }
 
         let tiles = Self.tileLayout(count: targets.count, on: display)
         // The window this stream was opened for, while it is open: what Try
@@ -1965,6 +1966,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // before the paste in whatever application is next.
         appWindow.onKeyboardChange = { [weak self] in
             self?.clipboard?.syncNow()
+            self?.offerUpdateNote()
         }
         appWindow.onHostClipboardSet = { [weak self] sequence in
             self?.clipboard?.adopt(remoteSequence: sequence)
@@ -2348,7 +2350,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let restarts = note.userInfo?[StreamSettings.restartsStreamKey] as? Bool ?? false
                 self?.settingsChanged(restartsStream: restarts)
             },
+            center.addObserver(forName: Updater.didChange, object: Updater.shared,
+                               queue: .main) { [weak self] _ in
+                self?.offerUpdateNote()
+            },
         ]
+    }
+
+    /// Say in the stream window, once per version, that an update is there. A
+    /// launcher or "Reopen the last app" never shows the connect window that
+    /// says so, and is in the stream before the check at launch has found it.
+    ///
+    /// In the window with the keyboard, which is the one being looked at, or
+    /// as one next takes it. Under every other note, not over any: see
+    /// `AppWindow.tellQuietly`.
+    private func offerUpdateNote() {
+        MainActor.assumeIsolated {
+            guard let version = Updater.shared.versionToTellInStream,
+                  !appWindows.contains(where: { $0.hasQuietNote }),
+                  let window = appWindows.first(where: { $0.hasKeyboard }) else { return }
+            window.tellQuietly(Updater.streamNote(version)) {
+                Updater.shared.toldInStream(version)
+            }
+        }
     }
 
     /// One window, made the first time it is asked for and brought forward
@@ -3441,7 +3465,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// that follows is left -- which installs it and may relaunch the app.
     /// - Parameter keepsSession: the picker follows on the same connection, so
     ///   an update waiting for the stream to close goes on waiting until it is
-    ///   left (`showPicker`'s cancel, `leaveHost`).
+    ///   left (`showPicker`'s cancel, `leaveHost`). One not downloaded yet is
+    ///   downloaded meanwhile.
     private func endStream(keepsSession: Bool = false, closing: () -> Void = {}) {
         session?.stop()
         session = nil
@@ -3460,9 +3485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clipboard = nil
         stayAwake.release()
         closing()
-        if !keepsSession {
-            MainActor.assumeIsolated { Updater.shared.isStreaming = false }
-        }
+        MainActor.assumeIsolated { Updater.shared.session = keepsSession ? .atPicker : .none }
     }
 
     /// Mute Sound's and Gaming Mouse's tick, from the settings they switch;

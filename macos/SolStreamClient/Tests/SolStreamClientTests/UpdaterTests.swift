@@ -693,6 +693,120 @@ final class UpdaterTests: XCTestCase {
         await fulfillment(of: [ready], timeout: 10)
     }
 
+    /// The picker a stream went back to: the download goes ahead there, and
+    /// an install asked for still waits until it is left.
+    @MainActor
+    func testThePickerAfterAStreamHoldsAnInstallButNotADownload() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        updater.session = .streaming
+        await updater.check()
+        XCTAssertEqual(updater.state, .available("1.1.0"))
+        XCTAssertFalse(StubProtocol.requested(release.zipAddress))
+
+        updater.session = .atPicker
+        await waitFor(updater) { $0 == .ready("1.1.0") }
+        XCTAssertTrue(updater.isStreaming, "an install would take the picker away")
+        updater.installAndRelaunch()
+        XCTAssertEqual(updater.state, .waitingForStream("1.1.0"))
+        // Another stream from that picker, and back: still a promise.
+        updater.session = .streaming
+        updater.session = .atPicker
+        XCTAssertEqual(updater.state, .waitingForStream("1.1.0"))
+        XCTAssertEqual(try installedVersion(target), "1.0.0")
+
+        let relaunched = expectation(description: "installed once the picker was left")
+        updater.relaunch = { _ in }
+        updater.terminate = { relaunched.fulfill() }
+        updater.session = .none
+        await fulfillment(of: [relaunched], timeout: 30)
+        XCTAssertEqual(try installedVersion(target), "1.1.0")
+    }
+
+    /// A stream opened from the picker stops the download begun there.
+    @MainActor
+    func testAStreamFromThePickerStopsTheDownload() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0", zipDelay: 1)
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        updater.session = .atPicker
+        let checking = Task { await updater.check() }
+        while !StubProtocol.requested(release.zipAddress) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        updater.session = .streaming
+        _ = await checking.value
+        XCTAssertEqual(updater.state, .available("1.1.0"))
+        XCTAssertNil(updater.downloaded)
+    }
+
+    /// An archive kept from an earlier run is recognised beside a stream, for
+    /// the two small files; one that is not the release's is left for after
+    /// it, as is a look that fails.
+    @MainActor
+    func testAKeptDownloadIsRecognisedDuringAStream() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let first = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await first.check()
+        XCTAssertEqual(first.state, .ready("1.1.0"))
+        let kept = try XCTUnwrap(first.downloaded?.zip)
+
+        let second = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        second.session = .streaming
+        let before = StubProtocol.requests.count
+        await second.check()
+        XCTAssertEqual(second.state, .ready("1.1.0"))
+        XCTAssertEqual(StubProtocol.requests.dropFirst(before).compactMap { $0.url?.lastPathComponent },
+                       ["latest", "SHA256SUMS", "SHA256SUMS.sig"])
+        second.installAndRelaunch()
+        XCTAssertEqual(second.state, .waitingForStream("1.1.0"))
+
+        // Not the bytes the sums name.
+        try Data("half of it".utf8).write(to: kept)
+        let third = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        third.session = .streaming
+        let beforeThird = StubProtocol.requests.count
+        await third.check()
+        XCTAssertEqual(third.state, .available("1.1.0"))
+        XCTAssertFalse(third.isDue, "asked again every hour of the stream")
+        XCTAssertFalse(StubProtocol.requests.dropFirst(beforeThird)
+            .contains { $0.url?.absoluteString == release.zipAddress }, "downloaded beside the stream")
+
+        // GitHub failing the look does not lose the update.
+        StubProtocol.serve(release.zipAddress.replacingOccurrences(of: UpdateSource.zipName(for: "1.1.0"),
+                                                                   with: "SHA256SUMS"),
+                           status: 502, body: Data())
+        await third.check()
+        XCTAssertEqual(third.state, .available("1.1.0"))
+    }
+
+    /// The stream window mentions a version once, over every run, and never
+    /// one the person has already asked for.
+    @MainActor
+    func testAStreamMentionsEachVersionOnce() {
+        let updater = makeUpdater(version: "1.0.0")
+        XCTAssertNil(updater.versionToTellInStream)
+        updater.state = .waitingForStream("1.1.0")
+        XCTAssertNil(updater.versionToTellInStream)
+        updater.state = .available("1.1.0")
+        XCTAssertEqual(updater.versionToTellInStream, "1.1.0")
+        updater.toldInStream("1.1.0")
+        XCTAssertNil(updater.versionToTellInStream)
+        updater.state = .ready("1.1.0")
+        XCTAssertNil(updater.versionToTellInStream)
+
+        let next = makeUpdater(version: "1.0.0")
+        next.state = .available("1.1.0")
+        XCTAssertNil(next.versionToTellInStream, "said again at the next launch")
+        next.state = .available("1.2.0")
+        XCTAssertEqual(next.versionToTellInStream, "1.2.0")
+        XCTAssertEqual(Updater.streamNote("1.2.0"),
+                       "SolStream 1.2.0 is available. Install it from SolStream's Settings when "
+                       + "you're done streaming.")
+    }
+
     /// An update found during a stream, and so not yet downloaded, outlives a
     /// check that then fails: it is still announced, and still downloads
     /// when the stream closes, rather than wait a day for the next check.

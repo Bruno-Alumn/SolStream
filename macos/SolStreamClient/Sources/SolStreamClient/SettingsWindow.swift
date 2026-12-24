@@ -398,7 +398,7 @@ final class SettingsPane: NSView {
         switch updater.state {
         case .available:
             // Nothing downloads during a stream, so no button says it would.
-            action = updater.isStreaming ? nil : ("Download", .primary, true)
+            action = updater.session == .streaming ? nil : ("Download", .primary, true)
         case .ready:
             action = (updater.isStreaming ? "Install after stream" : "Install and relaunch", .primary, true)
         case .waitingForStream:
