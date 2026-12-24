@@ -223,6 +223,8 @@ struct Encoder::Impl {
 
     UINT width = 0, height = 0, fps = 60, bitrate = 20000000;
     VideoCodec videoCodec = VideoCodec::H264;
+    /// The encoder that opened is a software one.
+    bool software = false;
     LONGLONG ticksPerFrame = 166666;
     /// An asynchronous MFT says when it wants input and when it has output. A
     /// software one does neither: it is fed and drained inline.
@@ -1083,6 +1085,7 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     }
 
     s.videoCodec = codec;
+    s.software = false;
     const bool hevc = codec == VideoCodec::Hevc;
     // Both codecs want even dimensions in 4:2:0; a window can be any odd size
     // at all.
@@ -1196,6 +1199,7 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
         }
         opened = s.OpenTransform(encoders[i], hardware);
         if (opened) {
+            s.software = !hardware;
             Log("[media] encoding with %s", name.c_str());
             break;
         }
@@ -1466,6 +1470,7 @@ void Encoder::Close() {
 UINT Encoder::Width() const { return impl_->width; }
 UINT Encoder::Height() const { return impl_->height; }
 VideoCodec Encoder::Codec() const { return impl_->videoCodec; }
+bool Encoder::Software() const { return impl_->software; }
 
 void Encoder::OnPicture(PictureSink sink) { impl_->sink = std::move(sink); }
 

@@ -82,6 +82,9 @@ public:
     uint64_t Silent() const { return silent_.load(); }
     /// How many apps' sound is being captured, or -1 for the whole PC's.
     int AppSources() const { return appSources_.load(); }
+    /// Whether the PC has been without an output device long enough to tell
+    /// the Mac: see DeviceAbsence. False while no sound is being captured.
+    bool NoDevice() const { return noDevice_.load(); }
 
 private:
     std::atomic<bool> stop_{false};
@@ -91,6 +94,9 @@ private:
     /// same log line: the audio thread counts silent buffers while the sender
     /// thread reads the count out for its five-second report.
     std::atomic<uint64_t> silent_{0};
+    /// Written by the audio thread, read by the sender thread for the report
+    /// it makes to the Mac ten times a second.
+    std::atomic<bool> noDevice_{false};
 };
 
 }  // namespace solstream::media

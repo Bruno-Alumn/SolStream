@@ -38,6 +38,9 @@ public final class MediaClient {
     /// One packet of the host's sound: PCM or Opus, as its format byte says.
     public var onAudio: ((SMTAudioPacket) -> Void)?
     public var onStats: ((Stats) -> Void)?
+    /// What the PC says is wrong at its end, whenever that changes; nothing is
+    /// until the first call. On the receive thread.
+    public var onHostConditions: ((HostConditions) -> Void)?
     /// Called when the session gives up: the host stopped answering.
     public var onEnded: ((EndReason) -> Void)?
 
@@ -112,6 +115,8 @@ public final class MediaClient {
     /// When the reassembler was last given a chance to retire a picture that
     /// will never complete. Receive-thread only, so it needs no lock.
     private var lastTickAt: UInt64 = 0
+    /// As the host last said. Receive-thread only, so it needs no lock.
+    private var hostConditions: HostConditions = []
 
     // Input: sequence numbers, the unacknowledged tail, and the repeat timer.
     private var nextSeq: UInt32 = 1
@@ -917,12 +922,15 @@ public final class MediaClient {
             stats.rttMs = stats.rttMs == 0 ? rtt : stats.rttMs * 0.8 + rtt * 0.2
             stateLock.unlock()
         case SMT.typeHostStat:
-            guard plaintext.count >= 8 else { return }
-            let ack = UInt32(SMTPacket.readBE([UInt8](plaintext)[4..<8]))
+            guard let stat = SMTHostStat(plaintext: plaintext) else { return }
             stateLock.lock()
-            inputAck = ack
-            unacked.removeAll { $0.seq <= ack }
+            inputAck = stat.inputAck
+            unacked.removeAll { $0.seq <= stat.inputAck }
             stateLock.unlock()
+            if stat.conditions != hostConditions {
+                hostConditions = stat.conditions
+                onHostConditions?(stat.conditions)
+            }
         case SMT.typeBye:
             Log.info("[media] the host ended the session")
             endedByItself(.hostEnded)

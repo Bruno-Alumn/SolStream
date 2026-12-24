@@ -60,7 +60,7 @@ enum : unsigned char {
     kTypeAudio = 0x20,       ///< host -> client
     kTypeInput = 0x30,       ///< client -> host
     kTypeFeedback = 0x40,    ///< client -> host: what arrived, what is missing
-    kTypeHostStat = 0x41,    ///< host -> client: input ack, host clock
+    kTypeHostStat = 0x41,    ///< host -> client: see host_stat.h
     kTypeBye = 0x50,         ///< either way
 };
 

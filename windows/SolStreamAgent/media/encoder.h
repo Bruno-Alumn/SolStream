@@ -69,6 +69,9 @@ public:
     UINT Width() const;
     UINT Height() const;
     VideoCodec Codec() const;
+    /// Whether the encoder that opened is a software one. The thread that
+    /// opened it only.
+    bool Software() const;
 
     /// Called on an MF work-queue thread, with the picture's bytes valid only
     /// for the duration of the call.

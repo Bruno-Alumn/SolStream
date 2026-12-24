@@ -78,7 +78,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var streamEnded = false
     /// Pictures are coming now: `.live` or `.streaming` said so, and nothing
     /// since has said they stopped.
-    private var pictureLive = false
+    private var pictureLive = false {
+        didSet { if pictureLive, !oldValue { offerQuietNote() } }
+    }
+    /// What the PC says is wrong at its end, and what of it this stream's
+    /// windows have been told.
+    private var hostNotes = HostNotes()
 
     /// An application asked for from outside the picker -- by a launcher,
     /// or as the one reopened at launch -- waiting for the picker's lists to
@@ -1970,8 +1975,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // before the paste in whatever application is next.
         appWindow.onKeyboardChange = { [weak self] in
             self?.clipboard?.syncNow()
-            self?.offerUpdateNote()
+            self?.offerQuietNote()
         }
+        appWindow.onQuietNoteOver = { [weak self] in self?.offerQuietNote() }
         appWindow.onHostClipboardSet = { [weak self] sequence in
             self?.clipboard?.adopt(remoteSequence: sequence)
         }
@@ -2087,6 +2093,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+
+        // A new session has said nothing yet, and what the last one said may
+        // no longer be so.
+        hostConditionsChanged([])
+        session.onHostConditions = { [weak self] in self?.hostConditionsChanged($0) }
 
         session.onPhase = { [weak self, weak agent] phase in
             guard let self else { return }
@@ -2280,6 +2291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let old = session {
             old.onPhase = nil
             old.onLiveness = nil
+            old.onHostConditions = nil
             old.stop()
         }
         session = nil
@@ -2356,27 +2368,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             center.addObserver(forName: Updater.didChange, object: Updater.shared,
                                queue: .main) { [weak self] _ in
-                self?.offerUpdateNote()
+                self?.offerQuietNote()
             },
         ]
     }
 
-    /// Say in the stream window, once per version, that an update is there. A
-    /// launcher or "Reopen the last app" never shows the connect window that
-    /// says so, and is in the stream before the check at launch has found it.
+    /// Say in the stream window what can wait, one note at a time: why the
+    /// stream is silent or slow, once per stream; then, once per version, that
+    /// an update is there. A launcher or "Reopen the last app" never shows the
+    /// connect window that says the last, and is in the stream before the
+    /// check at launch has found it.
     ///
     /// In the window with the keyboard, which is the one being looked at, or
     /// as one next takes it. Under every other note, not over any: see
-    /// `AppWindow.tellQuietly`.
-    private func offerUpdateNote() {
+    /// `AppWindow.tellQuietly`. The PC's conditions only while there is a
+    /// picture: over a stream that has stopped, why it was slow is not news.
+    private func offerQuietNote() {
         MainActor.assumeIsolated {
-            guard let version = Updater.shared.versionToTellInStream,
-                  !appWindows.contains(where: { $0.hasQuietNote }),
+            guard !appWindows.contains(where: { $0.hasQuietNote }),
                   let window = appWindows.first(where: { $0.hasKeyboard }) else { return }
-            window.tellQuietly(Updater.streamNote(version)) {
-                Updater.shared.toldInStream(version)
+            if pictureLive, let condition = hostNotes.next {
+                window.tellQuietly(HostNotes.text(for: condition)) { [weak self] in
+                    self?.hostNotes.told(condition)
+                }
+            } else if let version = Updater.shared.versionToTellInStream {
+                window.tellQuietly(Updater.streamNote(version)) {
+                    Updater.shared.toldInStream(version)
+                }
             }
         }
+    }
+
+    /// The PC said something new about its end: a note about what has passed
+    /// is taken back, and one about what has begun is offered.
+    private func hostConditionsChanged(_ conditions: HostConditions) {
+        for past in HostNotes.inOrder
+        where hostNotes.conditions.contains(past) && !conditions.contains(past) {
+            appWindows.forEach { $0.withdrawQuietly(HostNotes.text(for: past)) }
+        }
+        hostNotes.conditions = conditions
+        offerQuietNote()
     }
 
     /// One window, made the first time it is asked for and brought forward
@@ -3485,6 +3516,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hiddenRateCheck?.cancel()
         hiddenRateCheck = nil
         hiddenRate = HiddenRate()
+        hostNotes = HostNotes()
         clipboard?.stop()
         clipboard = nil
         stayAwake.release()
