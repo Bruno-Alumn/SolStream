@@ -334,6 +334,103 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertNil(TokenStore.token(for: "::1"))
     }
 
+    // MARK: - A refusal of the token stored for the address
+
+    private static let otherToken = "ffeeddccbbaa99887766554433221100"
+
+    /// Greets as TEST-PC and refuses `refusals` proofs, one after another.
+    private func refusingHost(_ refusals: Int) -> ScriptedHost {
+        ScriptedHost { _, connection in
+            connection.send(Self.helloAskingForAToken)
+            for _ in 0..<refusals {
+                guard connection.readLine(timeout: 5) != nil else { return }
+                connection.send(#"{"type":"auth","ok":false}"#)
+            }
+            Thread.sleep(forTimeInterval: 1)
+        }
+    }
+
+    /// What `agent` asks as it connects, answering each question but the last
+    /// with the next of `typed`.
+    private func asks(of agent: AgentConnection, typing typed: [String] = []) -> [String] {
+        var asks: [String] = []
+        let all = expectation(description: "asked \(typed.count + 1) time(s)")
+        agent.onState = { state in
+            guard case .needsToken(let name, let rejected) = state else { return }
+            asks.append("\(name) \(rejected)")
+            if asks.count <= typed.count {
+                agent.supplyToken(typed[asks.count - 1])
+            } else if asks.count == typed.count + 1 {
+                all.fulfill()
+            }
+        }
+        agent.connect()
+        wait(for: [all], timeout: 8)
+        return asks
+    }
+
+    /// The address now belongs to another PC: its refusal says nothing about
+    /// the pairing stored there, which is kept, and nobody is told a token
+    /// they never typed was wrong. A wrong one typed after that is said to
+    /// be, even when it is the stored one, and still costs the pairing nothing.
+    func testAnotherPCAtAReusedAddressKeepsThePairingStoredThere() throws {
+        TokenStore.set(Self.token, for: "::1")
+        TokenStore.setName("OFFICE-PC", for: "::1")
+        let host = refusingHost(3)
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        XCTAssertEqual(asks(of: agent, typing: [Self.otherToken, Self.token]),
+                       ["TEST-PC false", "TEST-PC true", "TEST-PC true"])
+        XCTAssertEqual(TokenStore.token(for: "::1"), Self.token)
+        XCTAssertEqual(TokenStore.name(for: "::1"), "OFFICE-PC")
+    }
+
+    /// The same PC refusing is a pairing made again on it: forgotten, and
+    /// said, as is one from before names were recorded.
+    func testTheSamePCRefusingForgetsThePairing() throws {
+        for name in ["test-pc", nil] {
+            TokenStore.set(Self.token, for: "::1")
+            if let name { TokenStore.setName(name, for: "::1") }
+            let host = refusingHost(1)
+            let port = try host.start()
+            defer { host.stop() }
+            let agent = AgentConnection(host: "::1", port: port)
+            defer { agent.disconnect() }
+            XCTAssertEqual(asks(of: agent).map { $0.hasSuffix("true") }, [true])
+            XCTAssertNil(TokenStore.token(for: "::1"))
+            XCTAssertNil(TokenStore.name(for: "::1"))
+        }
+    }
+
+    /// The PC now at the address is itself paired, at another one: its own
+    /// token is proved on the same connection, without asking.
+    func testAnotherPCAtAReusedAddressIsKnownByName() throws {
+        TokenStore.set(Self.otherToken, for: "::1")
+        TokenStore.setName("OFFICE-PC", for: "::1")
+        TokenStore.set(Self.token, for: "old-address.invalid")
+        TokenStore.setName("TEST-PC", for: "old-address.invalid")
+        let host = ScriptedHost { _, connection in
+            _ = connection.greetAndAuthenticate(token: Self.token, refusingFirst: true)
+            Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let record = StateRecord(agent)
+        let shown = expectation(description: "displays")
+        agent.onDisplays = { _ in shown.fulfill() }
+        agent.connect()
+        wait(for: [shown], timeout: 8)
+        agent.onDisplays = nil
+        XCTAssertFalse(record.states.contains { if case .needsToken = $0 { return true }; return false },
+                       "asked for a token it holds for this PC: \(record.states)")
+        XCTAssertEqual(TokenStore.token(for: "::1"), Self.token)
+        XCTAssertEqual(TokenStore.name(for: "::1"), "TEST-PC")
+    }
+
     /// Something on the network that asks for no token -- and calls itself
     /// "localhost" in its greeting -- is refused, and nothing is asked of it:
     /// the address dialled decides, and only this machine's own loopback may
@@ -1573,13 +1670,19 @@ private final class ScriptedConnection {
     /// when the Mac's first line is not a proof of `token`.
     /// - Parameter early: lines to send ahead of the greeting, and again
     ///   between the Mac's proof and the reply to it.
+    /// - Parameter refusingFirst: refuse the first proof, whatever it proves,
+    ///   and take the next.
     @discardableResult
-    func greetAndAuthenticate(token: String, early: [String] = [])
+    func greetAndAuthenticate(token: String, early: [String] = [], refusingFirst: Bool = false)
         -> (auth: [String: Any], channel: ChannelCrypto)? {
         let challenge = ScriptedHost.randomHex(32)
         early.forEach(send)
         send(#"{"type":"hello","version":2,"host":"TEST-PC","needsAuth":true,"#
              + #""challenge":"\#(challenge)","channelCrypto":2}"#)
+        if refusingFirst {
+            guard readLine(timeout: 5) != nil else { return nil }
+            send(#"{"type":"auth","ok":false}"#)
+        }
         let proofLine = readLine(timeout: 5)
         early.forEach(send)
         guard let auth = ScriptedHost.json(proofLine),

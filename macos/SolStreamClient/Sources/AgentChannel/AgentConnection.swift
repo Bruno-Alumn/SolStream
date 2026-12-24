@@ -483,6 +483,24 @@ public final class AgentConnection {
     /// connection, which would spend one of the PC's three tries each time
     /// and turn a "wrong token" back into "not paired".
     private var refusedNameToken: String?
+    /// The token stored for this address, once a PC by another name refused
+    /// it there: a token typed after that and refused as well was typed
+    /// wrong, even if it is the same one.
+    private var refusedStoredToken: String?
+
+    /// Whether what answers calls itself something other than the PC paired
+    /// at this address: its router has given the address to another PC, most
+    /// likely. The name is cleartext, so this only ever decides what is kept
+    /// and asked -- never that a token need not be proved.
+    private var isAnotherPC: Bool {
+        guard let greetedName, let paired = TokenStore.name(for: host) else { return false }
+        return paired.caseInsensitiveCompare(greetedName) != .orderedSame
+    }
+    /// The PC a token is asked for: the one that answered, when that is not
+    /// the one paired here -- the token to type is on its window.
+    private var askedName: String {
+        isAnotherPC ? greetedName ?? shownName : shownName
+    }
 
     /// Whether a token is held for `host`, without reading it -- or, given
     /// the name a PC answers discovery with, for that PC at another address:
@@ -561,7 +579,7 @@ public final class AgentConnection {
             guard Data(smtHex: trimmed) != nil else {
                 Log.error("[agent] the token typed for \(self.host) is not hexadecimal; "
                           + "asking again rather than dropping the connection")
-                self.report(.needsToken(host: self.shownName, rejected: true))
+                self.report(.needsToken(host: self.askedName, rejected: true))
                 return
             }
             self.token = trimmed
@@ -3048,7 +3066,7 @@ public final class AgentConnection {
                     // simply waiting to be told who we are. Ask, rather than
                     // tearing down and telling the user to find a command line.
                     awaitingToken = true
-                    report(.needsToken(host: host, rejected: false))
+                    report(.needsToken(host: askedName, rejected: false))
                     return
                 }
                 // Nor a proof to a host that does not offer to seal: every host
@@ -3249,10 +3267,39 @@ public final class AgentConnection {
                 token = nil
                 pendingEphemeral = nil
                 awaitingToken = true
-                report(.needsToken(host: shownName, rejected: false))
+                report(.needsToken(host: askedName, rejected: false))
+            } else if isAnotherPC, let refused = token, refused != refusedStoredToken,
+                      refused == TokenStore.token(for: host) {
+                // Another PC at an address this Mac paired with a different
+                // one: the token was never this PC's to accept. Kept, since
+                // it is the only copy of a pairing that still stands and the
+                // PC it is for may be back here tomorrow; deleted, that PC
+                // had to be paired again at its own keyboard.
+                Log.info("[agent] \(self.host) was paired as another PC and now answers as "
+                         + "\(greetedName ?? "?"); keeping the token stored for it")
+                refusedStoredToken = refused
+                token = nil
+                pendingEphemeral = nil
+                // This PC's own token, when it is paired at another address.
+                // Looked for here because the greeting looks by name only
+                // when the address has no token, and it goes on having one.
+                if let greetedName, let byName = TokenStore.token(forPCNamed: greetedName),
+                   byName != refused, byName != refusedNameToken {
+                    Log.info("[agent] trying the token paired with \(greetedName) at another address")
+                    token = byName
+                    nameToken = byName
+                    // Whatever is held stays held: this proof's reply lets it go.
+                    if authenticate(with: byName) { return }
+                    token = nil
+                    nameToken = nil
+                }
+                awaitingToken = true
+                report(.needsToken(host: askedName, rejected: false))
             } else {
                 Log.error("[agent] token rejected")
-                TokenStore.remove(for: host)
+                // A token typed for another PC at this address says nothing
+                // about the one stored here; see above.
+                if !isAnotherPC { TokenStore.remove(for: host) }
 
                 // And forget it here too, not only on disk. It was cleared from
                 // UserDefaults and left in this object, so a reconnect before the
@@ -3263,7 +3310,7 @@ public final class AgentConnection {
                 token = nil
                 pendingEphemeral = nil
                 awaitingToken = true
-                report(.needsToken(host: shownName, rejected: true))
+                report(.needsToken(host: askedName, rejected: true))
             }
             // Whichever way it went, the framing is now settled on both ends.
             // Refused, they are held again (`mayTalk`) for the next proof
