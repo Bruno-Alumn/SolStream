@@ -6859,7 +6859,7 @@ constexpr int kMaxAuthFailures = 3;
 // network change can take it over rather than be told it is busy with itself
 // (session_takeover.h).
 //
-// All four fields are guarded by g_holder_mutex. The socket is cleared under
+// All these fields are guarded by g_holder_mutex. The socket is cleared under
 // it BEFORE the serving thread closes the socket, so a takeover that shuts the
 // holder down can never reach a handle Winsock has since given to somebody
 // else -- it reuses SOCKET values freely.
@@ -6867,6 +6867,14 @@ std::mutex g_holder_mutex;
 SOCKET g_holder_socket = INVALID_SOCKET;
 /// The id that Mac sent with its auth proof; empty for one that sent none.
 std::string g_holder_id;
+/// Which of that Mac's connections it is, by the random value the same line
+/// named it by; empty for one that named none. Taken only from a line that
+/// proved the token, and never written to the log. That proof does not cover
+/// it, any more than it does the id: changing it on the way here gets nobody a
+/// session, since asking for one takes a proof of its own.
+std::string g_holder_session;
+/// When it proved the token.
+unsigned long long g_holder_since = 0;
 /// Set by a takeover, read by the serving thread on its next wakeup.
 bool g_holder_retiring = false;
 /// When the holder was last heard from: by the serving thread's reads, and by
@@ -6874,12 +6882,14 @@ bool g_holder_retiring = false;
 solstream::HolderHearing g_holder_hearing;
 
 /// Record `client` as the session's holder, the moment it is authenticated.
-void BecomeHolder(SOCKET client, const std::string& id) {
+void BecomeHolder(SOCKET client, const std::string& id, const std::string& session) {
     std::lock_guard<std::mutex> lock(g_holder_mutex);
     g_holder_socket = client;
     g_holder_id = id;
+    g_holder_session = session;
+    g_holder_since = GetTickCount64();
     g_holder_retiring = false;
-    g_holder_hearing = solstream::HeardFresh(GetTickCount64());
+    g_holder_hearing = solstream::HeardFresh(g_holder_since);
 }
 
 /// Bytes waiting unread on `socket`, or nothing known.
@@ -7018,6 +7028,7 @@ void ServeClient(SOCKET client) {
             if (g_holder_socket == socket) {
                 g_holder_socket = INVALID_SOCKET;
                 g_holder_id.clear();
+                g_holder_session.clear();
                 g_holder_retiring = false;
             }
         }
@@ -7031,7 +7042,7 @@ void ServeClient(SOCKET client) {
             Log("[agent] let go of a loopback session: an update is being installed");
             return;
         }
-        BecomeHolder(client, std::string());
+        BecomeHolder(client, std::string(), std::string());
         if (!SendLine(client, DisplaysJson(EnumerateDisplays()))) {
             return;
         }
@@ -7220,7 +7231,11 @@ void ServeClient(SOCKET client) {
                 if (!FieldString(line, "client", id) || !solstream::IsClientId(id)) {
                     id.clear();
                 }
-                BecomeHolder(client, id);
+                std::string session;
+                if (!FieldString(line, "session", session) || !solstream::IsClientId(session)) {
+                    session.clear();
+                }
+                BecomeHolder(client, id, session);
                 // And what it can be told, before anything is.
                 std::string pushes;
                 FieldString(line, "pushes", pushes);
@@ -7448,31 +7463,44 @@ bool ReadOnlyLine(SOCKET socket, DWORD budget_ms, size_t max_bytes, std::string&
 /// as two fields a Mac that predates them ignores: it reports the refusal and
 /// closes, exactly as before. A Mac that understands them answers with a
 /// takeover proof over a fresh challenge and the id it gave in its own auth.
+///
+/// "takeoverSession" beside them says this host knows connections by name too.
+/// "takeover" stays 1, the only value a Mac built before that takes for an
+/// offer; one built since names its connection in the request and proves both.
 bool ListenForTakeover(SOCKET client) {
     const std::string challenge = RandomHex(32);
     if (challenge.empty()) {
         SendKnockLine(client, BusyLine(AnotherMacMessage(), std::string()));
         return false;
     }
+    const ULONGLONG offered_at = GetTickCount64();
     if (!SendKnockLine(client, BusyLine(AnotherMacMessage(),
-                                   ",\"takeover\":1,\"challenge\":\"" + challenge + "\""))) {
+                                   ",\"takeover\":1,\"takeoverSession\":1,\"challenge\":\""
+                                       + challenge + "\""))) {
         return false;
     }
     std::string line;
     if (!ReadOnlyLine(client, kTakeoverListenMs, 4096, line)) {
         return false;
     }
-    std::string command, proof, cnonce, id;
+    std::string command, proof, cnonce, id, session;
     if (!FieldString(line, "cmd", command) || command != "takeover") {
         return false;
     }
     FieldString(line, "proof", proof);
     FieldString(line, "cnonce", cnonce);
     FieldString(line, "client", id);
-    const bool proof_ok = solstream::TakeoverProofMatches(g_token, challenge, cnonce, id, proof);
+    // A request that names a connection must have it in its proof. There is no
+    // falling back from the one to the other: a name the proof does not cover
+    // is a request that proved nothing.
+    const bool proof_ok =
+        FieldString(line, "session", session)
+            ? solstream::TakeoverSessionProofMatches(g_token, challenge, cnonce, id, session, proof)
+            : solstream::TakeoverProofMatches(g_token, challenge, cnonce, id, proof);
 
     solstream::TakeoverVerdict verdict;
     unsigned long long silent_ms = 0;
+    bool same_connection = false;
     {
         std::lock_guard<std::mutex> lock(g_holder_mutex);
         const bool present = g_holder_socket != INVALID_SOCKET;
@@ -7489,8 +7517,11 @@ bool ListenForTakeover(SOCKET client) {
                 unread = g_holder_hearing.unread;
             }
             silent_ms = solstream::HearingSilentMs(g_holder_hearing, unread, GetTickCount64());
+            same_connection =
+                solstream::SameConnection(session, g_holder_session, offered_at, g_holder_since);
         }
-        verdict = solstream::DecideTakeover(proof_ok, id, present, g_holder_id, silent_ms);
+        verdict = solstream::DecideTakeover(proof_ok, id, present, g_holder_id, silent_ms,
+                                            same_connection);
         if (verdict == solstream::TakeoverVerdict::Take && present) {
             // Under the lock, so this is still the holder's socket and not a
             // handle reissued since. The flag is what ends its wait for the
@@ -7520,8 +7551,8 @@ bool ListenForTakeover(SOCKET client) {
         case solstream::TakeoverVerdict::Take:
             break;
     }
-    Log("[agent] the Mac that held the session is taking it over (silent for %llus)",
-        silent_ms / 1000);
+    Log("[agent] the Mac that held the session is taking it over (silent for %llus%s)",
+        silent_ms / 1000, same_connection ? ", the same connection come back" : "");
 
     const ULONGLONG deadline = GetTickCount64() + kTakeoverWaitMs;
     for (;;) {

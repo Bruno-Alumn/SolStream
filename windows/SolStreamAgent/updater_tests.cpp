@@ -3226,6 +3226,59 @@ void TestTakeoverProof() {
     CHECK(!TakeoverProofMatches(token, "zz" + challenge.substr(2), cnonce, id, proof));
 }
 
+/// The proof that names the connection too, against the vector the Mac's tests
+/// check; and that neither proof stands in for the other.
+void TestTakeoverSessionProof() {
+    const std::string token = "00112233445566778899aabbccddeeff";
+    const std::string challenge =
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const std::string cnonce =
+        "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f";
+    const std::string id = "0123456789abcdef0123456789abcdef";
+    const std::string session = "8899aabbccddeeff0011223344556677";
+    const std::string proof =
+        "24303b36e0411dfed25e3abdef0a502ff43d566040c0fabca477e83679ad90c6";
+    const std::string v1 =
+        "2e9724ecddb956360f9455f33d31d1157c2a3d13aac41a4c8085879862b2bc38";
+
+    CHECK(ToHex(TakeoverHmac(FromHex(token),
+                             TakeoverSessionProofMessage(FromHex(challenge), FromHex(cnonce), id,
+                                                         session)))
+          == proof);
+    CHECK(TakeoverSessionProofMatches(token, challenge, cnonce, id, session, proof));
+
+    // Another connection's name, or another Mac's id, under the same proof.
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce, id,
+                                       "8899aabbccddeeff0011223344556678", proof));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce,
+                                       "fedcba9876543210fedcba9876543210", session, proof));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce, session, id, proof));
+
+    // A v1 proof with a name put beside it on the way, and a v2 one with its
+    // name taken out: neither is a proof of anything.
+    CHECK(TakeoverProofMatches(token, challenge, cnonce, id, v1));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce, id, session, v1));
+    CHECK(!TakeoverProofMatches(token, challenge, cnonce, id, proof));
+    // Nor is the auth proof.
+    CHECK(!TakeoverSessionProofMatches(
+        token, challenge, cnonce, id, session,
+        "8088d61292cfe919910042d796548189e271424c40025e35719b0e6369c3eacc"));
+
+    // Another token, challenge or nonce, and everything malformed.
+    CHECK(!TakeoverSessionProofMatches("ffeeddccbbaa99887766554433221100", challenge, cnonce, id,
+                                       session, proof));
+    CHECK(!TakeoverSessionProofMatches(token, cnonce, challenge, id, session, proof));
+    CHECK(!TakeoverSessionProofMatches("", challenge, cnonce, id, session, proof));
+    CHECK(!TakeoverSessionProofMatches(token, challenge.substr(2), cnonce, id, session, proof));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce + "00", id, session, proof));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce, id, session, ""));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce, id, session, proof.substr(2)));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce, "", session, proof));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce, id, "", proof));
+    CHECK(!TakeoverSessionProofMatches(token, challenge, cnonce, id,
+                                       "8899AABBCCDDEEFF0011223344556677", proof));
+}
+
 void TestClientId() {
     CHECK(IsClientId("0123456789abcdef0123456789abcdef"));
     CHECK(IsClientId("00000000000000000000000000000000"));
@@ -3274,6 +3327,42 @@ void TestDecideTakeover() {
     // may have the free slot, as it would have on its next knock.
     CHECK(DecideTakeover(true, mine, false, "", 0) == TakeoverVerdict::Take);
     CHECK(DecideTakeover(true, theirs, false, "", 0) == TakeoverVerdict::Take);
+}
+
+/// The connection whose own socket died has its session back at once, and
+/// nobody else does.
+void TestSameConnection() {
+    const std::string mac = "0123456789abcdef0123456789abcdef";
+    const std::string other_mac = "fedcba9876543210fedcba9876543210";
+    const std::string mine = "8899aabbccddeeff0011223344556677";
+    const std::string second_copy = "7766554433221100ffeeddccbbaa9988";
+
+    CHECK(SameConnection(mine, mine, 5000, 1000));
+    // A second copy of the app on the same Mac, and a holder or a knock that
+    // named no connection -- two of those are not one connection.
+    CHECK(!SameConnection(second_copy, mine, 5000, 1000));
+    CHECK(!SameConnection(mine, "", 5000, 1000));
+    CHECK(!SameConnection("", mine, 5000, 1000));
+    CHECK(!SameConnection("", "", 5000, 1000));
+    CHECK(!SameConnection("mine", "mine", 5000, 1000));
+    // A request that was so long on its way that the connection has been back
+    // since: the holder is the newer socket, and is not ended for the older.
+    CHECK(!SameConnection(mine, mine, 5000, 6000));
+    CHECK(!SameConnection(mine, mine, 5000, 5000));
+
+    // At once, however lately the session was heard from.
+    CHECK(DecideTakeover(true, mac, true, mac, 0, true) == TakeoverVerdict::Take);
+    CHECK(DecideTakeover(true, mac, true, mac, kTakeoverSilenceMs - 1, true)
+          == TakeoverVerdict::Take);
+    // Without it, the wait stands.
+    CHECK(DecideTakeover(true, mac, true, mac, 0, false) == TakeoverVerdict::NotYet);
+    // It stands in for neither the proof nor the id.
+    CHECK(DecideTakeover(false, mac, true, mac, 0, true) == TakeoverVerdict::Refused);
+    CHECK(DecideTakeover(false, mac, true, mac, kTakeoverSilenceMs, true)
+          == TakeoverVerdict::Refused);
+    CHECK(DecideTakeover(true, other_mac, true, mac, 0, true) == TakeoverVerdict::Another);
+    CHECK(DecideTakeover(true, mac, true, "", 0, true) == TakeoverVerdict::Another);
+    CHECK(DecideTakeover(true, "", true, "", 0, true) == TakeoverVerdict::Another);
 }
 
 /// When the session's Mac counts as heard from, through a long command that
@@ -6547,8 +6636,10 @@ int wmain(int argc, wchar_t** argv) {
     TestOverflowGate();
     TestVideoPayload();
     TestTakeoverProof();
+    TestTakeoverSessionProof();
     TestClientId();
     TestDecideTakeover();
+    TestSameConnection();
     TestHolderHearing();
     TestScanKeys();
     TestCharKeys();

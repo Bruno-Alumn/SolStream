@@ -231,6 +231,10 @@ everything after the proof is encrypted (see Pairing).
 | `{"cmd":"quit","id":N,"force":0}` | `{"type":"quit","ok":true,"windows":N}` once the app's windows have been asked to close, `{"type":"quit","ok":true,"forced":true}` with `"force":1`, or `{"type":"quit","ok":false,"reason":"…"}` in words the Mac shows; the window must be one being streamed or one the `windows` list offers |
 | `{"cmd":"download","id":N,"offset":O}` | `{"type":"download","ok":true,"id","total","offset","data"}`: 512 KB of a file offered with Send to Mac, base64; the last chunk withdraws the offer. `{"cmd":"download","id":N,"offset":0,"cancel":1}` lets go of it early (`"cancelled":true`); a failure is `ok:false` with `message` |
 
+`auth` may also carry `client` and `session`, which name the Mac and its
+connection for a takeover, and `pushes`, the names of the pushes the Mac
+understands beyond the first ones.
+
 `takeover` is not in the table: it is not a command on this connection but the
 answer to a `busy` line that offers one, sent before any `hello`. See *One Mac
 at a time*, below, and `docs/architecture.md` for the line and its proof.
@@ -503,6 +507,8 @@ When a token is set, any knock while a session is held is offered a takeover
 -- it may be that Mac's own session, left by a network change no FIN reported,
 and only its proof can say -- on a thread of its own, at most four at a time. Lines to such a socket never wait on the lock the
 live session's sends hold, which a send to a Mac whose network had gone can
-keep for up to 30 s. A knock past the four is told the PC is busy answering
+keep for up to 30 s. The Mac that holds the session has it back at once when it
+is the same connection asking, and otherwise once the session has been silent
+for 15 s; `docs/architecture.md` has the two proofs. A knock past the four is told the PC is busy answering
 other connections, with no `holder`, so a Mac that is reconnecting tries again
 and one connecting fresh says to go back and connect again.
