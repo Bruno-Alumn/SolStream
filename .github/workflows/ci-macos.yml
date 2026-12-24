@@ -1,7 +1,8 @@
 name: CI macOS
 
 # The Mac client, whenever anything it is built from changes. A pull request
-# runs only the tests unless it changes the packaging.
+# packages it and streams to it only when it changes the app, the packaging or
+# that test; the unit tests always run.
 on:
   push:
     branches: [main]
@@ -16,6 +17,8 @@ on:
       - 'tests/update-vector/**'
       # InputBatchTests reads the datagram the host's test reads.
       - 'tests/input-vector/**'
+      # The packaged app streams from the stand-in for the PC in there.
+      - 'tests/stream/**'
       - 'docs/updates.md'
       - '.github/workflows/ci-macos.yml'
   pull_request:
@@ -30,6 +33,8 @@ on:
       - 'tests/update-vector/**'
       # InputBatchTests reads the datagram the host's test reads.
       - 'tests/input-vector/**'
+      # The packaged app streams from the stand-in for the PC in there.
+      - 'tests/stream/**'
       - 'docs/updates.md'
       - '.github/workflows/ci-macos.yml'
   workflow_dispatch:
@@ -54,11 +59,11 @@ jobs:
           fetch-depth: 2
       - name: Toolchain
         run: swift --version
-      - name: Does this change the packaging?
+      - name: Does this change the packaged app?
         id: packaging
         if: github.event_name == 'pull_request'
         run: |
-          if git diff --name-only HEAD^1 HEAD | grep -Eq '^(scripts/package-macos\.sh|VERSION|macos/SolStreamClient/Package\.swift|macos/SolStreamClient/Resources/.*|\.github/workflows/ci-macos\.yml)$'; then
+          if git diff --name-only HEAD^1 HEAD | grep -Eq '^(scripts/package-macos\.sh|VERSION|macos/SolStreamClient/Package\.swift|macos/SolStreamClient/(Resources|Sources)/.*|tests/stream/.*|\.github/workflows/ci-macos\.yml)$'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Package
@@ -66,10 +71,31 @@ jobs:
         # architecture only (a release adds --universal): the zip and DMG
         # names, the strict signature check and the zip unpacked and checked
         # as the updater will. A break here would otherwise first show on a
-        # pushed tag. On main, and on a pull request that changes the
-        # packaging. The tests below make the debug build.
+        # pushed tag. On main, and on a pull request that changes the app or
+        # its packaging. The tests below make the debug build.
         if: github.event_name != 'pull_request' || steps.packaging.outputs.changed == 'true'
         run: bash scripts/package-macos.sh --dev
+      # The packaged app, streaming from a stand-in for the PC on this runner:
+      # pairing, the sealed channel, the picture on its screen, the pointer,
+      # a dropped connection. See tests/stream/mac_stream_test.py.
+      - name: Install the stream test's needs
+        if: github.event_name != 'pull_request' || steps.packaging.outputs.changed == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --disable-pip-version-check -r tests/stream/requirements.txt
+      - name: Stream to the packaged app
+        id: stream
+        if: github.event_name != 'pull_request' || steps.packaging.outputs.changed == 'true'
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" tests/stream/mac_stream_test.py --app macos/SolStreamClient/.build/release/SolStream.app --artifacts mac-stream-test
+      - name: Keep the app's log and screenshot
+        # A failure, or a run by hand, which is made to look at them.
+        if: steps.stream.outcome != 'skipped' && (failure() || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-stream-test
+          path: mac-stream-test
+          if-no-files-found: ignore
       - name: Test
         working-directory: macos/SolStreamClient
         # The UI tests launch the app and need a logged-in session; the unit

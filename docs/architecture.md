@@ -187,6 +187,7 @@ and crops, which is what lets several windows share one encoder.
 | Sustained frame rate | **49 fps at 3600×2338**, capture-bound; the encoder and transport kept up with all of it |
 | Swap-chain applications | WGC sees them, per-window and per-display alike — not black rectangles |
 | A whole stream, on every change to the host | `tests/stream/stream_test.py`, on CI's Windows Server 2022: software H.264 at 1024×768, no sound |
+| The packaged Mac app's end of a stream, on every change to the app | `tests/stream/mac_stream_test.py`, on CI's macOS runner, against a stand-in for the PC written from these documents: the token and the sealed channel, the picture on its screen, the pointer, a lost fragment, and a dropped connection taken back. A stand-in is not a PC: a real encoder and its timing, a real network, and the two real ends together are **not covered**, nor is what the sound is like |
 | The Windows windows, through a screen reader's interfaces | `tests/windows/access_test.py`, on the same runner: every control by name, role and state, and what is announced. What Narrator and NVDA say aloud is **untested** |
 | Behaviour under real loss | **unmeasured**; no recovery tier has been exercised |
 | Windows 10, AMD, Intel | **untested**; every figure here is one RTX 4070 SUPER on Windows 11 |
