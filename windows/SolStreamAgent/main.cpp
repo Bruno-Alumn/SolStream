@@ -6822,9 +6822,10 @@ constexpr DWORD kPreAuthTimeoutMs = 15000;
 /// SO_RCVTIMEO is applied per recv() call, so every byte that arrives starts
 /// those fifteen seconds again: anyone who can open this port can hold the
 /// agent's only client slot for as long as they like by writing one byte every
-/// fourteen seconds, and never authenticating. While they hold it the accept
-/// loop closes the paired Mac on arrival without a word, so the symptom is a
-/// Mac that reconnects, is dropped, backs off and reconnects, for ever.
+/// fourteen seconds, and never authenticating. While they hold it the paired
+/// Mac has to ask for the place (see ListenForTakeover), and one that cannot --
+/// a Mac still to be paired, or one that finds every listener taken -- is kept
+/// out: it reconnects, is turned away, backs off and reconnects, for ever.
 ///
 /// This clock starts when the socket is accepted and nothing resets it.
 ///
@@ -6881,15 +6882,46 @@ bool g_holder_retiring = false;
 /// knocks that find more waiting unread than before (session_takeover.h).
 solstream::HolderHearing g_holder_hearing;
 
-/// Record `client` as the session's holder, the moment it is authenticated.
-void BecomeHolder(SOCKET client, const std::string& id, const std::string& session) {
+/// The connection in the one slot while it has proved nothing: a Mac at its
+/// token sheet, a stranger, or a paired Mac a round trip from proving itself.
+/// Under the same mutex, cleared before its socket is closed for the same
+/// reason, and never set together with g_holder_socket.
+SOCKET g_occupant_socket = INVALID_SOCKET;
+/// When it got the slot.
+unsigned long long g_occupant_since = 0;
+/// Set by a paired Mac that is taking its place.
+bool g_occupant_retiring = false;
+
+/// Record `client` as holding the slot with nothing proved.
+void BecomeOccupant(SOCKET client) {
     std::lock_guard<std::mutex> lock(g_holder_mutex);
+    g_occupant_socket = client;
+    g_occupant_since = GetTickCount64();
+    g_occupant_retiring = false;
+}
+
+/// Record `client` as the session's holder, the moment it is authenticated.
+/// False when a paired Mac has already been given its place.
+///
+/// This is where a connection proving the token and a Mac asking for its place
+/// are put in order, by who has the mutex first. Here first, and the Mac that
+/// asked finds a holder and gives way. The other first, and this connection's
+/// socket is already shut down, so it could not be served whatever this said.
+bool BecomeHolder(SOCKET client, const std::string& id, const std::string& session) {
+    std::lock_guard<std::mutex> lock(g_holder_mutex);
+    if (g_occupant_socket == client) {
+        if (g_occupant_retiring) {
+            return false;
+        }
+        g_occupant_socket = INVALID_SOCKET;
+    }
     g_holder_socket = client;
     g_holder_id = id;
     g_holder_session = session;
     g_holder_since = GetTickCount64();
     g_holder_retiring = false;
     g_holder_hearing = solstream::HeardFresh(g_holder_since);
+    return true;
 }
 
 /// Bytes waiting unread on `socket`, or nothing known.
@@ -6913,10 +6945,11 @@ void HeardFromHolder(SOCKET client, unsigned long long sent_by) {
     solstream::HearingRead(g_holder_hearing, sent_by, known ? left : g_holder_hearing.unread);
 }
 
-/// Whether a takeover has asked `client`'s session to end.
+/// Whether a takeover has asked `client` to end, session or none.
 bool SessionRetired(SOCKET client) {
     std::lock_guard<std::mutex> lock(g_holder_mutex);
-    return g_holder_socket == client && g_holder_retiring;
+    return (g_holder_socket == client && g_holder_retiring)
+        || (g_occupant_socket == client && g_occupant_retiring);
 }
 
 enum class ClientWait { Readable, Idle, Retired, Failed };
@@ -7019,8 +7052,8 @@ void ServeClient(SOCKET client) {
             }
         }
     } counted{authenticated};
-    // And the holder's record goes with it, under its lock and before the
-    // caller closes this socket -- see g_holder_mutex.
+    // And the holder's record goes with it, or the occupant's, under their lock
+    // and before the caller closes this socket -- see g_holder_mutex.
     struct Holding {
         SOCKET socket;
         ~Holding() {
@@ -7030,6 +7063,10 @@ void ServeClient(SOCKET client) {
                 g_holder_id.clear();
                 g_holder_session.clear();
                 g_holder_retiring = false;
+            }
+            if (g_occupant_socket == socket) {
+                g_occupant_socket = INVALID_SOCKET;
+                g_occupant_retiring = false;
             }
         }
     } holding{client};
@@ -7042,10 +7079,13 @@ void ServeClient(SOCKET client) {
             Log("[agent] let go of a loopback session: an update is being installed");
             return;
         }
+        // Never an occupant, so never refused.
         BecomeHolder(client, std::string(), std::string());
         if (!SendLine(client, DisplaysJson(EnumerateDisplays()))) {
             return;
         }
+    } else {
+        BecomeOccupant(client);
     }
 
     std::string buffer;
@@ -7073,7 +7113,9 @@ void ServeClient(SOCKET client) {
         const bool came_while_busy = UnreadBytes(client, waiting) && waiting > 0;
         const ClientWait waited = AwaitClient(client, timeout_ms);
         if (waited == ClientWait::Retired) {
-            Log("[agent] ending this session: the Mac that held it has taken it over");
+            if (authenticated) {
+                Log("[agent] ending this session: the Mac that held it has taken it over");
+            }
             return;
         }
         if (waited == ClientWait::Failed) {
@@ -7186,6 +7228,30 @@ void ServeClient(SOCKET client) {
                 Log("[agent] let go of a Mac that authenticated as an update began");
                 return;
             }
+            // Recorded before it is answered, so that a paired Mac asking for
+            // this place finds either a holder or a connection that has proved
+            // nothing, never one that has and is not written down yet. Closed
+            // without a word when it was too late: this Mac's token is good, and
+            // its reconnect asks as any other does.
+            if (authenticated && !was_authenticated) {
+                // Who this is, from the line that proved it. A Mac that
+                // predates the fields sends none: without an id its session is
+                // one nobody can take over, and without a name one that is
+                // waited for.
+                std::string id;
+                if (!FieldString(line, "client", id) || !solstream::IsClientId(id)) {
+                    id.clear();
+                }
+                std::string session;
+                if (!FieldString(line, "session", session) || !solstream::IsClientId(session)) {
+                    session.clear();
+                }
+                if (!BecomeHolder(client, id, session)) {
+                    Log("[agent] let go of a Mac that authenticated as another was given its "
+                        "place");
+                    return;
+                }
+            }
             // The reply and the switch to sealed records under one hold of the
             // send lock: in between, a push -- authorised from the start on
             // loopback -- went out as a plain line after the Mac had begun
@@ -7224,18 +7290,6 @@ void ServeClient(SOCKET client) {
                 timeout_ms = kIdleTimeoutMs;
                 setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
                            (const char*) &timeout_ms, sizeof(timeout_ms));
-                // Who this is, from the line that proved it. A Mac that
-                // predates the field sends none, and its session is then one
-                // nobody can take over.
-                std::string id;
-                if (!FieldString(line, "client", id) || !solstream::IsClientId(id)) {
-                    id.clear();
-                }
-                std::string session;
-                if (!FieldString(line, "session", session) || !solstream::IsClientId(session)) {
-                    session.clear();
-                }
-                BecomeHolder(client, id, session);
                 // And what it can be told, before anything is.
                 std::string pushes;
                 FieldString(line, "pushes", pushes);
@@ -7381,6 +7435,7 @@ constexpr DWORD kTakeoverListenMs = 5000;
 /// How long a takeover waits for the session it ended to let go of the slot.
 /// The teardown joins the cursor watcher (up to two seconds) and stops the
 /// media session; a session stuck in a command takes as long as the command.
+/// A connection that has proved nothing has kOccupantGraceMs before that.
 /// The Mac waits twelve seconds for an answer, so this has to be well inside.
 constexpr DWORD kTakeoverWaitMs = 8000;
 
@@ -7405,6 +7460,13 @@ std::string CrowdedMessage() {
 
 std::string SameMacMessage() {
     return ComputerName() + " is still letting go of this Mac's last connection.";
+}
+
+/// For a Mac that finds the slot held by a connection that has proved nothing.
+/// Nobody is streaming, so nothing here says so.
+std::string UnprovedMessage() {
+    return ComputerName() + " is waiting for a pairing token on another connection. If SolStream "
+        "is open on another Mac, close it there, then connect again.";
 }
 
 /// One line from a socket nobody else is reading: within `budget_ms` in all,
@@ -7467,16 +7529,32 @@ bool ReadOnlyLine(SOCKET socket, DWORD budget_ms, size_t max_bytes, std::string&
 /// "takeoverSession" beside them says this host knows connections by name too.
 /// "takeover" stays 1, the only value a Mac built before that takes for an
 /// offer; one built since names its connection in the request and proves both.
-bool ListenForTakeover(SOCKET client) {
+///
+/// `unproved` is for a slot held by a connection that had proved nothing when
+/// the knock came. Every Mac since 1.0.1 answers the offer the same way there,
+/// and its proof gets it the slot. The line carries "holder":"self" as well,
+/// which to all of those means wait: one that has no token to answer with goes
+/// on knocking, as it did when it was closed on arrival, where a `busy` that
+/// names nobody is final on a first connection.
+///
+/// This is for the accident: a second Mac left at its token sheet, or something
+/// that opened the port and stayed. It does not stop a deliberate flood.
+/// Whoever opens connections faster than the slot comes free can still get to
+/// it first, and can keep every listener busy.
+bool ListenForTakeover(SOCKET client, bool unproved) {
     const std::string challenge = RandomHex(32);
     if (challenge.empty()) {
-        SendKnockLine(client, BusyLine(AnotherMacMessage(), std::string()));
+        if (!unproved) {
+            SendKnockLine(client, BusyLine(AnotherMacMessage(), std::string()));
+        }
         return false;
     }
     const ULONGLONG offered_at = GetTickCount64();
-    if (!SendKnockLine(client, BusyLine(AnotherMacMessage(),
-                                   ",\"takeover\":1,\"takeoverSession\":1,\"challenge\":\""
-                                       + challenge + "\""))) {
+    const std::string offer =
+        ",\"takeover\":1,\"takeoverSession\":1,\"challenge\":\"" + challenge + "\"";
+    if (!SendKnockLine(client, unproved
+                                   ? BusyLine(UnprovedMessage(), offer + ",\"holder\":\"self\"")
+                                   : BusyLine(AnotherMacMessage(), offer))) {
         return false;
     }
     std::string line;
@@ -7501,9 +7579,10 @@ bool ListenForTakeover(SOCKET client) {
     solstream::TakeoverVerdict verdict;
     unsigned long long silent_ms = 0;
     bool same_connection = false;
+    bool present = false;
     {
         std::lock_guard<std::mutex> lock(g_holder_mutex);
-        const bool present = g_holder_socket != INVALID_SOCKET;
+        present = g_holder_socket != INVALID_SOCKET;
         // A serving thread inside a long command -- a launch waits up to a
         // minute for its window -- reads nothing until it returns, while a live
         // Mac's pings pile up unread behind it. More waiting than at the last
@@ -7535,7 +7614,12 @@ bool ListenForTakeover(SOCKET client) {
         case solstream::TakeoverVerdict::Refused:
             Log("[agent] refused a takeover from %s that did not prove the token",
                 t_peer.c_str());
-            SendKnockLine(client, BusyLine(AnotherMacMessage(), std::string()));
+            // Nobody may be streaming, and a Mac paired before the token
+            // changed must come back until it is asked for the new one: closed
+            // without a word, as it was on arrival.
+            if (!unproved) {
+                SendKnockLine(client, BusyLine(AnotherMacMessage(), std::string()));
+            }
             return false;
         case solstream::TakeoverVerdict::Another:
             Log("[agent] refused a takeover from %s: the session belongs to another Mac",
@@ -7551,11 +7635,40 @@ bool ListenForTakeover(SOCKET client) {
         case solstream::TakeoverVerdict::Take:
             break;
     }
-    Log("[agent] the Mac that held the session is taking it over (silent for %llus%s)",
-        silent_ms / 1000, same_connection ? ", the same connection come back" : "");
+    if (present) {
+        Log("[agent] the Mac that held the session is taking it over (silent for %llus%s)",
+            silent_ms / 1000, same_connection ? ", the same connection come back" : "");
+    } else {
+        Log("[agent] a paired Mac at %s has asked for the socket, which nobody has "
+            "authenticated on", t_peer.c_str());
+    }
 
     const ULONGLONG deadline = GetTickCount64() + kTakeoverWaitMs;
     for (;;) {
+        // Who is in the slot, looked at every time round: it may have been
+        // taken by a stranger since the session that held it went, and a
+        // connection that proves the token has it, whoever asked first.
+        auto place = solstream::PlaceWait::Wait;
+        bool ended = false;
+        {
+            std::lock_guard<std::mutex> lock(g_holder_mutex);
+            place = solstream::DecidePlaceWait(
+                g_holder_socket != INVALID_SOCKET, g_holder_retiring,
+                g_occupant_socket != INVALID_SOCKET, g_occupant_since, GetTickCount64());
+            if (place == solstream::PlaceWait::Retire && !g_occupant_retiring) {
+                // As for a holder above: under the lock, so the handle is still
+                // this connection's.
+                g_occupant_retiring = true;
+                shutdown(g_occupant_socket, SD_BOTH);
+                ended = true;
+            }
+        }
+        if (ended) {
+            Log("[agent] ending the connection that held the socket without authenticating");
+        }
+        if (place == solstream::PlaceWait::Lost) {
+            break;
+        }
         // An update about to stop this host lets nobody in, as on arrival.
         if (solstream::update::InstallStarting()) {
             return false;
@@ -7586,22 +7699,28 @@ bool ListenForTakeover(SOCKET client) {
     }
     // Still held: by the old session, stuck in a command that has not returned,
     // or by somebody who got into the slot first. Say which as best this side
-    // knows; the Mac tries again either way, and is told then.
+    // knows; the Mac tries again unless it is another's, and is told then.
+    bool held = false;
     bool another = false;
     {
         std::lock_guard<std::mutex> lock(g_holder_mutex);
-        another = g_holder_socket != INVALID_SOCKET && g_holder_id != id;
+        held = g_holder_socket != INVALID_SOCKET;
+        another = held && g_holder_id != id;
     }
-    Log("[agent] the session did not let go within %lus", (unsigned long) (kTakeoverWaitMs / 1000));
-    SendKnockLine(client, another ? BusyLine(AnotherMacMessage(), ",\"holder\":\"other\"")
-                             : BusyLine(SameMacMessage(), ",\"holder\":\"self\""));
+    Log(another ? "[agent] %s did not get the socket: another Mac authenticated first"
+                : "[agent] %s did not get the socket: it was not let go of in time",
+        t_peer.c_str());
+    SendKnockLine(client,
+                  another ? BusyLine(AnotherMacMessage(), ",\"holder\":\"other\"")
+                          : BusyLine(unproved && !held ? UnprovedMessage() : SameMacMessage(),
+                                     ",\"holder\":\"self\""));
     return false;
 }
 
 /// ListenForTakeover on a thread of its own, then serve or close.
-void OfferTakeover(SOCKET client) {
+void OfferTakeover(SOCKET client, bool unproved) {
     t_peer = PeerOf(client);
-    const bool admitted = ListenForTakeover(client);
+    const bool admitted = ListenForTakeover(client, unproved);
     g_takeover_listeners.fetch_sub(1);
     if (admitted) {
         ServeAndRetire(client);
@@ -8809,7 +8928,7 @@ int wmain(int argc, wchar_t** argv) {
                     g_takeover_listeners.fetch_add(1);
                     LogArrival("[agent] a client at %s knocked while one is connected; "
                                "offering a takeover", peer.c_str());
-                    std::thread([client]() { OfferTakeover(client); }).detach();
+                    std::thread([client]() { OfferTakeover(client, false); }).detach();
                     continue;
                 }
                 // Only a knock found every takeover listener taken -- by
@@ -8834,20 +8953,34 @@ int wmain(int argc, wchar_t** argv) {
             // channel, one cursor watcher, one encrypted channel — so this
             // connection cannot be served beside that one either.
             //
-            // Closed without a word rather than refused with `busy`, and the
-            // difference is the whole point: an unexplained close is what the
-            // Mac's reconnect backoff is for, so it comes back in a couple of
-            // seconds and goes on coming back. What it comes back to is a slot
-            // the pre-auth timeout in ServeClient frees when the holder falls
-            // quiet, and kPreAuthDeadlineMs frees even when the holder does not
-            // — before that deadline existed, a holder that kept talking without
-            // ever authenticating kept this client out indefinitely. Saying
-            // `busy` here would be saying something untrue —
-            // nobody is streaming — to a client that would believe it for good.
+            // But this one may be the paired Mac, so it is offered the slot on
+            // the proof of its token, as it would be a session of its own:
+            // closing it on arrival kept it out, unexplained, for as long as a
+            // second Mac sat at its token sheet. See ListenForTakeover for what
+            // the offer says, and for what it does not stop.
+            //
+            // With every listener taken it is closed without a word rather than
+            // refused with a plain `busy`, and the difference matters: an
+            // unexplained close is what the Mac's reconnect backoff is for, so
+            // it comes back in a couple of seconds and goes on coming back.
+            // What it comes back to is a slot the pre-auth timeout in
+            // ServeClient frees when the connection in it falls quiet, and
+            // kPreAuthDeadlineMs frees even when it does not. A plain `busy`
+            // would say something untrue — nobody is streaming — to a client
+            // that would believe it for good.
             //
             // Claimed rather than checked: a takeover admits clients too, from
             // its own thread, and the two must not both get the slot.
             if (!ClaimClientSlot()) {
+                if (g_require_auth && !g_token.empty()
+                    && g_takeover_listeners.load() < kMaxTakeoverListeners) {
+                    g_takeover_listeners.fetch_add(1);
+                    LogArrival("[agent] a client at %s arrived while the socket is held by one "
+                               "that has not authenticated yet; offering it the place",
+                               peer.c_str());
+                    std::thread([client]() { OfferTakeover(client, true); }).detach();
+                    continue;
+                }
                 LogArrival("[agent] closed the client at %s on arrival: the socket is "
                            "held by one that has not authenticated yet", peer.c_str());
                 closesocket(client);
