@@ -83,6 +83,7 @@
 #include "media/keys.h"
 #include "media/pointer_math.h"
 #include "mouse_fence.h"
+#include "occlusion.h"
 #include "agent_rules.h"
 #include "tailscale.h"
 #include "vdd.h"
@@ -6522,6 +6523,43 @@ void TestDisplayMode() {
     CHECK(OffScale(0, 200, true) == 0);    // not read
 }
 
+/// What covers a streamed window is said once it has held, and once only; a
+/// window that is not on the screen is covered by nothing.
+void TestOcclusion() {
+    CHECK(CanBeCovered(true, false));
+    CHECK(!CanBeCovered(true, true));
+    CHECK(!CanBeCovered(false, false));
+    CHECK(!CanBeCovered(false, true));
+
+    const HWND dialog = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x100));
+    const HWND other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x200));
+    // How many of the next ticks are news, all of them with one answer.
+    const auto said = [](OcclusionState& state, HWND found, int ticks) {
+        int count = 0;
+        for (int i = 0; i < ticks; ++i) {
+            count += NextOcclusion(state, found) ? 1 : 0;
+        }
+        return count;
+    };
+    OcclusionState state;
+    // Clear from the start is nothing to say.
+    CHECK(said(state, nullptr, 200) == 0);
+    CHECK(said(state, dialog, 4) == 0);
+    CHECK(said(state, dialog, 1) == 1 && state.reported == dialog);
+    CHECK(said(state, dialog, 200) == 0);
+    // Minimised under the dialog: the empty `by`, once.
+    CHECK(said(state, nullptr, 200) == 1 && state.reported == nullptr);
+    // Back again, with the dialog still there.
+    CHECK(said(state, dialog, 200) == 1);
+    CHECK(said(state, other, 200) == 1 && state.reported == other);
+    // Something passing over is never said, there or back.
+    CHECK(said(state, dialog, 3) == 0);
+    CHECK(said(state, other, 200) == 0);
+    // Minimised while clear: there was nothing to take back.
+    OcclusionState fresh;
+    CHECK(said(fresh, nullptr, 50) == 0 && said(fresh, nullptr, 50) == 0);
+}
+
 void TestFullScreen() {
     using namespace solstream;
     const RECT monitor{0, 0, 3024, 1964};
@@ -6880,6 +6918,7 @@ int wmain(int argc, wchar_t** argv) {
     TestWake();
     TestDisplayMode();
     TestFullScreen();
+    TestOcclusion();
     TestResampler();
     TestAudioTree();
     TestDownmix();
