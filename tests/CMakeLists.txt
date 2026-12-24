@@ -13,7 +13,8 @@
 #
 # Most tests are the Swift ones in macos/SolStreamClient/Tests/SolStreamClientTests,
 # run with `swift test`. Beyond the updater, stream/stream_test.py streams from
-# the built host on CI's Windows runner and checks what arrives; what that
+# the built host on CI's Windows runner and checks what arrives, and
+# windows/access_test.py uses its windows as a screen reader does; what that
 # cannot reach -- a graphics card's encoder, sound, a real network -- is
 # verified by running it, which docs/architecture.md is honest about under
 # "What is measured, and what is not".

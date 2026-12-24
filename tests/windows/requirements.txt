@@ -1,0 +1,2 @@
+# What access_test.py needs. Pinned: a new release should not fail a build.
+comtypes==1.5.1
