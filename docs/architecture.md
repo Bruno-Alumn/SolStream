@@ -84,6 +84,22 @@ things deal with that, each working without the other:
   same socket with an ordinary `hello`. Otherwise it answers `busy` again with
   `"holder":"self"` (wait) or `"holder":"other"` (final). A Mac that never sent
   an id is never taken over, and a Mac that predates the offer ignores it.
+
+  The 15 s are for a second copy of the app on the same Mac, which shares the
+  id. The usual asker is the very connection whose socket died, so the Mac also
+  sends `session`, 16 random bytes kept for the life of one connection object
+  through all its reconnects. A host that takes it says `"takeoverSession":1`
+  beside `"takeover":1`; the Mac then puts `session` in its request, under
+  `HMAC-SHA256(token, "SolStream agent takeover v2" || challenge || cnonce ||
+  client || session)`, and where both names are the holder's the session is
+  handed over at once. A request with a `session` is checked against that proof
+  and no other, so taking the field out or putting one in on the way proves
+  nothing. An older Mac or an older host ignores the field it does not know, and
+  the 15 s stand as before. The `session` in the auth line is outside the
+  auth proof, as `client` is: changing it there costs a Mac the quick way back
+  and gives nobody else one, since asking takes the token. A holder that proved
+  the token after the knock was offered is the newer of two sockets, and is not
+  ended for the older.
 - A Mac reconnecting after losing a session treats a `busy` that names nobody
   (an older host) as "wait", and knocks again for 45 s, past the host's 30 s
   idle timeout, before showing it. A first connection still treats it as final.

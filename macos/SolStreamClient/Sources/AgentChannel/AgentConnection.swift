@@ -634,6 +634,7 @@ public final class AgentConnection {
         self.token = token ?? TokenStore.token(for: host)
         self.clientID = Self.clientIDDefaultsOverride.map { Self.clientID(in: $0) }
             ?? Self.installClientID
+        self.sessionID = Self.randomBytes(16)?.smtHex
         self.busyTiming = Self.busyTimingOverride ?? .standard
     }
 
@@ -651,6 +652,20 @@ public final class AgentConnection {
     /// rather than per launch, so a relaunched app can take back a session the
     /// last one left there. A host that predates it ignores the field.
     private let clientID: String
+
+    /// This connection's own name, sent beside `clientID`.
+    ///
+    /// A second copy of the app on this Mac shares the install's id, so a host
+    /// that knows only that must wait until the old session has missed a
+    /// heartbeat before handing it over, or the two copies would take it from
+    /// each other for ever. This says which connection held it. One object has
+    /// one socket at a time and cancels it before it opens the next, so a host
+    /// asked for this name's session is asked by the only one who was using
+    /// it, and need not wait.
+    ///
+    /// Made afresh for every object, never kept and never logged. Nil only
+    /// when the system gives no random bytes; the host's wait then stands.
+    private let sessionID: String?
 
     static let clientIDKey = "SolStream.agentClientID"
 
@@ -777,28 +792,40 @@ public final class AgentConnection {
     /// A label of its own, so it can never stand in for an auth proof, and the
     /// id inside it, so it cannot be replayed under another id. Nil for a
     /// token or challenge that is not hex of the right length.
+    ///
+    /// With a `sessionID`, for a host that offers to know connections by name:
+    ///
+    ///     "SolStream agent takeover v2" || challenge || cnonce || client id
+    ///                                   || session id
     static func takeoverProof(token: String, challenge: String, clientNonce: Data,
-                              clientID: String) -> Data? {
+                              clientID: String, sessionID: String? = nil) -> Data? {
         guard let tokenBytes = Data(smtHex: token), !tokenBytes.isEmpty,
               let challengeBytes = Data(smtHex: challenge), challengeBytes.count == 32,
-              clientNonce.count == 32, isClientID(clientID) else { return nil }
-        var message = Data("SolStream agent takeover v1".utf8)
+              clientNonce.count == 32, isClientID(clientID),
+              sessionID.map(isClientID) ?? true else { return nil }
+        var message = Data("SolStream agent takeover \(sessionID == nil ? "v1" : "v2")".utf8)
         message += challengeBytes
         message += clientNonce
         message += Data(clientID.utf8)
+        if let sessionID { message += Data(sessionID.utf8) }
         return Data(HMAC<SHA256>.authenticationCode(for: message,
                                                     using: SymmetricKey(data: tokenBytes)))
     }
 
     /// The request that answers a host's offer of a takeover.
+    /// - Parameter sessionID: only for a host that said it takes one: an older
+    ///   one checks the first proof whatever else the request carries.
     static func takeoverRequest(token: String, challenge: String, clientNonce: Data,
-                                clientID: String) -> [String: Any]? {
+                                clientID: String, sessionID: String? = nil) -> [String: Any]? {
         guard let proof = takeoverProof(token: token, challenge: challenge,
-                                        clientNonce: clientNonce, clientID: clientID) else {
+                                        clientNonce: clientNonce, clientID: clientID,
+                                        sessionID: sessionID) else {
             return nil
         }
-        return ["cmd": "takeover", "client": clientID,
-                "cnonce": clientNonce.smtHex, "proof": proof.smtHex]
+        var request: [String: Any] = ["cmd": "takeover", "client": clientID,
+                                      "cnonce": clientNonce.smtHex, "proof": proof.smtHex]
+        if let sessionID { request["session"] = sessionID }
+        return request
     }
 
     /// How long a takeover may take to be answered. The host waits up to eight
@@ -863,7 +890,10 @@ public final class AgentConnection {
         if !takeoverAsked, (message["takeover"] as? NSNumber)?.intValue == 1,
            let challenge = message["challenge"] as? String {
             takeoverAsked = true
-            if askToTakeOver(challenge: challenge) { return }
+            let namesConnections = (message["takeoverSession"] as? NSNumber)?.intValue == 1
+            if askToTakeOver(challenge: challenge, naming: namesConnections ? sessionID : nil) {
+                return
+            }
         }
         takeoverInFlight = false
 
@@ -897,9 +927,10 @@ public final class AgentConnection {
     }
 
     /// Answer a host's offer of a takeover, if this Mac can.
+    /// - Parameter session: this connection's name, for a host that takes one.
     /// - Returns: whether the request went out. False leaves the `busy` to be
     ///   handled as the refusal it otherwise is.
-    private func askToTakeOver(challenge: String) -> Bool {
+    private func askToTakeOver(challenge: String, naming session: String?) -> Bool {
         // Only with nothing already on the wire. The host reads one line here,
         // and a request that went out before the `busy` arrived would be read
         // in its place and never answered -- and its reply slot then filled by
@@ -908,7 +939,8 @@ public final class AgentConnection {
               let token, !token.isEmpty else { return false }
         guard let clientNonce = Self.randomBytes(32),
               let request = Self.takeoverRequest(token: token, challenge: challenge,
-                                                 clientNonce: clientNonce, clientID: clientID),
+                                                 clientNonce: clientNonce, clientID: clientID,
+                                                 sessionID: session),
               var line = try? JSONSerialization.data(withJSONObject: request) else {
             return false
         }
@@ -1521,6 +1553,9 @@ public final class AgentConnection {
             // to the request before its own.
             "pushes": Self.understoodPushes,
         ]
+        // And which of its connections. See `sessionID`; a host that predates
+        // it ignores the field.
+        if let sessionID { request["session"] = sessionID }
         // The same message that proves the token also carries an ephemeral
         // public point, so the channel's keys cost no extra round trip. The
         // private half lives only until the reply names the host's point, and

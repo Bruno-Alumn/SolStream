@@ -108,6 +108,32 @@ final class AgentReconnectTests: XCTestCase {
         XCTAssertFalse(request.values.contains { ($0 as? String) == token })
     }
 
+    /// The host's TestTakeoverSessionProof has the same vector.
+    private let sessionID = "8899aabbccddeeff0011223344556677"
+
+    func testATakeoverThatNamesTheConnectionMatchesTheHostsVector() throws {
+        let request = try XCTUnwrap(AgentConnection.takeoverRequest(
+            token: token, challenge: challenge, clientNonce: clientNonce, clientID: clientID,
+            sessionID: sessionID))
+        XCTAssertEqual(request["cmd"] as? String, "takeover")
+        XCTAssertEqual(request["client"] as? String, clientID)
+        XCTAssertEqual(request["session"] as? String, sessionID)
+        XCTAssertEqual(request["proof"] as? String,
+                       "24303b36e0411dfed25e3abdef0a502ff43d566040c0fabca477e83679ad90c6")
+        let other = try XCTUnwrap(AgentConnection.takeoverProof(
+            token: token, challenge: challenge, clientNonce: clientNonce, clientID: clientID,
+            sessionID: "8899aabbccddeeff0011223344556678"))
+        XCTAssertNotEqual(other.smtHex, request["proof"] as? String,
+                          "the connection's name is inside the proof")
+        // Without one, the request an older host reads, with nothing added.
+        let unnamed = try XCTUnwrap(AgentConnection.takeoverRequest(
+            token: token, challenge: challenge, clientNonce: clientNonce, clientID: clientID))
+        XCTAssertNil(unnamed["session"])
+        XCTAssertNil(AgentConnection.takeoverProof(
+            token: token, challenge: challenge, clientNonce: clientNonce, clientID: clientID,
+            sessionID: "not a name"))
+    }
+
     func testNoTakeoverProofFromMalformedInputs() {
         XCTAssertNil(AgentConnection.takeoverProof(token: "", challenge: challenge,
                                                    clientNonce: clientNonce, clientID: clientID))

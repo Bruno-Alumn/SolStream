@@ -244,6 +244,66 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(states.failures, [])
     }
 
+    /// A host that knows connections by name is told which one is asking: the
+    /// name the last session's auth line gave, under the proof that covers it.
+    /// One that does not say so is asked exactly as before, and another
+    /// connection of this same Mac goes by another name.
+    func testATakeoverNamesTheConnectionOnlyToAHostThatTakesOne() throws {
+        let lose = DispatchSemaphore(value: 0)
+        let seen = Observations()
+        let host = ScriptedHost { index, connection in
+            if index > 0 {
+                let names = index == 1
+                let challenge = ScriptedHost.randomHex(32)
+                connection.send(ScriptedHost.busy(offering: challenge, namingConnections: names))
+                seen.set("challenge\(index)", challenge)
+                seen.set("takeover\(index)", ScriptedHost.json(connection.readLine(timeout: 5)))
+            }
+            guard let greeting = connection.greetAndAuthenticate(token: Self.token) else { return }
+            seen.set("auth\(index)", greeting.auth["session"])
+            if index == 0 {
+                _ = lose.wait(timeout: .now() + 10)
+                connection.close()
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        let back = expectation(description: "reconnected")
+        agent.onReconnected = { back.fulfill() }
+        lose.signal()
+        wait(for: [back], timeout: 10)
+
+        let session = try XCTUnwrap(seen.get("auth0") as? String)
+        XCTAssertTrue(AgentConnection.isClientID(session), session)
+        XCTAssertNotEqual(session, clientID)
+        XCTAssertEqual(seen.get("auth1") as? String, session, "one connection, one name")
+        let named = try XCTUnwrap(seen.get("takeover1") as? [String: Any])
+        XCTAssertEqual(named["session"] as? String, session)
+        XCTAssertEqual(named["proof"] as? String, try proof(for: named, at: 1, seen, session))
+
+        let second = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { second.disconnect() }
+        connectAndWaitForGreeting(second)
+        let unnamed = try XCTUnwrap(seen.get("takeover2") as? [String: Any])
+        XCTAssertNil(unnamed["session"], "a host that predates the name was sent one to check")
+        XCTAssertEqual(unnamed["proof"] as? String, try proof(for: unnamed, at: 2, seen, nil))
+        let other = try XCTUnwrap(seen.get("auth2") as? String)
+        XCTAssertNotEqual(other, session, "two connections by the same name")
+    }
+
+    /// What `request`, the `index`th connection's, ought to have proved.
+    private func proof(for request: [String: Any], at index: Int, _ seen: Observations,
+                       _ session: String?) throws -> String {
+        let challenge = try XCTUnwrap(seen.get("challenge\(index)") as? String)
+        let nonce = try XCTUnwrap(Data(smtHex: request["cnonce"] as? String ?? ""))
+        return try XCTUnwrap(AgentConnection.takeoverProof(
+            token: Self.token, challenge: challenge, clientNonce: nonce, clientID: clientID,
+            sessionID: session)).smtHex
+    }
+
     /// A request made before the connection is greeted -- a clipboard poll
     /// in the moment after a reconnect -- is held until the host has said
     /// whether it wants a token, not sent in the clear ahead of the greeting.
@@ -1556,12 +1616,16 @@ private final class ScriptedHost {
 
     /// A refusal as the agent words it: as every host has always sent it with
     /// neither argument, with the offer of a takeover, or naming the holder.
-    static func busy(offering challenge: String? = nil, holder: String? = nil) -> String {
+    /// - Parameter namingConnections: whether the offer is from a host that
+    ///   knows a Mac's connections by name.
+    static func busy(offering challenge: String? = nil, namingConnections: Bool = false,
+                     holder: String? = nil) -> String {
         var fields: [String: Any] = ["type": "busy", "virtualDisplay": false]
         fields["message"] = holder == "self" ? sameMac : anotherMac
         if let challenge {
             fields["takeover"] = 1
             fields["challenge"] = challenge
+            if namingConnections { fields["takeoverSession"] = 1 }
         }
         if let holder { fields["holder"] = holder }
         let data = try! JSONSerialization.data(withJSONObject: fields)
