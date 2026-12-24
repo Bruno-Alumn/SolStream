@@ -1,0 +1,9 @@
+# One request to send lost video again, inside the AEAD, as the Mac sends it
+# and the host reads it: VideoRepairTests.swift builds these bytes,
+# TestResendVector in updater_tests.cpp reads them. Hexadecimal; "#" starts a
+# comment, and spaces and line ends are nothing.
+
+42 03 00 00                  # type, three ranges, reserved
+00000102 0004bc 000978       # picture 0x102: its second 1212 bytes
+00000102 0012f0 ffffff       # and from 4848 to its end, wherever that is
+00000104 000000 ffffff       # all of picture 0x104, of which nothing came

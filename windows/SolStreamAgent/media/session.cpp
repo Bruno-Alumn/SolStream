@@ -16,6 +16,7 @@
 #include "overflow_gate.h"
 #include "receive_errors.h"
 #include "video_payload.h"
+#include "video_resend.h"
 
 // The Windows SDK's mstcpip.h has it; mingw's, which only checks the syntax
 // here, does not.
@@ -94,6 +95,8 @@ HMONITOR MonitorByDevice(const std::wstring& device) {
 // video_payload.h has no Windows in it, so its numbers are checked here.
 static_assert(kMaxVideoPayload == smt::kMaxPlaintext - kVideoHeader);
 static_assert(kVideoDatagramOverhead == 28 + smt::kOverhead + kVideoHeader);
+// Nor video_resend.h: a full request fits one datagram.
+static_assert(kResendHeader + kMaxResendRanges * kResendRangeBytes <= smt::kMaxPlaintext);
 
 /// The MTU of the interface Windows would send to `to` through, or 0 when it
 /// cannot be told.
@@ -200,6 +203,9 @@ struct MediaSession::Impl {
     std::mutex queueLock;
     std::condition_variable queueReady;
     std::deque<Picture> queue;
+    /// What the Mac has asked for again and the sender has not yet looked at.
+    /// Under `queueLock`, so that one condition wakes the sender for either.
+    std::vector<ResendRange> resendAsks;
     /// Under `queueLock`, and new for each pass.
     OverflowGate overflowGate;
     /// The frame id the next pass's encoder starts at. The ids run on across a
@@ -249,10 +255,25 @@ struct MediaSession::Impl {
     /// of Lossless, and inside a 20 Mbit/s total that is noise.
     std::atomic<uint64_t> audioBytesSent{0};
     HANDLE pacingTimer = nullptr;
+    /// The pictures kept to be sent again in part. The sender thread's alone;
+    /// Start resets it before that thread exists.
+    VideoResender resender;
+    /// Datagrams of video sent again and their sealed bytes, which the totals
+    /// above include, the ranges the Mac asked for, and those not sent.
+    std::atomic<uint64_t> datagramsResent{0}, bytesResent{0};
+    std::atomic<uint64_t> resendsAsked{0}, resendsRefused{0};
+    /// The furthest behind its slot any video datagram has left since the last
+    /// five-second line. The schedule is absolute, so after a wait that ran
+    /// over, everything that fell due meanwhile goes out at once: this is how
+    /// long a burst the pacer let through. Sender thread only.
+    double pacerLateMs = 0.0;
     std::atomic<uint64_t> datagramsReceived{0}, rejected{0};
     std::atomic<uint64_t> idrRequests{0};
     std::atomic<uint32_t> clientLastFrame{0};
     std::atomic<uint32_t> clientDamaged{0};
+    /// Pictures the Mac made whole from what was sent again. Zero from a Mac
+    /// that does not ask.
+    std::atomic<uint32_t> clientRepaired{0};
     // Capture -> last byte on the wire, which is the figure the whole design is
     // budgeted against and the one nothing has measured until now. Kept as a
     // minimum and a running mean rather than a sample list, because the sender
@@ -323,7 +344,15 @@ struct MediaSession::Impl {
     long long encodingSince = 0;
     void SenderLoop();
     void ReceiveLoop();
-    void SendPicture(const Picture& picture);
+    void SendPicture(Picture picture);
+    void SendFragment(const SentVideo& video, size_t offset, size_t chunk,
+                      unsigned char flags);
+    bool SendOneResend();
+    /// The picture bytes for one datagram. Never more than the plaintext
+    /// buffer has room for, whatever was stored.
+    size_t VideoPayload() const {
+        return (size_t) (std::clamp)(videoPayload.load(), kMinVideoPayload, kMaxVideoPayload);
+    }
     size_t SendSealed(const unsigned char* plaintext, size_t length);
     /// sendto failures, said at most every ComplaintLimiter::kQuietMs: with the
     /// network gone every datagram fails, thousands a second. Locked because
@@ -433,7 +462,57 @@ void MediaSession::Impl::WaitUntil(long long deadline) {
     WaitOnTimer(pacingTimer, deadline);
 }
 
-void MediaSession::Impl::SendPicture(const Picture& picture) {
+/// Bytes [offset, offset + chunk) of a picture as one datagram, in its slot.
+///
+/// The same whether they go out for the first time or again: SendSealed takes
+/// the next packet counter either way, so no nonce is ever used twice and the
+/// Mac's replay window has nothing to forgive.
+void MediaSession::Impl::SendFragment(const SentVideo& video, size_t offset, size_t chunk,
+                                      unsigned char flags) {
+    unsigned char plaintext[smt::kMaxPlaintext];
+    plaintext[0] = smt::kTypeVideo;
+    if (offset == 0) { flags |= smt::kFlagFrameStart; }
+    if (offset + chunk >= video.bytes.size()) { flags |= smt::kFlagFrameEnd; }
+    if (video.isIdr) { flags |= smt::kFlagIdr; }
+    plaintext[1] = flags;
+    plaintext[2] = 0xF0;                 // ltr: unmarked, previous reference
+    plaintext[3] = 0;                    // sliceId
+    smt::PutBE(plaintext + 4, video.frameId, 4);
+    smt::PutBE(plaintext + 8, offset, 3);
+    plaintext[11] = 0;                   // parameter-set generation
+    smt::PutBE(plaintext + 12, video.captureUs, 4);
+    memcpy(plaintext + kVideoHeader, video.bytes.data() + offset, chunk);
+
+    WaitUntil(nextSlot);
+    pacerLateMs = (std::max)(pacerLateMs, MillisBetween(nextSlot, Now()));
+    const size_t sent = SendSealed(plaintext, kVideoHeader + chunk);
+    if (flags & smt::kFlagResent) {
+        datagramsResent.fetch_add(1);
+        bytesResent.fetch_add(sent);
+    }
+    // The wire cost of this datagram INCLUDING the IPv4 and UDP headers the
+    // path also has to carry.
+    nextSlot += (long long)
+        ((double) (kVideoHeader + chunk + smt::kOverhead + 28) * ticksPerByte);
+}
+
+/// Send one datagram of what the Mac asked for again, in the next slot. False
+/// when it is owed nothing.
+bool MediaSession::Impl::SendOneResend() {
+    if (!resender.On()) { return false; }
+    {
+        std::lock_guard<std::mutex> guard(queueLock);
+        for (const ResendRange& range : resendAsks) { resender.Ask(range); }
+        resendAsks.clear();
+    }
+    VideoResender::Piece piece;
+    const bool owed = resender.Next(VideoPayload(), MillisBetween(startedAt, Now()), piece);
+    resendsRefused.store(resender.Refused());
+    if (owed) { SendFragment(*piece.video, piece.offset, piece.length, smt::kFlagResent); }
+    return owed;
+}
+
+void MediaSession::Impl::SendPicture(Picture picture) {
     const size_t size = picture.bytes.size();
     if (size == 0) { return; }
     // A fragment says where it sits in three bytes, so a picture of 16 MiB or
@@ -446,7 +525,15 @@ void MediaSession::Impl::SendPicture(const Picture& picture) {
         return;
     }
 
-    const uint32_t captureUs = (uint32_t) MicrosSinceStart(picture.capturedAt);
+    SentVideo video;
+    video.bytes = std::move(picture.bytes);
+    video.frameId = picture.frameId;
+    video.captureUs = (uint32_t) MicrosSinceStart(picture.capturedAt);
+    video.isIdr = picture.isIdr;
+    // Kept from before its first datagram goes: a large keyframe is asked
+    // about while the rest of it is still leaving.
+    SentVideo& sending = resender.On()
+        ? resender.Keep(std::move(video), MillisBetween(startedAt, Now())) : video;
 
     // METER TO A RATE, WITH NO FRAME-PERIOD CAP.
     //
@@ -458,36 +545,20 @@ void MediaSession::Impl::SendPicture(const Picture& picture) {
     const long long now = Now();
     if (nextSlot < now) { nextSlot = now; }
 
-    // One size for the whole picture. Never more than the plaintext buffer
-    // below has room for, whatever was stored.
-    const size_t payload = (size_t) (std::clamp)(videoPayload.load(), kMinVideoPayload,
-                                                 kMaxVideoPayload);
-    unsigned char plaintext[smt::kMaxPlaintext];
+    // One size for the whole picture.
+    const size_t payload = VideoPayload();
     for (size_t offset = 0; offset < size; offset += payload) {
         const size_t chunk = size - offset < payload ? size - offset : payload;
-        plaintext[0] = smt::kTypeVideo;
-        unsigned char flags = 0;
-        if (offset == 0) { flags |= smt::kFlagFrameStart; }
-        if (offset + chunk >= size) { flags |= smt::kFlagFrameEnd; }
-        if (picture.isIdr) { flags |= smt::kFlagIdr; }
-        plaintext[1] = flags;
-        plaintext[2] = 0xF0;                 // ltr: unmarked, previous reference
-        plaintext[3] = 0;                    // sliceId
-        smt::PutBE(plaintext + 4, picture.frameId, 4);
-        smt::PutBE(plaintext + 8, offset, 3);
-        plaintext[11] = 0;                   // parameter-set generation
-        smt::PutBE(plaintext + 12, captureUs, 4);
-        memcpy(plaintext + kVideoHeader, picture.bytes.data() + offset, chunk);
-
         // A keyframe at a low rate takes most of a second to pace out, and a
         // session ending meanwhile waited for all of it -- Stop's join with it.
         if (!running.load()) { return; }
-        WaitUntil(nextSlot);
-        SendSealed(plaintext, kVideoHeader + chunk);
-        // The wire cost of this datagram INCLUDING the IPv4 and UDP headers the
-        // path also has to carry.
-        nextSlot += (long long)
-            ((double) (kVideoHeader + chunk + smt::kOverhead + 28) * ticksPerByte);
+        // What the Mac is missing first, since it can show nothing newer until
+        // it has it -- but one datagram for one, so that whatever it asks for,
+        // a new picture still gets half the slots.
+        SendOneResend();
+        SendFragment(sending, offset, chunk, 0);
+        sending.sent = offset + chunk;
+        sending.sentAtMs = MillisBetween(startedAt, Now());
     }
     picturesSent.fetch_add(1);
     if (picture.isIdr) {
@@ -1019,7 +1090,10 @@ void MediaSession::Impl::SenderLoop() {
         {
             std::unique_lock<std::mutex> guard(queueLock);
             queueReady.wait_for(guard, std::chrono::milliseconds(20),
-                                [&] { return !queue.empty() || !running.load(); });
+                                [&] {
+                                    return !queue.empty() || !resendAsks.empty()
+                                        || !running.load();
+                                });
             if (!queue.empty()) {
                 picture = std::move(queue.front());
                 queue.pop_front();
@@ -1027,7 +1101,14 @@ void MediaSession::Impl::SenderLoop() {
             }
         }
         if (have) {
-            SendPicture(picture);
+            SendPicture(std::move(picture));
+        } else if (resender.On()) {
+            // No picture to send, so all the Mac is owed, until there is one.
+            if (nextSlot < Now()) { nextSlot = Now(); }
+            while (running.load() && SendOneResend()) {
+                std::lock_guard<std::mutex> guard(queueLock);
+                if (!queue.empty()) { break; }
+            }
         }
 
         // The host's own report, ten times a second: what input it has applied,
@@ -1061,7 +1142,8 @@ void MediaSession::Impl::SenderLoop() {
             CopyMedia(capturePtr, encoderPtr);
             Log("[media] %s %.1f fps, %.1f Mbit/s | capture %llu, encoder %llu/%llu"
                 " (dropped %llu, extra samples %llu) | glass->wire last %.1f min %.1f"
-                " mean %.1f ms | client frame %u, damaged %u, idr asks %llu"
+                " mean %.1f ms, pacer late %.1f | client frame %u, damaged %u, repaired %u,"
+                " idr asks %llu | resend %s, asked %llu, sent %llu (%llu KB), refused %llu"
                 " | audio %s %s, %llu sent, %llu silent, %.0f kbit/s | input %llu applied, %llu dup,"
                 " %llu failed, ack %u | rx %llu, rejected %llu | idr %llu, mean %llu KB",
                 // The codec first: it is what the line's bitrate and keyframe
@@ -1079,8 +1161,16 @@ void MediaSession::Impl::SenderLoop() {
                 lastGlassToWireMs.load(),
                 minGlassToWireMs.load() > 1e8 ? 0.0 : minGlassToWireMs.load(),
                 pictures ? sumGlassToWireMs.load() / (double) pictures : 0.0,
-                clientLastFrame.load(), clientDamaged.load(),
+                pacerLateMs,
+                clientLastFrame.load(), clientDamaged.load(), clientRepaired.load(),
                 (unsigned long long) idrRequests.load(),
+                // Whether this Mac asks for what it lost, and what became of
+                // it: ranges asked, datagrams sent again, ranges not sent.
+                resender.On() ? "on" : "off",
+                (unsigned long long) resendsAsked.load(),
+                (unsigned long long) datagramsResent.load(),
+                (unsigned long long) bytesResent.load() / 1024,
+                (unsigned long long) resendsRefused.load(),
                 audioLabel,
                 // Where it came from: the whole PC, or how many streamed apps.
                 AudioFromLabel(audio.AppSources()).c_str(),
@@ -1107,6 +1197,7 @@ void MediaSession::Impl::SenderLoop() {
                                           ? idrBytes.load() / idrsSent.load() / 1024
                                           : 0));
             lastReport = now;
+            pacerLateMs = 0.0;
             lastReportPictures = pictures;
             lastReportBytes = bytesSent.load();
             lastReportAudioBytes = audioBytesSent.load();
@@ -1157,6 +1248,10 @@ void MediaSession::Impl::HandlePlaintext(const unsigned char* plaintext, size_t 
             if (length < 20) { break; }
             clientLastFrame.store((uint32_t) smt::ReadBE(plaintext + 4, 4));
             clientDamaged.store((uint32_t) smt::ReadBE(plaintext + 12, 4));
+            // Zero from a Mac that predates it, which sent the word empty.
+            if (length >= 24) {
+                clientRepaired.store((uint32_t) smt::ReadBE(plaintext + 20, 4));
+            }
             if (plaintext[1] & 0x01) {
                 // Rate-limited, because a client that lost a fragment of an IDR
                 // asks for another IDR, which is bigger, which loses more.
@@ -1167,6 +1262,22 @@ void MediaSession::Impl::HandlePlaintext(const unsigned char* plaintext, size_t 
                     AskEncoderForIdr(false);
                 }
             }
+            break;
+        }
+        case smt::kTypeResend: {
+            // Only from a Mac that said it would ask, as it opened the stream.
+            if (!config.resend) { break; }
+            ResendRange ranges[kMaxResendRanges];
+            const size_t count = ParseResendRequest(plaintext, length, ranges);
+            if (count == 0) { break; }
+            resendsAsked.fetch_add(count);
+            {
+                std::lock_guard<std::mutex> guard(queueLock);
+                // Bounded, for a sender held up while a Mac goes on asking.
+                if (resendAsks.size() + count > VideoResender::kMaxAsked) { break; }
+                resendAsks.insert(resendAsks.end(), ranges, ranges + count);
+            }
+            queueReady.notify_one();
             break;
         }
         case smt::kTypeBye:
@@ -1491,7 +1602,11 @@ bool MediaSession::Start(const unsigned char* okm, const MediaConfig& config,
     // is this session's sum over this session's pictures, and the last
     // session's best and its client's frame count are not this one's.
     s.lastGlassToWireMs = 0.0; s.minGlassToWireMs = 1e9; s.sumGlassToWireMs = 0.0;
-    s.clientLastFrame = 0; s.clientDamaged = 0;
+    s.clientLastFrame = 0; s.clientDamaged = 0; s.clientRepaired = 0;
+    s.datagramsResent = 0; s.bytesResent = 0;
+    s.resendsAsked = 0; s.resendsRefused = 0;
+    s.pacerLateMs = 0.0;
+    s.resender.Reset(config.resend, config.bitrate);
     s.softwareEncoder = false;
     s.nextFrameId = 1;
 
@@ -1630,7 +1745,9 @@ void MediaSession::Impl::StopLocked() {
     {
         std::lock_guard<std::mutex> guard(s.queueLock);
         s.queue.clear();
+        s.resendAsks.clear();
     }
+    s.resender.Reset(false, 0);
     {
         std::lock_guard<std::mutex> guard(s.peerLock);
         s.havePeer = false;
@@ -1697,7 +1814,7 @@ bool MediaSession::SetFrameRateCap(unsigned fps) {
 
 std::string MediaSession::StatsJson() const {
     const Impl& s = *impl_;
-    char buffer[1024];
+    char buffer[1280];
     // This runs on the agent's command thread, so the same rule applies as in
     // the sender's report: copy the two pointers under the lock and ask the
     // copies, or the capture thread can destroy an encoder between the null
@@ -1710,6 +1827,8 @@ std::string MediaSession::StatsJson() const {
                 ",\"datagrams\":%llu,\"bytes\":%llu"
                 ",\"received\":%llu,\"rejected\":%llu"
                 ",\"idrRequests\":%llu,\"clientFrame\":%u,\"clientDamaged\":%u"
+                ",\"clientRepaired\":%u,\"resendsAsked\":%llu,\"resent\":%llu"
+                ",\"resentBytes\":%llu,\"resendsRefused\":%llu"
                 ",\"encoderSubmitted\":%llu,\"encoderPictures\":%llu"
                 ",\"encoderDropped\":%llu,\"encoderExtraSamples\":%llu"
                 ",\"captureDelivered\":%llu,\"glassToWireMs\":%.2f"
@@ -1723,7 +1842,11 @@ std::string MediaSession::StatsJson() const {
                 (unsigned long long) s.datagramsReceived.load(),
                 (unsigned long long) s.rejected.load(),
                 (unsigned long long) s.idrRequests.load(),
-                s.clientLastFrame.load(), s.clientDamaged.load(),
+                s.clientLastFrame.load(), s.clientDamaged.load(), s.clientRepaired.load(),
+                (unsigned long long) s.resendsAsked.load(),
+                (unsigned long long) s.datagramsResent.load(),
+                (unsigned long long) s.bytesResent.load(),
+                (unsigned long long) s.resendsRefused.load(),
                 (unsigned long long) (encoderPtr ? encoderPtr->Submitted() : 0),
                 (unsigned long long) (encoderPtr ? encoderPtr->Pictures() : 0),
                 (unsigned long long) (encoderPtr ? encoderPtr->Dropped() : 0),

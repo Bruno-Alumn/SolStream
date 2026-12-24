@@ -5499,7 +5499,7 @@ std::string HandleMedia(const std::string& line) {
     // is streaming. A Mac that predates the choice ignores it; one that does
     // not reads a reply without it -- an older host's -- as H.264.
     std::string videoCodecReply;
-    // What this host's input takes beyond what every host does. A Mac
+    // What this host takes beyond what every host does. For input, a Mac
     // sends keys by position only when this says "scancodes", and by
     // virtual key otherwise -- which every host, this one included, still
     // takes -- so either end can be the older one.
@@ -5532,6 +5532,12 @@ std::string HandleMedia(const std::string& line) {
     // which therefore gets H.264, the only codec it can decode.
     std::string videoCodecs;
     FieldString(line, "videoCodecs", videoCodecs);
+    // The Mac will ask for the parts of a picture it lost; see
+    // media/video_resend.h. Answered only when asked, so an older Mac is told
+    // nothing new.
+    long long resend = 0;
+    FieldNumber(line, "resend", resend);
+    if (resend == 1) { inputReply += ",\"resend\":1"; }
     HWND targetWindow =
         targetId ? WindowFromId(static_cast<uint64_t>(targetId)) : nullptr;
     HMONITOR targetMonitor =
@@ -5570,6 +5576,7 @@ std::string HandleMedia(const std::string& line) {
         config.width = (UINT) (width > 0 ? (width > 4096 ? 4096 : width) : 0);
         config.height = (UINT) (height > 0 ? (height > 4096 ? 4096 : height) : 0);
         config.audio = audio != 0;
+        config.resend = resend == 1;
         config.videoCodecs = solstream::media::ParseVideoCodecs(videoCodecs);
         // Opus only when named. A bitrate outside what libopus does well with
         // stereo falls back to Standard's, and a packet length other than the

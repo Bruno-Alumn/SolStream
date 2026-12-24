@@ -61,6 +61,7 @@ enum : unsigned char {
     kTypeInput = 0x30,       ///< client -> host
     kTypeFeedback = 0x40,    ///< client -> host: what arrived, what is missing
     kTypeHostStat = 0x41,    ///< host -> client: see host_stat.h
+    kTypeResend = 0x42,      ///< client -> host: see video_resend.h
     kTypeBye = 0x50,         ///< either way
 };
 
@@ -69,6 +70,7 @@ enum : unsigned char {
     kFlagFrameStart = 0x01,
     kFlagFrameEnd = 0x04,
     kFlagIdr = 0x08,
+    kFlagResent = 0x10,      ///< sent before, and asked for again
 };
 
 /// One direction's sealing state.

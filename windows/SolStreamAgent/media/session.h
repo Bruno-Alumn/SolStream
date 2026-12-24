@@ -55,6 +55,10 @@ struct MediaConfig {
     /// The streamed apps' processes, when the Mac asked to hear only them.
     /// Null -- the default, and all an older Mac gets -- is the whole PC.
     AudioCapture::Processes audioProcesses;
+    /// The Mac said it will ask for the parts of a picture it lost, so sent
+    /// pictures are kept for it; see video_resend.h. An older Mac says
+    /// nothing, and nothing is kept or sent again.
+    bool resend = false;
 };
 
 class MediaSession {
