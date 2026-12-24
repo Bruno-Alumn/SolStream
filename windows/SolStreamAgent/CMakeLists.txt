@@ -85,6 +85,8 @@ add_library(SolStreamCore OBJECT
     transfer.cpp
     # Which Start Menu entries and Store applications are offered to launch.
     app_ids.cpp
+    # The icons of the picker's applications and windows.
+    app_icons.cpp
     # Not media-only: the host window logs through it too, and it has no
     # dependency beyond stdio.
     media/log.cpp
@@ -119,7 +121,7 @@ set_target_properties(SolStreamCore PROPERTIES
 )
 
 target_link_libraries(SolStreamCore PUBLIC
-    user32 advapi32 ws2_32 shell32 winhttp crypt32 bcrypt
+    user32 gdi32 advapi32 ws2_32 shell32 winhttp crypt32 bcrypt
     setupapi cfgmgr32
     # UpdateDriverForPlugAndPlayDevices, which binds the virtual display's
     # driver to the device driver_install.cpp creates; and the adapter list,

@@ -449,6 +449,29 @@ def network_change(address, token, old, mac, mine):
     return control
 
 
+def picker_icons(control, window):
+    """The icons a picker full of rows asks for: their shape, and what they cost.
+
+    Every other command waits behind them, on the host's one command thread."""
+    print("Icons", flush=True)
+    apps = control.ask({"cmd": "apps"}, "apps")["apps"][:40]
+    took, given = [], 0
+    for ask in [{"id": window["id"]}] + [{"path": app["path"]} for app in apps]:
+        began = time.monotonic()
+        icon = control.ask({"cmd": "icon", **ask}, "icon")
+        took.append(time.monotonic() - began)
+        if not icon.get("ok"):
+            continue
+        given += 1
+        size = len(base64.b64decode(icon["bgra"]))
+        if (icon["w"], icon["h"], size) != (64, 64, 64 * 64 * 4):
+            raise Failed(f"an icon of {icon['w']}x{icon['h']} in {size} bytes for {ask}")
+    print(f"  {given} of {len(took)} icons, {sum(took) * 1000 / len(took):.0f} ms each, "
+          f"{max(took) * 1000:.0f} ms at most", flush=True)
+    check(given > len(took) // 2, "the picker's icons come, 64 pixels square")
+    check(sum(took) < 10, "and soon enough")
+
+
 def test(host_exe, address, token, artifacts):
     print("Pairing", flush=True)
     stranger = Control(address, token)
@@ -470,6 +493,7 @@ def test(host_exe, address, token, artifacts):
             raise Failed("the test window is not in the host's list")
         time.sleep(0.5)
     print("  window:", window, flush=True)
+    picker_icons(control, window)
 
     print("Picture", flush=True)
     stream = Stream(control, address, display["name"], fps=30, bitrate=8000000,
