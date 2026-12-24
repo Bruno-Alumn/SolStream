@@ -2,8 +2,8 @@
 # Bruno-Alumn/homebrew-solstream (Casks/solstream.rb); this copy is the source.
 # scripts/update-packages.sh sets the version and sha256 from the latest release.
 cask "solstream" do
-  version "2.1.0"
-  sha256 "2547a1368b1f4e940043979157ddd07e0db95f276e0b79582994b22655257b9b"
+  version "2.2.0"
+  sha256 "fe53b26bc16f2ac45a425ec1d7b19d5f2bdefaa7b261bebcf46182e36c65d433"
 
   url "https://github.com/Bruno-Alumn/SolStream/releases/download/v#{version}/SolStream-#{version}-macOS.zip"
   name "SolStream"
