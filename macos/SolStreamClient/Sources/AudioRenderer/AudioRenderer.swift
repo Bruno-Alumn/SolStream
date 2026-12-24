@@ -52,10 +52,13 @@ public final class AudioRenderer {
         /// delivers in clumps tens of milliseconds apart, and a 50 ms target
         /// with a 120 ms ceiling both runs dry between clumps and trims away
         /// the backlog a clump leaves, which is the cushion for the next gap.
+        /// Low latency gives that backlog back once it has gone unused; see
+        /// `AudioRingBuffer.settleMilliseconds`.
         var latency: AudioRingBuffer.Latency {
             switch self {
             case .lowLatency:
-                return .init(prefillMilliseconds: 25, targetMilliseconds: 50, ceilingMilliseconds: 120)
+                return .init(prefillMilliseconds: 25, targetMilliseconds: 50, ceilingMilliseconds: 120,
+                             settles: true)
             case .steady:
                 return .init(prefillMilliseconds: 60, targetMilliseconds: 100, ceilingMilliseconds: 220)
             }
@@ -596,6 +599,8 @@ final class AudioRingBuffer {
         var targetMilliseconds: Int
         /// The backlog past which trimming starts.
         var ceilingMilliseconds: Int
+        /// Trim a smaller one too, once it has gone unused for a while.
+        var settles = false
     }
 
     private let storage: UnsafeMutablePointer<Int16>
@@ -607,6 +612,22 @@ final class AudioRingBuffer {
     /// swaps them on the main thread while `write` and `read` use them.
     private var target: Int
     private var ceiling: Int
+    private var settles: Bool
+
+    /// How much sound is played before a backlog is called unused.
+    ///
+    /// A late clump that leaves the backlog short of the ceiling used to be
+    /// kept for as long as the sound went on, up to 120 ms behind the picture
+    /// at low latency, since the Mac plays exactly as fast as the PC sends.
+    /// Now the least that was waiting over this much sound is looked at: above
+    /// the target all that time, it cushioned nothing, and is trimmed away. A
+    /// path that goes on clumping dips below the target and keeps it.
+    static let settleMilliseconds = 10_000
+    private let settleSamples: Int
+    /// The least that was waiting after a read, and how much has been played,
+    /// since the last look. Under `lock`.
+    private var leastWaiting = Int.max
+    private var playedSinceLook = 0
 
     private var head = 0     // next write
     private var tail = 0     // next read
@@ -633,9 +654,12 @@ final class AudioRingBuffer {
          capacityMilliseconds: Int = 500,
          targetMilliseconds: Int = 50,
          ceilingMilliseconds: Int = 120,
-         prefillMilliseconds: Int = 25) {
+         prefillMilliseconds: Int = 25,
+         settles: Bool = false) {
         self.sampleRate = sampleRate
         self.channels = channels
+        self.settles = settles
+        settleSamples = Self.samples(Self.settleMilliseconds, sampleRate: sampleRate, channels: channels)
         capacity = Self.samples(capacityMilliseconds, sampleRate: sampleRate, channels: channels)
         target = Self.samples(targetMilliseconds, sampleRate: sampleRate, channels: channels)
         ceiling = Self.samples(ceilingMilliseconds, sampleRate: sampleRate, channels: channels)
@@ -660,7 +684,8 @@ final class AudioRingBuffer {
         self.init(capacityMilliseconds: capacityMilliseconds,
                   targetMilliseconds: latency.targetMilliseconds,
                   ceilingMilliseconds: latency.ceilingMilliseconds,
-                  prefillMilliseconds: latency.prefillMilliseconds)
+                  prefillMilliseconds: latency.prefillMilliseconds,
+                  settles: latency.settles)
     }
 
     private static func samples(_ milliseconds: Int, sampleRate: Int, channels: Int) -> Int {
@@ -713,6 +738,10 @@ final class AudioRingBuffer {
         target = newTarget
         ceiling = newCeiling
         prefill = newPrefill
+        settles = latency.settles
+        // What was seen under the old levels says nothing about these.
+        leastWaiting = .max
+        playedSinceLook = 0
         os_unfair_lock_unlock(lock)
     }
 
@@ -859,6 +888,14 @@ final class AudioRingBuffer {
             tail = (tail + take) % capacity
             filled -= take
             lastPlayed = now
+            leastWaiting = min(leastWaiting, filled)
+            playedSinceLook += take
+            if playedSinceLook >= settleSamples {
+                // The next writes trim it, a little at a time.
+                if settles && leastWaiting > target { trimming = true }
+                leastWaiting = .max
+                playedSinceLook = 0
+            }
         }
         os_unfair_lock_unlock(lock)
 

@@ -261,7 +261,8 @@ final class AudioRingBufferTests: XCTestCase {
 
     func testBufferingChoicesMapToTheirLevels() {
         XCTAssertEqual(AudioRenderer.Buffering.lowLatency.latency,
-                       .init(prefillMilliseconds: 25, targetMilliseconds: 50, ceilingMilliseconds: 120))
+                       .init(prefillMilliseconds: 25, targetMilliseconds: 50, ceilingMilliseconds: 120,
+                             settles: true))
         XCTAssertEqual(AudioRenderer.Buffering.steady.latency,
                        .init(prefillMilliseconds: 60, targetMilliseconds: 100, ceilingMilliseconds: 220))
     }
@@ -289,6 +290,58 @@ final class AudioRingBufferTests: XCTestCase {
         // And a burst past twice the new ceiling goes to the new target.
         write(stereo(frames: 48 * 250), to: steady)
         XCTAssertEqual(steady.available, samples(ms: 100))
+    }
+
+    /// `seconds` of sound arriving and played at the same rate, in 5 ms packets
+    /// and 10 ms reads, with a clump of `clump` ms late by as much every
+    /// `every` seconds. Returns the backlog after each read, in ms.
+    private func play(_ ring: AudioRingBuffer, seconds: Int, clump: Int = 0,
+                      every: Int = 1) -> [Double] {
+        var backlog: [Double] = []
+        var late = 0
+        for tick in 0..<(seconds * 100) {
+            if clump > 0, tick % (every * 100) == 50 { late = clump / 10 }
+            if late > 0 {
+                late -= 1
+                if late == 0 { for _ in 0..<(clump / 5) { write(stereo(frames: 240), to: ring) } }
+            } else {
+                for _ in 0..<2 { write(stereo(frames: 240), to: ring) }
+            }
+            _ = read(960, from: ring)
+            backlog.append(Double(ring.available / 2) / 48)
+        }
+        return backlog
+    }
+
+    /// A late clump that leaves the backlog between the target and the ceiling
+    /// is given back at low latency once it has gone unused, and kept at
+    /// steady, where it is the cushion for the next gap.
+    func testABacklogNobodyNeededIsGivenBackAtLowLatency() {
+        for buffering in AudioRenderer.Buffering.allCases {
+            let ring = AudioRingBuffer(latency: buffering.latency)
+            _ = play(ring, seconds: 1)
+            let extra = buffering == .lowLatency ? 70 : 100
+            write(stereo(frames: 48 * extra), to: ring)
+            let before = play(ring, seconds: 5)
+            XCTAssertGreaterThan(before.last!, Double(extra), "given back before it was known unused")
+            let after = play(ring, seconds: 20).last!
+            if buffering == .lowLatency {
+                XCTAssertLessThanOrEqual(after, 50, "the sound stayed behind the picture")
+            } else {
+                XCTAssertEqual(after, before.last!, accuracy: 0.1)
+            }
+        }
+    }
+
+    /// A path that goes on clumping uses its backlog, and keeps it.
+    func testABacklogThatIsUsedIsKept() {
+        let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+        write(stereo(frames: 48 * 90), to: ring)
+        _ = play(ring, seconds: 5, clump: 60, every: 2)
+        let dropped = ring.framesDropped
+        let backlog = play(ring, seconds: 30, clump: 60, every: 2)
+        XCTAssertEqual(ring.framesDropped, dropped, "a cushion in use was trimmed")
+        XCTAssertGreaterThan(backlog.min()!, 0)
     }
 
     /// Back to low latency on a live stream: the backlog comes down a couple of
