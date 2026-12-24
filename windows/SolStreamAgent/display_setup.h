@@ -112,12 +112,40 @@ constexpr wchar_t kVddSettingsWriteSuffix[] = L".new";
 /// writes and deletes under C:\ refuse those: any user can make folders there.
 bool IsReparsePoint(const std::wstring& path);
 
-/// Whether a file or folder that exists is one an elevated process must not
-/// write through: a link, or one owned by anybody but Administrators, SYSTEM
-/// or the account this process runs as -- another user can replace theirs
-/// with a link once a check by path is done. False for a path that is not
-/// there yet.
-bool IsUnsafeForElevatedWrite(const std::wstring& path);
+/// Whether an access list, as SDDL, lets anyone but SYSTEM, Administrators and
+/// TrustedInstaller write to the file or folder it is on, delete it, or change
+/// who may. True as well for a list that is missing or can't be read. Entries
+/// only for what is made inside it say nothing about the thing itself.
+bool OthersCanWrite(const std::wstring& sddl);
+
+/// How this process may write to a file or folder, worst last.
+enum class ElevatedWrite {
+    /// As it is. Every path that is not there yet, too.
+    Safe,
+    /// Only with administrator rights put down (WithoutAdministratorRights):
+    /// others can write here too, and could swap it for a link once a check by
+    /// path is done. Then that gets them nothing the account couldn't do. A
+    /// folder made by hand at the top of C: is one: it lets everybody signed
+    /// in change it. Only ever the answer to a process that has the rights.
+    AsAccount,
+    /// Not at all: a link, or owned by anybody but Administrators, SYSTEM or
+    /// the account this process runs as.
+    Never,
+};
+
+/// Judged through one handle, so what is read is all of the same thing.
+ElevatedWrite CheckElevatedWrite(const std::wstring& path);
+
+/// The worse of a file's answer and its folder's.
+ElevatedWrite CheckElevatedWriteInFolder(const std::wstring& file);
+
+/// Run `work` on this thread with administrator rights put down, as the account
+/// has them in a program nobody elevated. False, with nothing run, when they
+/// can't be: Windows refused, or the account is SYSTEM, which has no fewer.
+bool WithoutAdministratorRights(const std::function<void()>& work);
+
+/// A whole file. False when any of it could not be read.
+bool ReadFileText(const std::wstring& path, std::string& out);
 
 /// The attached virtual display SolStream streams from, as \\.\DISPLAYn, or
 /// empty when there is none. The same choice ConfigureVirtualDisplay makes, so

@@ -788,16 +788,40 @@ bool InstallDisplayDriver(const std::function<void(DriverStep)>& progress, HWND 
         // is kept: ConfigureVirtualDisplay below only adds to it. Never through
         // a junction or link: this runs elevated, and C:\ lets anybody make a
         // folder of that name first.
-        if (IsUnsafeForElevatedWrite(settings_folder) || IsUnsafeForElevatedWrite(settings)) {
+        const ElevatedWrite how = CheckElevatedWriteInFolder(settings);
+        if (how == ElevatedWrite::Never) {
             note += "The display driver's settings folder is a link, or was made by "
                     "another account, so SolStream did not write to it.\n";
+        } else if (how == ElevatedWrite::AsAccount && !Exists(settings)) {
+            // Somebody's folder that others can change too, which one made by
+            // hand at the top of C: is: written as the account would, from
+            // what the account can't read where it was unpacked.
+            std::string text;
+            if (ReadFileText(package_dir + L"\\vdd_settings.xml", text)) {
+                const std::vector<char> bytes(text.begin(), text.end());
+                WithoutAdministratorRights([&] { wrote_settings = WriteBytes(settings, bytes); });
+            }
+            if (!wrote_settings) {
+                // Nothing has been installed yet, and without that folder
+                // SolStream makes its own.
+                error = "Other accounts on this PC can change " + ToUtf8(settings_folder)
+                      + ", so SolStream puts the display driver's settings there without "
+                        "administrator rights, and Windows didn't allow it. Rename or delete "
+                        "that folder.";
+                return false;
+            }
+            WriteState(kSettingsFileValue, settings);
         } else if (!Exists(settings)) {
             made_folder = !Exists(settings_folder) && MakeSettingsFolder(settings_folder);
             if (made_folder) {
                 WriteState(kSettingsValue, settings_folder);
             }
-            wrote_settings = CopyFileW((package_dir + L"\\vdd_settings.xml").c_str(),
-                                       settings.c_str(), TRUE) != FALSE;
+            // Looked at again unless it was just made: one that wasn't there
+            // a moment ago can be somebody else's by now.
+            wrote_settings =
+                (made_folder || CheckElevatedWriteInFolder(settings) == ElevatedWrite::Safe)
+                && CopyFileW((package_dir + L"\\vdd_settings.xml").c_str(), settings.c_str(),
+                             TRUE) != FALSE;
             if (wrote_settings && !made_folder) {
                 WriteState(kSettingsFileValue, settings);
             }
@@ -1182,11 +1206,19 @@ bool RemoveDriverSettingsFile(const std::wstring& path) {
         && name != L"vdd_settings.xml" + FoldCase(kVddSettingsBackupSuffix)) {
         return false;
     }
-    if ((slash != std::wstring::npos && IsUnsafeForElevatedWrite(path.substr(0, slash)))
-        || IsUnsafeForElevatedWrite(path)) {
+    if (slash == std::wstring::npos) {
         return false;
     }
-    DeleteFileW(path.c_str());
+    switch (CheckElevatedWriteInFolder(path)) {
+        case ElevatedWrite::Never:
+            return false;
+        case ElevatedWrite::AsAccount:
+            WithoutAdministratorRights([&path] { DeleteFileW(path.c_str()); });
+            break;
+        case ElevatedWrite::Safe:
+            DeleteFileW(path.c_str());
+            break;
+    }
     return !Exists(path);
 }
 

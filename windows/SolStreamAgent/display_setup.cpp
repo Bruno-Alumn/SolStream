@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <aclapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "display_mode.h"
+#include "installer.h"
 #include "util.h"
 #include "vdd.h"
 
@@ -166,7 +168,65 @@ bool OwnedByThisAccount(PSID owner) {
 
 }  // namespace
 
-bool IsUnsafeForElevatedWrite(const std::wstring& path) {
+bool OthersCanWrite(const std::wstring& sddl) {
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
+                                                              &descriptor, nullptr)) {
+        return true;
+    }
+    // Writing its data or attributes is enough to turn an empty folder into a
+    // link; for a folder the first two are adding files and folders to it.
+    constexpr DWORD kChanges = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA
+                             | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD | DELETE | WRITE_DAC
+                             | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
+    BOOL present = FALSE, defaulted = FALSE;
+    PACL list = nullptr;
+    // No list at all lets everybody do everything.
+    bool others = true;
+    if (GetSecurityDescriptorDacl(descriptor, &present, &list, &defaulted) && present && list) {
+        others = false;
+        for (DWORD i = 0; i < list->AceCount && !others; ++i) {
+            void* entry = nullptr;
+            if (!GetAce(list, i, &entry)) {
+                others = true;
+                break;
+            }
+            const ACE_HEADER* header = static_cast<const ACE_HEADER*>(entry);
+            // What is denied is not counted against what is allowed: an entry
+            // that lets somebody write is enough, even if another stops them.
+            if ((header->AceFlags & INHERIT_ONLY_ACE) != 0
+                || header->AceType == ACCESS_DENIED_ACE_TYPE
+                || header->AceType == ACCESS_DENIED_CALLBACK_ACE_TYPE) {
+                continue;
+            }
+            if (header->AceType != ACCESS_ALLOWED_ACE_TYPE
+                && header->AceType != ACCESS_ALLOWED_CALLBACK_ACE_TYPE) {
+                others = true;   // no kind a file has
+                break;
+            }
+            // The conditional kind begins the same way.
+            ACCESS_ALLOWED_ACE* allowed = static_cast<ACCESS_ALLOWED_ACE*>(entry);
+            if ((allowed->Mask & kChanges) == 0) {
+                continue;
+            }
+            LPWSTR text = nullptr;
+            if (!ConvertSidToStringSidW(&allowed->SidStart, &text)) {
+                others = true;
+                break;
+            }
+            const std::wstring who = text;
+            LocalFree(text);
+            others = who != L"S-1-5-18"          // SYSTEM
+                  && who != L"S-1-5-32-544"      // Administrators
+                  // TrustedInstaller, which owns what is in Program Files.
+                  && who != L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+        }
+    }
+    LocalFree(descriptor);
+    return others;
+}
+
+ElevatedWrite CheckElevatedWrite(const std::wstring& path) {
     HANDLE handle = CreateFileW(path.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr, OPEN_EXISTING,
@@ -174,33 +234,92 @@ bool IsUnsafeForElevatedWrite(const std::wstring& path) {
                                 nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
         // Not there: it will be made by this process, and be its own.
-        return GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND;
+        const DWORD code = GetLastError();
+        return code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND
+                   ? ElevatedWrite::Safe
+                   : ElevatedWrite::Never;
     }
-    bool unsafe = true;
+    ElevatedWrite answer = ElevatedWrite::Never;
     BY_HANDLE_FILE_INFORMATION info{};
     PSID owner = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (GetFileInformationByHandle(handle, &info)
         && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0
-        && GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner,
+        && GetSecurityInfo(handle, SE_FILE_OBJECT,
+                           OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner,
                            nullptr, nullptr, nullptr, &descriptor) == ERROR_SUCCESS
-        && owner) {
-        unsafe = !IsWellKnownSid(owner, WinBuiltinAdministratorsSid)
-              && !IsWellKnownSid(owner, WinLocalSystemSid)
-              && !OwnedByThisAccount(owner);
+        && owner
+        && (IsWellKnownSid(owner, WinBuiltinAdministratorsSid)
+            || IsWellKnownSid(owner, WinLocalSystemSid) || OwnedByThisAccount(owner))) {
+        answer = ElevatedWrite::Safe;
+        // Without the rights there are none to misuse.
+        if (IsElevated()) {
+            LPWSTR sddl = nullptr;
+            if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl, nullptr)
+                || OthersCanWrite(sddl)) {
+                answer = ElevatedWrite::AsAccount;
+            }
+            LocalFree(sddl);
+        }
     }
     if (descriptor) {
         LocalFree(descriptor);
     }
     CloseHandle(handle);
-    return unsafe;
+    return answer;
+}
+
+ElevatedWrite CheckElevatedWriteInFolder(const std::wstring& file) {
+    const ElevatedWrite folder = CheckElevatedWrite(file.substr(0, file.find_last_of(L'\\')));
+    const ElevatedWrite own = CheckElevatedWrite(file);
+    return folder > own ? folder : own;
+}
+
+bool WithoutAdministratorRights(const std::function<void()>& work) {
+    HANDLE own = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(),
+                          TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT, &own)) {
+        return false;
+    }
+    // Administrators kept only for what it is denied, and the privileges gone.
+    HANDLE lowered = nullptr;
+    const BOOL made = CreateRestrictedToken(own, LUA_TOKEN | DISABLE_MAX_PRIVILEGE, 0, nullptr,
+                                            0, nullptr, 0, nullptr, &lowered);
+    CloseHandle(own);
+    if (!made) {
+        return false;
+    }
+    bool ready = false;
+    DWORD size = 0;
+    GetTokenInformation(lowered, TokenUser, nullptr, 0, &size);
+    std::vector<unsigned char> buffer(size);
+    if (size > 0 && GetTokenInformation(lowered, TokenUser, buffer.data(), size, &size)) {
+        const PSID account = reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid;
+        // What it makes belongs to the account: an elevated program's belongs
+        // to Administrators, which this token may no longer say.
+        TOKEN_OWNER owner{account};
+        ready = !IsWellKnownSid(account, WinLocalSystemSid)
+             && SetTokenInformation(lowered, TokenOwner, &owner, sizeof(owner))
+             && ImpersonateLoggedOnUser(lowered);
+    }
+    CloseHandle(lowered);
+    if (!ready) {
+        return false;
+    }
+    struct Raise {
+        ~Raise() { RevertToSelf(); }
+    } raise;
+    work();
+    return true;
 }
 
 namespace {
 
 /// Where MikeTheTech's driver keeps its mode list: its own folder first (see
-/// VddSettingsFolder), then the places older builds used.
-std::wstring FindVddSettings() {
+/// VddSettingsFolder), then the places older builds used. `how` is how it may
+/// be written to, and never Never.
+std::wstring FindVddSettings(ElevatedWrite& how) {
     std::vector<std::wstring> candidates = {
         VddSettingsFolder() + L"\\vdd_settings.xml",
         L"C:\\IddSampleDriver\\vdd_settings.xml",
@@ -216,14 +335,18 @@ std::wstring FindVddSettings() {
         // Never one that is a link somewhere else, nor one a user made: this
         // file is rewritten with administrator rights, and C:\\ lets any user
         // make folders -- and swap one for a link after a check by path.
-        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES
-            && !IsUnsafeForElevatedWrite(path)
-            && !IsUnsafeForElevatedWrite(path.substr(0, path.find_last_of(L'\\')))) {
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            continue;
+        }
+        how = CheckElevatedWriteInFolder(path);
+        if (how != ElevatedWrite::Never) {
             return path;
         }
     }
     return {};
 }
+
+}  // namespace
 
 bool ReadFileText(const std::wstring& path, std::string& out) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -250,6 +373,8 @@ bool ReadFileText(const std::wstring& path, std::string& out) {
     CloseHandle(file);
     return ok;
 }
+
+namespace {
 
 /// Written beside it and moved over it, so a write that fails or a process
 /// killed partway leaves the old file whole: an empty vdd_settings.xml is a
@@ -819,7 +944,8 @@ bool ConfigureVirtualDisplay(int width, int height, int scale_percent,
     }
 
     // 1. Teach the driver the modes, and turn its HDR off.
-    const std::wstring settings = FindVddSettings();
+    ElevatedWrite how = ElevatedWrite::Safe;
+    const std::wstring settings = FindVddSettings(how);
     bool cycle = false;
     if (settings.empty()) {
         Add(note, "Could not find the display driver's settings file, so its mode "
@@ -827,9 +953,27 @@ bool ConfigureVirtualDisplay(int width, int height, int scale_percent,
     } else {
         std::string patch_error;
         bool refused = false;
-        cycle = PatchVddSettings(settings, width, height, note, patch_error, refused);
+        const auto patch = [&] {
+            cycle = PatchVddSettings(settings, width, height, note, patch_error, refused);
+        };
+        if (how == ElevatedWrite::AsAccount) {
+            refused = !WithoutAdministratorRights(patch) || refused;
+        } else {
+            patch();
+        }
         if (settings_refused) {
             *settings_refused = refused;
+        }
+        if (how == ElevatedWrite::AsAccount && refused) {
+            // Said as a failure, before anything is attached, so Set up is
+            // still offered once it is put right. A note would only reach the
+            // log, and there are no more rights to ask for.
+            error = "Other accounts on this PC can change "
+                  + ToUtf8(settings.substr(0, settings.find_last_of(L'\\')))
+                  + ", so SolStream changes the display driver's settings there without "
+                    "administrator rights, and Windows didn't allow it. Give your account "
+                    "permission to change that folder and the files in it.";
+            return false;
         }
         // Not fatal. Run without administrator rights (--configure-display from
         // a plain prompt), writing under C:\ is refused and there is usually

@@ -115,7 +115,10 @@ actually added it, the device by its instance ID, and the settings folder if it
 created one — or, in a folder that was already there, the `vdd_settings.xml` it
 wrote and the backup of it SolStream made. That folder is created with a
 protected access list (administrators and SYSTEM write, everyone else reads),
-and nothing elevated writes or deletes through a junction or link there. A
+and nothing elevated writes or deletes through a junction or link there. In a
+folder other accounts can change -- one made by hand at the top of `C:` gives
+everybody signed in Modify -- the settings are written and deleted with
+administrator rights put down, as the account itself could. A
 failed or declined install takes those pieces back at once. Uninstalling
 removes exactly the recorded pieces, without forcing: another device with the
 same driver, or a package something else is using, stays. A device Windows

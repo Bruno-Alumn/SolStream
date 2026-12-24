@@ -43,6 +43,7 @@
 #include "capture_display.h"
 #include "clipboard.h"
 #include "display_mode.h"
+#include "display_setup.h"
 #include "transfer.h"
 #include "app_ids.h"
 #include "wake.h"
@@ -5684,6 +5685,91 @@ void TestMediaFoundationTrouble() {
     }
 }
 
+/// Whose access list lets somebody else write to what an elevated setup
+/// writes to.
+void TestOthersCanWrite() {
+    // The folder SolStream makes for the driver's settings: everybody reads.
+    CHECK(!OthersCanWrite(
+        L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;AU)(A;OICI;FRFX;;;LS)"));
+    // One in Program Files. What its creator gets is on what is made inside.
+    CHECK(!OthersCanWrite(
+        L"D:AI(A;ID;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)"
+        L"(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)(A;OICIIOID;GA;;;CO)"
+        L"(A;ID;0x1200a9;;;AC)"));
+
+    // Made by hand at the top of C:, with what Windows gives it there.
+    CHECK(OthersCanWrite(L"D:AI(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;OICIID;0x1200a9;;;BU)"
+                         L"(A;ID;0x1301bf;;;AU)(A;OICIIOID;SDGXGWGR;;;AU)"));
+    // One account by name, and everybody.
+    CHECK(OthersCanWrite(L"D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)"));
+    CHECK(OthersCanWrite(L"D:P(A;;GW;;;WD)"));
+    // Any one of the rights is enough: adding a file, adding a folder,
+    // attributes, extended ones, deleting what is inside, deleting it,
+    // changing its permissions, taking it over, all of them.
+    for (const wchar_t* right : {L"0x2", L"0x4", L"0x100", L"0x10", L"0x40", L"SD", L"WD",
+                                 L"WO", L"GA"}) {
+        CHECK(OthersCanWrite(std::wstring(L"D:P(A;;FA;;;BA)(A;;") + right + L";;;BU)"));
+    }
+    // An entry that denies it is not relied on.
+    CHECK(OthersCanWrite(L"D:P(D;;FA;;;BU)(A;;FA;;;AU)"));
+    CHECK(!OthersCanWrite(L"D:P(D;;FA;;;BU)(A;;FA;;;BA)"));
+
+    // An empty list lets nobody in. No list, or none that can be read, is not
+    // known to keep anybody out.
+    CHECK(!OthersCanWrite(L"D:P"));
+    CHECK(OthersCanWrite(L"D:NO_ACCESS_CONTROL"));
+    CHECK(OthersCanWrite(L"O:BA"));
+    CHECK(OthersCanWrite(L"not a list"));
+}
+
+/// Elevated, a folder others can change is written to only with administrator
+/// rights put down, and that still gets the settings in and out of one made
+/// by hand. Says nothing where the tests run without the rights.
+void TestSharedSettingsFolder(const std::wstring& scratch) {
+    const auto make = [](const std::wstring& path, const wchar_t* sddl) {
+        SECURITY_ATTRIBUTES attributes{};
+        attributes.nLength = sizeof(attributes);
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, SDDL_REVISION_1, &attributes.lpSecurityDescriptor, nullptr)) {
+            return false;
+        }
+        const bool made = CreateDirectoryW(path.c_str(), &attributes) != FALSE;
+        LocalFree(attributes.lpSecurityDescriptor);
+        return made;
+    };
+    const std::wstring missing = scratch + L"\\NoSettings";
+    CHECK(CheckElevatedWrite(missing) == ElevatedWrite::Safe);
+    if (!IsElevated()) {
+        CHECK(CheckElevatedWrite(scratch) == ElevatedWrite::Safe);
+        std::printf("  (shared settings folder test skipped: needs administrator rights)\n");
+        return;
+    }
+    const std::wstring shared = scratch + L"\\SharedSettings";
+    const std::wstring ours = scratch + L"\\OurSettings";
+    CHECK(make(shared, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;AU)"));
+    CHECK(make(ours, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;AU)"));
+    CHECK(CheckElevatedWrite(shared) == ElevatedWrite::AsAccount);
+    CHECK(CheckElevatedWrite(ours) == ElevatedWrite::Safe);
+    // A file is no safer than the folder it is in.
+    const std::wstring settings = shared + L"\\vdd_settings.xml";
+    CHECK(CheckElevatedWriteInFolder(settings) == ElevatedWrite::AsAccount);
+    CHECK(CheckElevatedWriteInFolder(ours + L"\\vdd_settings.xml") == ElevatedWrite::Safe);
+
+    bool in_shared = false, in_ours = false;
+    CHECK(WithoutAdministratorRights([&] {
+        in_shared = WriteAll(settings, "x");
+        in_ours = WriteAll(ours + L"\\theirs.txt", "x");
+    }));
+    CHECK(in_shared);
+    CHECK(!in_ours);
+    // And picked up again after.
+    CHECK(WriteAll(ours + L"\\ours.txt", "x"));
+    CHECK(RemoveDriverSettingsFile(settings));
+    CHECK(!Exists(settings));
+    RemoveTree(shared);
+    RemoveTree(ours);
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2) {
         std::fputs("usage: SolStreamUpdaterTests <path to tests/update-vector>\n", stderr);
@@ -5749,6 +5835,8 @@ int wmain(int argc, wchar_t** argv) {
     TestDriverSettingsFile(scratch);
     TestDriverSettingsJunction(scratch);
     TestDriverSettingsRecords(scratch);
+    TestOthersCanWrite();
+    TestSharedSettingsFolder(scratch);
     TestRemovalClassification();
     TestRecordedDevice();
     TestDriverRecords(scratch);
