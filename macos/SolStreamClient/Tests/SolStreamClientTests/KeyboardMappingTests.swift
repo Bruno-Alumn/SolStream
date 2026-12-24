@@ -146,6 +146,17 @@ final class KeyboardMappingTests: XCTestCase {
             }
             return capture.handleKeyEvent(event)
         }
+
+        /// The mouse moved, at `time` by the event's clock.
+        func move(at time: TimeInterval) {
+            guard let event = NSEvent.mouseEvent(
+                with: .mouseMoved, location: NSPoint(x: 100, y: 100), modifierFlags: [],
+                timestamp: time, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 0, pressure: 0) else {
+                return XCTFail("could not build a move")
+            }
+            capture.handleMouseEvent(event)
+        }
     }
 
     private let commandFlag: UInt = 0x0010_0000
@@ -299,6 +310,43 @@ final class KeyboardMappingTests: XCTestCase {
             wire.send(.keyUp, keyCode: wKey, deviceFlags: 0)
             XCTAssertEqual(wire.packets.filter { $0.code == 0x57 }.map(\.pressed), [true, false])
         }
+    }
+
+    /// A key let go of where this window never hears of it, as in Mission
+    /// Control, is let go of on the PC by the next move -- once, and not while
+    /// the hand is still on it.
+    func testAKeyLetGoOfElsewhereIsReleasedByTheNextMove() {
+        let wire = Wire()
+        var down: Set<UInt16> = [wKey]
+        wire.capture.isKeyPhysicallyDown = { down.contains($0) }
+        wire.capture.modifierFlagsNow = { [] }
+        let w = { wire.packets.filter { $0.code == 0x57 }.map(\.pressed) }
+        wire.send(.keyDown, keyCode: wKey, deviceFlags: 0)
+        wire.move(at: 1)
+        XCTAssertEqual(w(), [true], "a key still held was released")
+        down.remove(wKey)
+        wire.move(at: 1.1)
+        XCTAssertEqual(w(), [true], "the keyboard is asked a few times a second, not at every move")
+        wire.move(at: 1.3)
+        XCTAssertEqual(w(), [true, false], "W was left held on the PC")
+        wire.move(at: 2)
+        XCTAssertEqual(w(), [true, false])
+        // And the key is an ordinary one again.
+        down.insert(wKey)
+        wire.send(.keyDown, keyCode: wKey, deviceFlags: 0)
+        wire.send(.keyUp, keyCode: wKey, deviceFlags: 0)
+        XCTAssertEqual(w(), [true, false, true, false])
+    }
+
+    /// A key the keyboard never said was down -- held by software, or the
+    /// state kept behind a permission -- is not let go of on its word.
+    func testAMoveLeavesAKeyTheKeyboardNeverSaidWasDown() {
+        let wire = Wire()
+        wire.capture.isKeyPhysicallyDown = { [wKey] in $0 != wKey }
+        wire.send(.keyDown, keyCode: 0x00, deviceFlags: 0)   // A: the keyboard answers
+        wire.send(.keyDown, keyCode: wKey, deviceFlags: 0)
+        wire.move(at: 1)
+        XCTAssertEqual(wire.packets.filter { $0.code == 0x57 }.map(\.pressed), [true])
     }
 
     /// A keyboard state that never once said a key was down -- a macOS that

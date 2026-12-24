@@ -554,6 +554,12 @@ public final class InputCapture {
     /// and believed, that would let go on the PC of keys the hand is still
     /// holding.
     private var keyStateAnswers = false
+    /// Held keys the keyboard itself said were down, as they were pressed or
+    /// repeated: only of these is its "up" believed by `releaseKeysLetGo`. A
+    /// key held by software may never show there at all.
+    private var keysSeenDown: Set<UInt16> = []
+    /// When a move last looked at the held keys, by its event's clock.
+    private var keysLookedAt: TimeInterval = 0
 
     /// Buttons currently down, for exactly the reason above. Capture stops the
     /// moment the window resigns key, so the matching mouse-up is never seen and
@@ -891,8 +897,9 @@ public final class InputCapture {
             syncModifiers(to: event.modifierFlags)
             let pressed = event.type == .keyDown
             if pressed {
-                if !keyStateAnswers, isKeyPhysicallyDown(event.keyCode) {
+                if isKeyPhysicallyDown(event.keyCode) {
                     keyStateAnswers = true
+                    keysSeenDown.insert(event.keyCode)
                 }
                 // macOS does not reliably deliver the key-up for a key released
                 // while ⌘ is still held, and a key-down the host never sees
@@ -903,6 +910,7 @@ public final class InputCapture {
                 keyCharacters[event.keyCode] = character
                 keyLetters[event.keyCode] = letter
             } else {
+                keysSeenDown.remove(event.keyCode)
                 heldKeys[event.keyCode] = nil
                 keyCharacters[event.keyCode] = nil
                 keyLetters[event.keyCode] = nil
@@ -1301,6 +1309,24 @@ public final class InputCapture {
         syncModifiers(to: flags)
     }
 
+    /// The same for any other key: W held in a game, Mission Control opened
+    /// with a swipe, and W let go of there. Its release goes to the Dock, this
+    /// window need never resign key, and the character walked on until W was
+    /// pressed again. A move is the first thing to say the hand is back, and
+    /// asks the keyboard, a few times a second at most.
+    private func releaseKeysLetGo(at time: TimeInterval) {
+        guard !keysSeenDown.isEmpty, abs(time - keysLookedAt) >= 0.25 else { return }
+        keysLookedAt = time
+        for code in keysSeenDown.sorted() where !isKeyPhysicallyDown(code) {
+            keysSeenDown.remove(code)
+            keyCharacters[code] = nil
+            keyLetters[code] = nil
+            guard let held = heldKeys.removeValue(forKey: code) else { continue }
+            emit(keyPacket(held.key, pressed: false, modifiers: Self.modifiers(from: modifierFlagsNow())))
+            Log.info("[input] let go of a key on the PC that was let go of outside this window")
+        }
+    }
+
     /// Bring the host's modifier keys to what `flags` says is held, sending
     /// only what changed.
     ///
@@ -1388,6 +1414,7 @@ public final class InputCapture {
     private func forgetHostState() {
         buttonsHeldBack.removeAll()
         heldKeys.removeAll()
+        keysSeenDown.removeAll()
         keyCharacters.removeAll()
         keyLetters.removeAll()
         swallowedDeadKeys.removeAll()
@@ -1673,6 +1700,7 @@ public final class InputCapture {
         // not the PC's at all, is one that may follow a release sent elsewhere.
         if Self.drags.contains(event.type) || event.type == .mouseMoved {
             releaseModifiersLetGo(event.modifierFlags)
+            releaseKeysLetGo(at: event.timestamp)
         }
 
         if event.type == .mouseMoved, !heldButtons.isEmpty, buttonsPressedNow() == 0 {
