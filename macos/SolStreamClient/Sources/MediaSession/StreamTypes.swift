@@ -102,6 +102,10 @@ public enum StreamPhase: Equatable, Sendable {
 public struct MediaCounters: Sendable {
     public var frames: UInt64 = 0
     public var dropped: UInt64 = 0
+    /// Of the pictures that lost a part: asked for again, and made whole by it.
+    public var askedAgain: UInt64 = 0
+    public var repaired: UInt64 = 0
+    public var keyframesAsked: UInt64 = 0
     public var bytes: UInt64 = 0
     public var audioFrames: UInt64 = 0
     public var latencyMs: Int?

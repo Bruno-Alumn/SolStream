@@ -247,7 +247,12 @@ final class StreamSession {
         self.mediaPort = session.port
         self.media = MediaClient(keys: session.keys, host: session.address ?? host,
                                  port: session.port,
-                                 videoCodec: session.videoCodec)
+                                 videoCodec: session.videoCodec,
+                                 resendsVideo: session.resendsVideo)
+        if !session.resendsVideo {
+            Log.info("[session] \(host) predates sending lost video again; a lost packet "
+                     + "costs a keyframe")
+        }
 
         // One decoder, fanned out to every attached window. Each window carries
         // its own sourceRect, so they all read the same CVPixelBuffer and blit
@@ -321,6 +326,9 @@ final class StreamSession {
             self.counterLock.lock()
             self.counters.frames = stats.framesComplete
             self.counters.dropped = stats.framesDamaged
+            self.counters.askedAgain = stats.framesAsked
+            self.counters.repaired = stats.framesRepaired
+            self.counters.keyframesAsked = stats.keyframesAsked
             self.counters.bytes = stats.bytesReceived
             self.counters.audioFrames = stats.audioPackets
             self.counters.latencyMs = stats.rttMs > 0 ? Int(stats.rttMs.rounded()) : nil
@@ -568,9 +576,15 @@ final class StreamSession {
             ", pointer \(sent) sent of \(moved) moves"
                 + (dropped > 0 ? ", \(dropped) dropped mid-resize" : "")
         } ?? ""
-        Log.info("[session] stopped — \(mediaCounters.frames) frames, "
-                 + "\(mediaCounters.dropped) damaged, \(audioFramesPlayed) audio packets"
-                 + pointerNote)
+        // Damaged is lost for good; repaired is what would have been, before
+        // the host sent lost parts again.
+        let counters = mediaCounters
+        Log.info("[session] stopped — \(counters.frames) frames, "
+                 + "\(counters.dropped) damaged, \(counters.repaired) repaired of "
+                 + "\(counters.askedAgain) asked for again, "
+                 + "\(counters.keyframesAsked) keyframe requests, "
+                 + "round trip \(counters.latencyMs.map { "\($0) ms" } ?? "unknown"), "
+                 + "\(audioFramesPlayed) audio packets" + pointerNote)
     }
 
     deinit {

@@ -28,9 +28,9 @@ final class PendingFramesTests: XCTestCase {
     func testABacklogIsDroppedUntilTheNextIdr() {
         var pending = PendingFrames()
         for i in 0..<PendingFrames.maxBacklog {
-            XCTAssertEqual(pending.push(frame(UInt8(i)), isIdr: false), .queued)
+            XCTAssertEqual(pending.push(frame(UInt8(i)), isIdr: false, now: Double(i) / 60), .queued)
         }
-        XCTAssertEqual(pending.push(frame(99), isIdr: false), .droppedBacklog)
+        XCTAssertEqual(pending.push(frame(99), isIdr: false, now: 8.0 / 60), .droppedBacklog)
         XCTAssertFalse(pending.hasFrames)
         // Nothing built on what was dropped gets through...
         XCTAssertEqual(pending.push(frame(100), isIdr: false), .droppedFrame)
@@ -39,6 +39,26 @@ final class PendingFramesTests: XCTestCase {
         XCTAssertEqual(pending.push(frame(101), isIdr: true), .queued)
         XCTAssertEqual(pending.push(frame(102), isIdr: false), .queued)
         XCTAssertEqual(pending.takeAll().map { $0.data }, [frame(101), frame(102)])
+    }
+
+    /// A repaired picture lets go of all those that waited behind it at once.
+    /// That is not a decoder that has stalled, until it is.
+    func testPicturesLetGoTogetherAreNotABacklog() {
+        var pending = PendingFrames()
+        for i in 0..<20 {
+            XCTAssertEqual(pending.push(frame(UInt8(i)), isIdr: false, now: 5), .queued)
+        }
+        for _ in 0..<13 { _ = pending.takeNext() }
+        // Seven left, and the stream goes on: what is oldest counts.
+        XCTAssertEqual(pending.push(frame(20), isIdr: false, now: 5.09), .queued)
+        XCTAssertEqual(pending.push(frame(21), isIdr: false, now: 5.09), .queued)
+        XCTAssertEqual(pending.push(frame(22), isIdr: false, now: 5.11), .droppedBacklog)
+
+        var flooded = PendingFrames()
+        for i in 0..<PendingFrames.mostWaiting {
+            XCTAssertEqual(flooded.push(frame(UInt8(i)), isIdr: false, now: 5), .queued)
+        }
+        XCTAssertEqual(flooded.push(frame(99), isIdr: false, now: 5), .droppedBacklog)
     }
 
     func testNothingAfterStop() {

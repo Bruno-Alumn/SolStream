@@ -32,11 +32,14 @@ public enum SMT {
     public static let typeInput: UInt8 = 0x30
     public static let typeFeedback: UInt8 = 0x40
     public static let typeHostStat: UInt8 = 0x41
+    public static let typeResend: UInt8 = 0x42
     public static let typeBye: UInt8 = 0x50
 
     public static let flagFrameStart: UInt8 = 0x01
     public static let flagFrameEnd: UInt8 = 0x04
     public static let flagIdr: UInt8 = 0x08
+    /// Sent before, and asked for again.
+    public static let flagResent: UInt8 = 0x10
 }
 
 /// One direction's sealing state.
