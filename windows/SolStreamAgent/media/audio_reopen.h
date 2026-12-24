@@ -162,6 +162,36 @@ private:
     bool sayOpened_ = true;
 };
 
+/// How long the PC has to have been without an output device before the Mac is
+/// told. A switch from one to another -- a Bluetooth headset connecting, a
+/// monitor waking with the sound it carries -- can leave none for a second or
+/// two, and is not news.
+constexpr uint64_t kNoDeviceMs = 5000;
+
+/// Whether the PC has no output device to hear, from one look for it after
+/// another.
+class DeviceAbsence {
+public:
+    /// The default output device was looked for at `now`, and `found` or not.
+    /// True once it has been missing for kNoDeviceMs; one found ends that at
+    /// once.
+    bool Looked(bool found, uint64_t now) {
+        if (found) {
+            missing_ = false;
+            return false;
+        }
+        if (!missing_) {
+            missing_ = true;
+            since_ = now;
+        }
+        return now - since_ >= kNoDeviceMs;
+    }
+
+private:
+    bool missing_ = false;
+    uint64_t since_ = 0;
+};
+
 /// Whether another output device has become the default since the one being
 /// captured, whose id is `opened`, was opened. No answer -- an empty `current`,
 /// because there is no default device at all or the question failed -- is not

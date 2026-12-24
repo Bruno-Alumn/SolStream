@@ -180,6 +180,9 @@ final class StreamSession {
 
     var onLiveness: ((Liveness) -> Void)?
 
+    /// What the PC says is wrong at its end, whenever that changes. On main.
+    var onHostConditions: ((HostConditions) -> Void)?
+
     // MARK: - Watchdog
 
     /// Pictures the decoder has produced. Guarded by `frameCountLock`.
@@ -322,6 +325,14 @@ final class StreamSession {
             self.counters.audioFrames = stats.audioPackets
             self.counters.latencyMs = stats.rttMs > 0 ? Int(stats.rttMs.rounded()) : nil
             self.counterLock.unlock()
+        }
+        media.onHostConditions = { [weak self] conditions in
+            Log.info("[session] the PC says: "
+                     + (conditions.contains(.noSoundDevice) ? "no sound output device"
+                                                            : "sound output fine or not asked for")
+                     + (conditions.contains(.softwareEncoder) ? ", encoding in software"
+                                                              : ", encoding in hardware"))
+            DispatchQueue.main.async { self?.onHostConditions?(conditions) }
         }
         media.onEnded = { [weak self] reason in
             DispatchQueue.main.async {

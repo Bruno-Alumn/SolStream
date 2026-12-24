@@ -584,14 +584,35 @@ bool IsExplorer(DWORD pid) {
     return explorer;
 }
 
+/// Whether there is a default output device. Asked of an enumerator made for
+/// the question, since one kept may have gone with the audio service that
+/// handed it out.
+bool HasOutputDevice() {
+    IMMDeviceEnumerator* enumerator = nullptr;
+    IMMDevice* device = nullptr;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                  __uuidof(IMMDeviceEnumerator), (void**) &enumerator);
+    if (SUCCEEDED(hr)) {
+        hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+    }
+    Release(device);
+    Release(enumerator);
+    return SUCCEEDED(hr);
+}
+
 /// The streamed apps' sound, and nothing else, until `running` says stop.
 void RunApps(const AudioCapture::Processes& processes, Packetizer& packetizer,
-             const std::function<bool()>& running, std::atomic<int>& appSources) {
+             const std::function<bool()>& running, std::atomic<int>& appSources,
+             std::atomic<bool>& noDevice) {
     std::vector<ProcessTap> taps;
     std::vector<DWORD> current;
     std::vector<HANDLE> events;
     std::vector<float> pending;
     ULONGLONG nextCheck = 0;
+    // Looked for on its own, because a tap is of a process and not of a
+    // device: with none, the apps have nothing to play to.
+    DeviceAbsence absence;
+    ULONGLONG nextDeviceCheck = 0;
     // The pids asked for last time, before the tree was looked at: the
     // snapshot is taken only when they change.
     std::vector<DWORD> lastAsked;
@@ -603,6 +624,10 @@ void RunApps(const AudioCapture::Processes& processes, Packetizer& packetizer,
         // them after the session opens, and closes and adds them as it likes --
         // so which apps to hear is asked again four times a second.
         const ULONGLONG now = GetTickCount64();
+        if (now >= nextDeviceCheck) {
+            nextDeviceCheck = now + kDefaultDeviceCheckMs;
+            noDevice.store(absence.Looked(HasOutputDevice(), now));
+        }
         if (now >= nextCheck) {
             nextCheck = now + 250;
             std::vector<DWORD> wanted;
@@ -841,9 +866,10 @@ std::wstring DefaultDeviceId(IMMDeviceEnumerator* enumerator) {
 /// the pause in between as it takes any silence: it plays from its cushion,
 /// then waits for the next sound and cushions again.
 void RunWholePc(Packetizer& packetizer, const std::function<bool()>& running,
-                std::atomic<uint64_t>& silent) {
+                std::atomic<uint64_t>& silent, std::atomic<bool>& noDevice) {
     Loopback loopback;
     Reopener reopen;
+    DeviceAbsence absence;
     ReadTrouble trouble;
     SincResampler resampler;
     ULONGLONG nextDeviceCheck = 0;
@@ -862,6 +888,7 @@ void RunWholePc(Packetizer& packetizer, const std::function<bool()>& running,
                 continue;
             }
             const HRESULT hr = OpenLoopback(loopback);
+            noDevice.store(absence.Looked(SUCCEEDED(hr), now));
             if (FAILED(hr)) {
                 if (reopen.OpenFailed(hr, now)) {
                     Log("[media] audio loopback unavailable (0x%08lX); trying again every half second",
@@ -964,6 +991,7 @@ void AudioCapture::Run(const AudioEncoding& encoding, const Processes& processes
     // session, and the counts went on from the last one's.
     packets_.store(0);
     silent_.store(0);
+    noDevice_.store(false);
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool ownsCom = SUCCEEDED(com);
     // Scheduled as audio, as Windows' own audio threads are: at normal
@@ -979,15 +1007,16 @@ void AudioCapture::Run(const AudioEncoding& encoding, const Processes& processes
     const auto running = [&] { return !stop_.load() && keepGoing(); };
 
     if (processes && HasProcessLoopback()) {
-        RunApps(processes, packetizer, running, appSources_);
+        RunApps(processes, packetizer, running, appSources_, noDevice_);
     } else {
         if (processes) {
             Log("[media] only the streamed apps' sound needs Windows 10 build 20348 or "
                 "later; sending the whole PC's");
         }
-        RunWholePc(packetizer, running, silent_);
+        RunWholePc(packetizer, running, silent_, noDevice_);
     }
     appSources_.store(-1);
+    noDevice_.store(false);
     if (mmcss) { AvRevertMmThreadCharacteristics(mmcss); }
     if (ownsCom) { CoUninitialize(); }
 }

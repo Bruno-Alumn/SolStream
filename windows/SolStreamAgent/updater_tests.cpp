@@ -59,6 +59,7 @@
 #include "media/audio_tree.h"
 #include "media/encoder_order.h"
 #include "media/feed_ledger.h"
+#include "media/host_stat.h"
 #include "media/media_foundation.h"
 #include "media/overflow_gate.h"
 #include "media/receive_errors.h"
@@ -2817,6 +2818,51 @@ void TestSoundDefaultDevice() {
     CHECK(!DefaultDeviceMoved(speakers, L""));
     // Nor is anything, when the open device's id was never known.
     CHECK(!DefaultDeviceMoved(L"", headset));
+}
+
+/// The Mac is told of a PC with no output device only once it has lasted: a
+/// headset taking over from the speakers leaves none for a moment.
+void TestSoundDeviceAbsence() {
+    using media::DeviceAbsence;
+    using media::kNoDeviceMs;
+
+    // None from the start.
+    DeviceAbsence none;
+    CHECK(!none.Looked(false, 1000));
+    CHECK(!none.Looked(false, 1000 + kNoDeviceMs - 1));
+    CHECK(none.Looked(false, 1000 + kNoDeviceMs));
+    CHECK(none.Looked(false, 1000 + 10 * kNoDeviceMs));
+    // One appears: over at once, and the next absence is timed from its own start.
+    CHECK(!none.Looked(true, 1000 + 11 * kNoDeviceMs));
+    CHECK(!none.Looked(false, 1000 + 12 * kNoDeviceMs));
+    CHECK(!none.Looked(false, 1000 + 13 * kNoDeviceMs - 1));
+    CHECK(none.Looked(false, 1000 + 13 * kNoDeviceMs));
+
+    // Switch after switch is never one long absence.
+    DeviceAbsence switching;
+    for (uint64_t at = 0; at < 10 * kNoDeviceMs; at += 1000) {
+        CHECK(!switching.Looked(at % 3000 == 0, at));
+    }
+}
+
+/// The report to the Mac, byte for byte: every Mac released reads the
+/// acknowledgement at 4, and SMTTests.swift reads these same bytes.
+void TestHostStat() {
+    using namespace media;
+    unsigned char stat[kHostStatBytes];
+    std::memset(stat, 0xEE, sizeof(stat));
+    PackHostStat(stat, false, false, 0x01020304, 0x1122334455667788);
+    const unsigned char well[] = {0x41, 0, 0, 0, 1, 2, 3, 4,
+                                  0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    static_assert(sizeof(well) == kHostStatBytes);
+    CHECK(std::memcmp(stat, well, sizeof(well)) == 0);
+    PackHostStat(stat, true, false, 7, 0);
+    CHECK(stat[1] == 0x01);
+    PackHostStat(stat, false, true, 7, 0);
+    CHECK(stat[1] == 0x02);
+    PackHostStat(stat, true, true, 7, 0);
+    CHECK(stat[1] == 0x03);
+    CHECK(stat[2] == 0 && stat[3] == 0 && stat[7] == 7);
 }
 
 // ── The encoder's frame ids ──────────────────────────────────────────────────
@@ -6160,6 +6206,8 @@ int wmain(int argc, wchar_t** argv) {
     TestSoundReadTrouble();
     TestSoundReopener();
     TestSoundDefaultDevice();
+    TestSoundDeviceAbsence();
+    TestHostStat();
     TestEncoderOrder();
     TestMediaFoundationTrouble();
     TestFeedLedger();

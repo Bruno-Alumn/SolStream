@@ -1723,6 +1723,17 @@ final class AppWindow: NSObject, NSWindowDelegate {
         showNote()
     }
 
+    /// Take back a quiet note that is no longer true, shown or not.
+    func withdrawQuietly(_ text: String) {
+        guard noteState.quiet == text else { return }
+        noteState.quiet = nil
+        onQuietShown = nil
+        showNote()
+    }
+
+    /// A quiet note has had its time, so another may be told.
+    var onQuietNoteOver: (() -> Void)?
+
     /// One is on screen or waiting to be.
     var hasQuietNote: Bool { noteState.quiet != nil }
 
@@ -1741,6 +1752,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let expiry = DispatchWorkItem { [weak self] in
             self?.noteState.quiet = nil
             self?.showNote()
+            self?.onQuietNoteOver?()
         }
         quietExpiry = expiry
         DispatchQueue.main.asyncAfter(deadline: .now() + quietTime, execute: expiry)
