@@ -4995,6 +4995,32 @@ void TestTransferNames() {
         CHECK(!lone);
         CHECK(safe.substr(safe.size() - 4) == L".txt");
     }
+    // A Mac's decomposed names, composed as Windows writes them: an accent,
+    // Hangul from its letters, a kana with its mark.
+    CHECK(SafeFileName(L"cafe\u0301.pdf") == L"caf\u00E9.pdf");
+    CHECK(SafeFileName(L"\u1112\u1161\u11AB\u1100\u1173\u11AF.txt") == L"\uD55C\uAE00.txt");
+    CHECK(SafeFileName(L"\u304B\u3099.txt") == L"\u304C.txt");
+    CHECK(SafeFileName(L"/Users/me/cafe\u0301.pdf") == L"caf\u00E9.pdf");
+    // Composed already, and with nothing to compose.
+    CHECK(SafeFileName(L"caf\u00E9.pdf") == L"caf\u00E9.pdf");
+    // Before the cut to length: these 100 syllables are 300 letters, and the
+    // name keeps every one.
+    {
+        std::wstring apart, whole;
+        for (int i = 0; i < 100; ++i) {
+            apart += L"\u1112\u1161\u11AB";
+            whole += L"\uD55C";
+        }
+        CHECK(SafeFileName(apart + L".txt") == whole + L".txt");
+    }
+    // Longer composed than it came, which a few characters are.
+    CHECK(SafeFileName(std::wstring(20, L'\u0958') + L".txt").size() == 44);
+    // Half a surrogate pair can't be composed, and the name is not lost to it.
+    {
+        const std::wstring broken = SafeFileName(std::wstring(L"ab") + (wchar_t) 0xD800 + L".txt");
+        CHECK(broken.size() == 7 && broken.rfind(L"ab", 0) == 0
+              && broken.substr(3) == L".txt");
+    }
     CHECK(SafeFileName(L"console.txt") == L"console.txt");
     CHECK(SafeFileName(L"nul .txt") == L"_nul .txt");
     CHECK(SafeFileName(L"COM0.log") == L"_COM0.log");

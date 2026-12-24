@@ -607,6 +607,39 @@ std::wstring UploadFolder() {
     return folder;
 }
 
+namespace {
+
+/// `name` composed (NFC), the way Windows writes names and people type them. A
+/// Mac names most files decomposed -- an e and its accent as two characters, a
+/// Hangul syllable as its separate letters -- and Windows keeps whatever it is
+/// given: Explorer showed the letters apart, and the name typed in search or an
+/// Open box did not find the file. As it came when Windows can't, which is a
+/// name with half a surrogate pair in it.
+std::wstring Composed(const std::wstring& name) {
+    if (name.empty()) {
+        return name;
+    }
+    // The first answer is an estimate, and one that turns out short comes back
+    // as an error with a better one.
+    int room = NormalizeString(NormalizationC, name.c_str(), (int) name.size(), nullptr, 0);
+    for (int tries = 0; room > 0 && tries < 5; ++tries) {
+        std::wstring composed((size_t) room, L'\0');
+        const int length = NormalizeString(NormalizationC, name.c_str(), (int) name.size(),
+                                           composed.data(), room);
+        if (length > 0) {
+            composed.resize((size_t) length);
+            return composed;
+        }
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            break;
+        }
+        room = -length;
+    }
+    return name;
+}
+
+}  // namespace
+
 std::wstring SafeFileName(const std::wstring& name) {
     // The last component only: a name, never a path.
     std::wstring base = name;
@@ -614,6 +647,9 @@ std::wstring SafeFileName(const std::wstring& name) {
     if (slash != std::wstring::npos) {
         base = base.substr(slash + 1);
     }
+    // Before everything below, so that what is checked and cut to length is
+    // the name the file gets.
+    base = Composed(base);
     std::wstring cleaned;
     for (wchar_t c : base) {
         if (c < 32 || std::wcschr(L"<>:\"/\\|?*", c)) {

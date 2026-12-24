@@ -97,7 +97,8 @@ std::wstring UploadFolder();
 std::wstring UploadFolderIn(const std::wstring& downloads);
 
 /// A name to write a file under: no path, nothing Windows refuses in a name,
-/// not a device name, and not endless.
+/// not a device name, not endless, and composed (NFC) as Windows writes names,
+/// not decomposed as a Mac does.
 std::wstring SafeFileName(const std::wstring& name);
 
 /// `name` in `folder`, or "name (2).ext" and on, whichever `exists` says is
