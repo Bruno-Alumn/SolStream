@@ -315,10 +315,6 @@ public final class VideoReassembler {
         // dictionary sharing the buffer, so the write below copies all of it —
         // half a megabyte per fragment, about a gigabyte a second at 20 Mbit/s,
         // on the receive thread. Every path below puts it back or retires it.
-        // Taken OUT of the dictionary, not read from it. A read leaves the
-        // dictionary sharing the buffer, so the write below copies all of it —
-        // half a megabyte per fragment, about a gigabyte a second at 20 Mbit/s,
-        // on the receive thread. Every path below puts it back or retires it.
         guard var assembly = building.removeValue(forKey: frameId) else {
             // Making room gave up a picture this one refers to, and it with it.
             return
