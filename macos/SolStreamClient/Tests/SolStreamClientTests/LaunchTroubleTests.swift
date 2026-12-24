@@ -49,6 +49,11 @@ final class LaunchTroubleTests: XCTestCase {
         XCTAssertFalse(keys.contains("port"))
         let window = AppDelegate.startTroubleText("the window could not be captured", host: "pc")
         XCTAssertTrue(window.contains("still open"))
+        let pack = AppDelegate.startTroubleText(
+            "this Windows has no Media Foundation; add the Media Feature Pack under Optional "
+                + "features in Windows' Settings and restart the PC", host: "pc")
+        XCTAssertTrue(pack.contains("Media Feature Pack"))
+        XCTAssertTrue(pack.contains("Optional features"))
         let other = AppDelegate.startTroubleText(nil, host: "pc")
         XCTAssertTrue(other.contains("Restart SolStream on the PC"))
     }

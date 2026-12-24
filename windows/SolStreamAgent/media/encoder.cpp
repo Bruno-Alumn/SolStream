@@ -3,6 +3,7 @@
 #include "encoder_order.h"
 #include "feed_ledger.h"
 #include "log.h"
+#include "media_foundation.h"
 #include "../util.h"
 
 #include <mfapi.h>
@@ -1063,6 +1064,9 @@ bool AdapterOf(ID3D11Device* device, DXGI_ADAPTER_DESC& desc) {
 }  // namespace
 
 bool Encoder::HardwareSupports(VideoCodec codec) {
+    if (!MediaFoundationPresent()) {
+        return false;
+    }
     std::vector<IMFActivate*> found = ListEncoders(codec, kHardwareEncoders);
     const bool any = !found.empty();
     ReleaseAll(found);
@@ -1074,6 +1078,9 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     Impl& s = *impl_;
     Close();
     impl_->failed.store(false);
+    if (!MediaFoundationPresent()) {
+        return false;
+    }
 
     s.videoCodec = codec;
     const bool hevc = codec == VideoCodec::Hevc;

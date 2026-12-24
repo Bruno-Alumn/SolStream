@@ -63,6 +63,7 @@ if(MSVC)
         media/channel.cpp
         media/capture.cpp
         media/encoder.cpp
+        media/media_foundation.cpp
         media/audio.cpp
         media/input.cpp
         media/keys.cpp
@@ -210,9 +211,14 @@ target_link_libraries(SolStreamAgent PRIVATE
 if(MSVC)
     target_compile_definitions(SolStreamAgent PRIVATE SOLSTREAM_MEDIA)
     target_link_libraries(SolStreamAgent PRIVATE
+        # Media Foundation, loaded late: see /DELAYLOAD below. Ahead of
+        # windowsapp, so that these calls are imports from mfplat.dll by that
+        # name whatever the umbrella library lists. Not `mf`: nothing here is
+        # in mf.dll, and an import from it would bring back the failure
+        # /DELAYLOAD is for.
+        mfplat mfuuid delayimp
         # Capture, conversion and encode.
         windowsapp d3d11 dxgi
-        mfplat mfuuid mf
         # CODECAPI's property GUIDs live in strmiids, not in any mf library --
         # leaving it out fails at link with unresolved CODECAPI_* symbols and
         # says nothing about which header they came from.
@@ -260,6 +266,16 @@ if(MSVC)
     # look on the first one rather than remove it. The mingw build cannot set
     # it: its linker has no such option, and it is not what ships.
     target_link_options(SolStreamAgent PRIVATE /DEPENDENTLOADFLAG:0x800)
+
+    # Windows N and KN have no Media Foundation until the Media Feature Pack is
+    # added, and an import that is not there stops the program before wmain, so
+    # setup and the window could not open either. Loaded at the first call
+    # instead, which media/media_foundation.cpp answers for: whether it is there
+    # is asked before any, and it comes from System32 only -- the flag above
+    # does not reach a DLL loaded late. Check: `dumpbin /imports` lists
+    # mfplat.dll under the delay load imports and nowhere else. A link that
+    # warns LNK4199 for it has not delayed it.
+    target_link_options(SolStreamAgent PRIVATE /DELAYLOAD:mfplat.dll)
 endif()
 
 # The updater's own tests: version, JSON, SHA256SUMS and base64 parsing, the

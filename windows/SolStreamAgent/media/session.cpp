@@ -11,6 +11,7 @@
 #include "smt.h"
 #include "audio.h"
 #include "log.h"
+#include "media_foundation.h"
 #include "overflow_gate.h"
 #include "receive_errors.h"
 #include "video_payload.h"
@@ -1357,8 +1358,11 @@ bool MediaSession::Start(const unsigned char* okm, const MediaConfig& config,
 
     static bool mfStarted = false;
     if (!mfStarted) {
-        if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
-            if (error) { *error = "Media Foundation would not start"; }
+        const bool present = MediaFoundationPresent();
+        const std::string trouble = MediaFoundationTrouble(
+            present, present ? MFStartup(MF_VERSION, MFSTARTUP_LITE) : S_OK);
+        if (!trouble.empty()) {
+            if (error) { *error = trouble; }
             return false;
         }
         mfStarted = true;

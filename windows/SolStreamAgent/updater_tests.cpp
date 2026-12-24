@@ -57,6 +57,7 @@
 #include "media/audio_tree.h"
 #include "media/encoder_order.h"
 #include "media/feed_ledger.h"
+#include "media/media_foundation.h"
 #include "media/overflow_gate.h"
 #include "media/receive_errors.h"
 #include "media/smt.h"
@@ -5665,6 +5666,24 @@ void TestEncoderOrder() {
     CHECK(EncoderVendor(L"") == 0);
 }
 
+/// A Windows without Media Foundation is told what to add, in words neither
+/// this Mac nor an older one takes for something else.
+void TestMediaFoundationTrouble() {
+    using media::MediaFoundationTrouble;
+    CHECK(MediaFoundationTrouble(true, S_OK).empty());
+    CHECK(MediaFoundationTrouble(true, S_FALSE).empty());
+    const std::string missing = MediaFoundationTrouble(false, S_OK);
+    CHECK(missing.find("Media Feature Pack") != std::string::npos);
+    CHECK(missing.find("Optional features") != std::string::npos);
+    // A stub in its place says the same.
+    CHECK(MediaFoundationTrouble(true, E_NOTIMPL) == missing);
+    const std::string refused = MediaFoundationTrouble(true, E_FAIL);
+    CHECK(!refused.empty() && refused.find("Media Feature Pack") == std::string::npos);
+    for (const char* word : {"encoder", "captur", "udp port", "is taken", "hevc"}) {
+        CHECK(missing.find(word) == std::string::npos);
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2) {
         std::fputs("usage: SolStreamUpdaterTests <path to tests/update-vector>\n", stderr);
@@ -5755,6 +5774,7 @@ int wmain(int argc, wchar_t** argv) {
     TestSoundReopener();
     TestSoundDefaultDevice();
     TestEncoderOrder();
+    TestMediaFoundationTrouble();
     TestFeedLedger();
     TestFeedLedgerAcrossPasses();
     TestOverflowGate();

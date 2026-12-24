@@ -80,7 +80,8 @@ where you’re working.
 
 You need a Mac with macOS 14 or later and a PC with Windows 10 (version 1903 or
 later) or 11 (ideally
-with a GPU video encoder), on the same network or both on
+with a GPU video encoder; the N and KN editions also need Windows’ Media
+Feature Pack), on the same network or both on
 [Tailscale](https://tailscale.com/download).
 
 1. Download both installers from the

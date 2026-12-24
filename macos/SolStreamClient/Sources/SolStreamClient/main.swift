@@ -1263,6 +1263,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return "\(host)'s Windows can't capture apps. Update Windows on the PC, then open "
                 + "the app again."
         }
+        if why.contains("media feature pack") {
+            return "\(host)'s Windows is missing the Media Feature Pack. On the PC, add it in "
+                + "Settings under Optional features, restart the PC, then open the app again."
+        }
         if why.contains("window could not be captured") {
             return "\(host) couldn't capture the app's window. Check it's still open and the PC "
                 + "is unlocked, then open the app again."
