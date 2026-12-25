@@ -1,6 +1,7 @@
 # Sets SolStream's virtual display up, switches it off as Device Manager does,
 # and checks that Set up turns it back on -- and leaves alone one that is not
-# recorded as SolStream's; then removes it.
+# recorded as SolStream's; then removes it. While it is there, it is moved about
+# the desktop under a stream, which needs what tests/stream/stream_test.py does.
 #
 #     ./display_test.ps1 -Setup path\to\SolStreamSetup-X.Y.Z.exe
 #
@@ -55,6 +56,10 @@ try {
     Assert-That ($display.Count -eq 1 -and $display[0].Status -eq 'OK') 'the display runs'
     $id = $display[0].InstanceId
     Assert-That ((Get-ItemProperty $state).DisplayDriverDevice -eq $id) 'and is recorded as SolStream''s'
+
+    Write-Host 'Moved about the desktop while it is streamed'
+    python (Join-Path $PSScriptRoot '..\stream\moved_display_test.py') --host-exe $Setup
+    Assert-That ($LASTEXITCODE -eq 0) 'the stream goes along'
 
     Write-Host 'Switched off, and set up again'
     Disable-PnpDevice -InstanceId $id -Confirm:$false

@@ -28,7 +28,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// The process on the PC the host window belongs to: a window the app
     /// opens by itself is told by it as the same app's (see `link`).
     let pid: Int
-    private let display: RemoteDisplay
+    private var display: RemoteDisplay
     /// The capture display as the popover names it: "DISPLAY2 · 2560×1600".
     private let hostDisplay: String
 
@@ -1226,6 +1226,29 @@ final class AppWindow: NSObject, NSWindowDelegate {
         placeAndLock()
     }
 
+    /// The capture display is in another place on the PC's desktop: a monitor
+    /// beside it was turned off, or came back. What this window knows of the
+    /// PC's desktop goes with it. The PC still holds the application's window
+    /// where it was, which is off the display now: `placeAgain` puts it back,
+    /// once every window streamed knows, since each keeps clear of the others.
+    func displayMoved(to moved: RemoteDisplay) {
+        let dx = CGFloat(moved.x - display.x), dy = CGFloat(moved.y - display.y)
+        display = moved
+        tile = tile.offsetBy(dx: dx, dy: dy)
+        lastPlacement = lastPlacement?.offsetBy(dx: dx, dy: dy)
+        // Where it was going is not on the display any more, and its answer
+        // is not listened to.
+        requestedInFlight = nil
+        ownedWindows.forEach { $0.displayMoved(to: moved) }
+    }
+
+    /// Put the application's window where this one has it now. Not
+    /// `reassertOnHost`: the PC has forgotten nothing.
+    func placeAgain() {
+        guard !isClosing else { return }
+        requestResize(settle: true)
+    }
+
     /// Place the host window to match this one, then stop it being resized there.
     ///
     /// The initial placement goes through exactly the same path as a drag, so
@@ -1370,12 +1393,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
 
         requestedInFlight = requested
+        let askedOn = display
         agent.place(windowID: remoteWindowID, at: requested) { [weak self] placement in
             DispatchQueue.main.async {
                 guard let self else { return }
                 defer { completion?() }
                 self.requestedInFlight = Self.inFlight(self.requestedInFlight, answered: requested)
-                guard let placement else { return }
+                // An answer about where the display was before it moved is
+                // about nothing now; `displayMoved` has asked again.
+                guard let placement, self.display == askedOn else { return }
                 // After the rest, so the others work their room out from
                 // where this one ended up.
                 defer { self.onPlaced?() }

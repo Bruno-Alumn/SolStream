@@ -2100,6 +2100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     guard let self, let agent, self.agent === agent, agent.isConnected else { return }
                     let now = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    // Before they are placed again: where the display is now.
+                    self.followDisplay(in: agent.displays, place: false)
                     var stillThere = false
                     for window in self.appWindows {
                         if let same = now[window.remoteWindowID],
@@ -2543,10 +2545,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The display the stream shows, when the PC's list has it at another
+    /// place and it is otherwise as it was: a monitor beside it was turned off,
+    /// or came back, and Windows laid the rest out again. Nil when it has not
+    /// moved, and when more than its place changed.
+    ///
+    /// Only SolStream's virtual display. A real monitor is streamed because
+    /// somebody agreed to that one being seen, and Windows can hand its name to
+    /// another as monitors come and go.
+    static func sameElsewhere(_ display: RemoteDisplay, in displays: [RemoteDisplay]) -> RemoteDisplay? {
+        guard display.isVirtual, hasMoved(display, in: displays) else { return nil }
+        return displays.first {
+            $0.name == display.name && $0.adapter == display.adapter
+                && $0.width == display.width && $0.height == display.height
+        }
+    }
+
+    /// Go with the display the stream shows, if it only moved. The picture is
+    /// of the same pixels as before; what has to follow is where on the PC's
+    /// desktop the windows are held.
+    /// - Parameter place: whether to put them there; false when the caller is
+    ///   about to say everything about them again.
+    /// - Returns: whether it had moved, and the windows with it.
+    @discardableResult
+    private func followDisplay(in displays: [RemoteDisplay], place: Bool) -> Bool {
+        guard let display = streamDisplay,
+              let moved = Self.sameElsewhere(display, in: displays) else { return false }
+        Log.info("[app] \(display.name) moved on the PC's desktop, from "
+                 + "\(display.x),\(display.y) to \(moved.x),\(moved.y); its windows go with it")
+        streamDisplay = moved
+        appWindows.forEach { $0.displayMoved(to: moved) }
+        if place { appWindows.forEach { $0.placeAgain() } }
+        return true
+    }
+
     /// The PC says its displays changed. Any of them may have, so the list is
-    /// asked for, and the stream is ended only when the display it shows has
-    /// moved or changed size: its windows are held at places that are no longer
-    /// on it, and the picture is the bare desktop, where a click would land.
+    /// asked for. One that only moved is followed, at once: it costs nothing to
+    /// follow it back. The stream is ended when the display it shows is gone or
+    /// another size: its windows are held at places that are no longer on it,
+    /// and the picture is the bare desktop, where a click would land.
     ///
     /// Asked again two seconds on before ending anything: a monitor waking up
     /// can go and come back in that time, and Windows lays them out in steps.
@@ -2555,6 +2592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self, let agent, self.agent === agent, let displays,
                       !self.appWindows.isEmpty, !self.streamEnded, !self.connectionLostShown,
+                      !self.followDisplay(in: displays, place: true),
                       let display = self.streamDisplay,
                       Self.hasMoved(display, in: displays) else { return }
                 // Nor under a restart, whose new session would put a picture
@@ -2614,8 +2652,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Every caller is a handler the session or the agent delivers on main.
         dispatchPrecondition(condition: .onQueue(.main))
         guard !recoveringMedia, !appWindows.isEmpty,
-              let request = mediaRequest, let config = streamConfig,
-              let display = streamDisplay else { return }
+              let request = mediaRequest, let config = streamConfig else { return }
+        followDisplay(in: agent.displays, place: true)
+        guard let display = streamDisplay else { return }
 
         // A host that came back from a restart may have a different display
         // under the same name, or none. The crops and tiles are in the old

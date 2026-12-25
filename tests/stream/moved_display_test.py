@@ -1,0 +1,177 @@
+"""Move SolStream's virtual display about the PC's desktop during a stream.
+
+    python moved_display_test.py --host-exe path\\to\\SolStreamAgent.exe
+
+What Windows does by itself when a monitor beside it is turned off, or comes
+back. The Mac should be told, find the same display elsewhere in the list, and
+place its window there; the picture and the pointer should go on as before, all
+in one stream. Needs the display driver set up, and what stream_test.py needs;
+display_test.ps1 runs it.
+"""
+
+import argparse
+import ctypes
+import ctypes.wintypes
+import pathlib
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+from smt1 import CONTROL_PORT, Failed, check
+from stream_test import (TARGET_COLOUR, Control, DevMode, Stream, close_to, pixel, save_png,
+                         target_window)
+
+DM_POSITION, CDS_UPDATEREGISTRY, CDS_NORESET = 0x20, 0x1, 0x10000000
+AT = (100, 80)      # Where the window is put, from the display's corner.
+SIZE = (640, 480)
+
+
+def put_display(name, x, y):
+    user32 = ctypes.windll.user32
+    mode = DevMode()
+    mode.size = ctypes.sizeof(DevMode)
+    check(user32.EnumDisplaySettingsW(name, -1, ctypes.byref(mode)), "the display's mode is read")
+    mode.position[0], mode.position[1] = x, y
+    mode.fields = DM_POSITION
+    done = user32.ChangeDisplaySettingsExW(name, ctypes.byref(mode), None,
+                                           CDS_UPDATEREGISTRY | CDS_NORESET, None)
+    done = done or user32.ChangeDisplaySettingsExW(None, None, None, 0, None)
+    check(done == 0, f"Windows puts it at {x},{y}")
+
+
+def told(control, stream, seconds=12):
+    """Keep the stream going until the PC says its displays changed."""
+    control.socket.settimeout(0.02)
+    deadline = time.monotonic() + seconds
+    try:
+        while time.monotonic() < deadline:
+            stream.run(lambda seen=stream.pictures: stream.pictures > seen, 15, "the picture stopped")
+            try:
+                if control.read().get("type") == "displaysChanged":
+                    return True
+            except TimeoutError:
+                pass
+        return False
+    finally:
+        control.socket.settimeout(20)
+
+
+def virtual(control):
+    displays = control.ask({"cmd": "displays"}, "displays")["displays"]
+    print("  displays:", displays, flush=True)
+    return next((d for d in displays if d.get("captured")
+                 and "virtual" in d.get("adapter", "").lower()), None)
+
+
+def shown(control, stream, display, window, artifacts, name):
+    """Place the window on `display`, and look for it and point at it there."""
+    x, y = display["x"] + AT[0], display["y"] + AT[1]
+    placed = control.ask({"cmd": "place", "id": window["id"], "x": x, "y": y,
+                          "w": SIZE[0], "h": SIZE[1]}, "placed")
+    check((placed["x"], placed["y"]) == (x, y), f"the window is placed at {x},{y}")
+    control.ask({"cmd": "lock", "on": 1, "id": window["id"]}, "locked")
+    # A picture from now on, not the last one from before.
+    stream.image, seen = None, []
+
+    def there():
+        if stream.image is None:
+            return False
+        image = stream.image
+        seen[:] = pixel(image, (AT[0] + 50) * image.width // display["w"],
+                        (AT[1] + 50) * image.height // display["h"])
+        return close_to(seen, TARGET_COLOUR)
+
+    try:
+        stream.run(there, 15, "the window is not in the picture")
+    except Failed as failed:
+        if stream.image is not None:
+            save_png(stream.image, artifacts / f"{name}.png")
+        raise Failed(f"{failed}; what is there: {seen}") from None
+    check(True, "and is in the picture where it was")
+    stream.move((AT[0] + 50) * 65535 // display["w"], (AT[1] + 50) * 65535 // display["h"])
+    stream.settle("the pointer's move was never acknowledged")
+    at = ctypes.wintypes.POINT()
+    ctypes.windll.user32.GetCursorPos(ctypes.byref(at))
+    check(abs(at.x - x - 50) <= 2 and abs(at.y - y - 50) <= 2,
+          f"the pointer lands on it: {at.x},{at.y}")
+
+
+def test(address, token, artifacts):
+    control = Control(address, token)
+    check(control.authenticate(pushes="title displaysChanged").get("ok"), "pairs")
+    display = virtual(control)
+    check(display, "SolStream's display is the one captured")
+    time.sleep(4)  # The host's look at the displays as they are.
+    deadline = time.monotonic() + 20
+    while (window := target_window(control)) is None:
+        check(time.monotonic() < deadline, "the test window is listed")
+        time.sleep(0.5)
+
+    stream = Stream(control, address, display["name"], fps=30, bitrate=8000000, audio=0)
+    first = display
+    try:
+        stream.run(lambda: stream.decoded >= 5, 40, "no picture")
+        shown(control, stream, display, window, artifacts, "before")
+        below = max(d["y"] + d["h"] for d in control.ask({"cmd": "displays"}, "displays")["displays"]
+                    if d["name"] != first["name"])
+        for x, y, name in ((0, below, "moved"), (first["x"], first["y"], "back")):
+            put_display(first["name"], x, y)
+            check(told(control, stream), "the Mac is told")
+            display = virtual(control)
+            check(display and display["name"] == first["name"]
+                  and (display["w"], display["h"]) == (first["w"], first["h"])
+                  and (display["x"], display["y"]) == (x, y),
+                  "the list has the same display, where it is now")
+            shown(control, stream, display, window, artifacts, name)
+            check(not stream.said_goodbye, "in the same stream")
+    finally:
+        control.ask({"cmd": "media", "op": "stop"}, "media")
+        control.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host-exe", required=True)
+    options = parser.parse_args()
+    # Per monitor: the pointer is asked for in the display's own pixels.
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    artifacts = pathlib.Path(tempfile.mkdtemp())
+    token = subprocess.run([options.host_exe, "--print-token"], capture_output=True,
+                           text=True, check=True).stdout.strip()
+    host = subprocess.Popen([options.host_exe, "--headless", "--listen-all"],
+                            stdout=open(artifacts / "host.txt", "wb"), stderr=subprocess.STDOUT)
+    target = subprocess.Popen([sys.executable,
+                               str(pathlib.Path(__file__).resolve().parent / "target.py"),
+                               str(artifacts / "keys.txt")])
+    failure = None
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", CONTROL_PORT), timeout=2).close()
+                break
+            except OSError:
+                if host.poll() is not None or time.monotonic() > deadline:
+                    raise Failed(f"the host is not listening (exit code {host.poll()})")
+                time.sleep(0.5)
+        time.sleep(1)
+        test("127.0.0.1", token, artifacts)
+        check(host.poll() is None, "the host is still running")
+    except Failed as error:
+        failure = str(error)
+    finally:
+        target.kill()
+        host.kill()
+        host.wait()
+    if failure:
+        print(f"FAILED: {failure}", flush=True)
+        print((artifacts / "host.txt").read_text(errors="replace")[-12000:])
+        return 1
+    print("The stream went along.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

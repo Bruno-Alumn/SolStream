@@ -29,7 +29,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
 
     private var session: StreamSession
     private let agent: AgentConnection
-    private let display: RemoteDisplay
+    private var display: RemoteDisplay
     private weak var parent: AppWindow?
     /// The dialog's client area, in the PC's virtual-desktop pixels, as last
     /// heard.
@@ -174,6 +174,19 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         let target = window.frameRect(forContentRect: content)
         guard target != window.frame else { return }
         window.setFrame(target, display: true)
+    }
+
+    /// The capture display is in another place on the PC's desktop; see
+    /// `AppWindow.displayMoved`. Windows takes the dialog along, and where it
+    /// ends up is asked for within half a second, as ever. One heard of at its
+    /// new place already is left there.
+    func displayMoved(to moved: RemoteDisplay) {
+        let along = CGPoint(x: moved.x - display.x, y: moved.y - display.y)
+        let wasOnIt = Follow.shown(frame, on: displayRect) != nil
+        display = moved
+        if wasOnIt { frame = frame.offsetBy(dx: along.x, dy: along.y) }
+        applyCrop()
+        reposition()
     }
 
     /// The dialog is now `fresh` on the PC.

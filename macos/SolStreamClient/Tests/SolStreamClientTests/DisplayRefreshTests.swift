@@ -32,6 +32,40 @@ final class DisplayRefreshTests: XCTestCase {
         XCTAssertFalse(AppDelegate.hasMoved(virtual, in: []), "no list says nothing")
     }
 
+    /// The monitor beside it was switched off: the same display, in the corner.
+    func testADisplayThatOnlyMovedIsFollowed() {
+        func listed(x: Int = 0, width: Int = 3600, name: String = #"\\.\DISPLAY13"#,
+                    adapter: String = "Virtual Display Driver") -> RemoteDisplay {
+            RemoteDisplay(name: name, adapter: adapter, x: x, y: 0, width: width, height: 2338,
+                          isPrimary: true, isCaptured: true)
+        }
+        XCTAssertEqual(AppDelegate.sameElsewhere(virtual, in: [listed()]), listed())
+        XCTAssertNil(AppDelegate.sameElsewhere(virtual, in: [virtual]), "it has not moved")
+        XCTAssertNil(AppDelegate.sameElsewhere(virtual, in: []), "no list says nothing")
+        XCTAssertNil(AppDelegate.sameElsewhere(virtual, in: [listed(width: 1920)]), "another size")
+        XCTAssertNil(AppDelegate.sameElsewhere(virtual, in: [listed(name: "other")]))
+        XCTAssertNil(AppDelegate.sameElsewhere(virtual, in: [listed(adapter: "NVIDIA")]))
+        // A name a real monitor had can be another monitor's now, which
+        // nobody agreed to show.
+        let real = listed(x: 3440, adapter: "NVIDIA")
+        XCTAssertNil(AppDelegate.sameElsewhere(real, in: [listed(adapter: "NVIDIA")]))
+    }
+
+    /// What a window holds of the PC's desktop goes along.
+    func testAWindowGoesWithItsDisplay() {
+        let app = AppWindow.unshown()
+        let before = app.tile
+        let room = app.room
+        let shown = app.shownPicture
+        app.displayMoved(to: RemoteDisplay(name: "D", adapter: "Virtual Display Driver",
+                                           x: -3600, y: 200, width: 3600, height: 2338,
+                                           isPrimary: false, isCaptured: true))
+        XCTAssertEqual(app.tile, before.offsetBy(dx: -3600, dy: 200))
+        XCTAssertEqual(app.occupied.origin, CGPoint(x: -3600, y: 200))
+        XCTAssertEqual(app.room, room.offsetBy(dx: -3600, dy: 200))
+        XCTAssertEqual(app.shownPicture, shown.offsetBy(dx: -3600, dy: 200))
+    }
+
     func testAnEmptyAnswerIsAnAnswer() {
         XCTAssertEqual(AppDelegate.displaysToUse(answer: [], held: [virtual]), [],
                        "a PC with no display says so, rather than streaming one that has gone")

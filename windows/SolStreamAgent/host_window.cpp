@@ -278,6 +278,7 @@ std::wstring PromptHint() {
 /// main.cpp's, run once a virtual display has been installed into a running
 /// host, so it starts capturing it. On the worker thread.
 std::function<void()> g_display_ready;
+std::function<void()> g_displays_changed;
 
 /// Which job g_job_running is about, so its answer is worded for that job.
 enum class HostJob { None, Display, Update };
@@ -4169,6 +4170,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             if (g_mode == WindowMode::Host) {
                 RefreshTrayIcon(window);
             }
+            if (g_displays_changed) {
+                g_displays_changed();
+            }
             break;
 
         case WM_DPICHANGED: {
@@ -4511,6 +4515,10 @@ void UpdateCheckFinished(const update::CheckResult& result, bool asked) {
 
 void SetDisplayReadyHandler(std::function<void()> handler) {
     g_display_ready = std::move(handler);
+}
+
+void SetDisplaysChangedHandler(std::function<void()> handler) {
+    g_displays_changed = std::move(handler);
 }
 
 void SayInstallOutcome(bool installed, const std::string& version, const std::string& reason) {

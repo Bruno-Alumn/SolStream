@@ -3535,6 +3535,13 @@ CaptureVisibility g_capture_visibility;
 /// idle host spent its time on.
 constexpr ULONGLONG kDisplayLookMs = 3000;
 
+/// Windows has said the displays changed, so the watcher looks on its next
+/// tick: until the Mac knows, a stream's windows are held at places that may
+/// not be on the capture display any more. Said by the host's window, which a
+/// headless host doesn't have; that one looks every `kDisplayLookMs` all the
+/// same.
+std::atomic<bool> g_displays_said_changed{false};
+
 /// What the displays were at the last look. Watcher thread only.
 solstream::LayoutWatch g_layout_watch;
 
@@ -4720,9 +4727,10 @@ DWORD WINAPI WatcherProc(LPVOID) {
         UpdateMouseFence(holding);
         UpdatePcInputWatch(holding);
         const ULONGLONG now = GetTickCount64();
-        if (now - rescued_at >= kRescueIntervalMs) {
+        const bool said_changed = g_displays_said_changed.exchange(false);
+        if (said_changed || now - rescued_at >= kRescueIntervalMs) {
             rescued_at = now;
-            if (!looked || now - looked_at >= kDisplayLookMs) {
+            if (!looked || said_changed || now - looked_at >= kDisplayLookMs) {
                 looked = true;
                 looked_at = now;
                 LookAtDisplays();
@@ -9162,6 +9170,7 @@ int wmain(int argc, wchar_t** argv) {
     // The window's "Set up" installs a virtual display into a host that is
     // already running, which then has to start capturing it.
     solstream::SetDisplayReadyHandler(ChooseCaptureDisplay);
+    solstream::SetDisplaysChangedHandler([] { g_displays_said_changed = true; });
 
     for (const Display& display : EnumerateDisplays()) {
         Log("[agent]   display %s %ldx%ld at (%ld,%ld)%s",

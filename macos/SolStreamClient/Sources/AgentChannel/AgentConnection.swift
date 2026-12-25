@@ -2805,7 +2805,7 @@ public final class AgentConnection {
     /// become. The minimum comes from the window itself rather than being
     /// guessed from the result.
     public struct Placement: Sendable, Equatable {
-        public let frame: CGRect
+        public var frame: CGRect
         public let minimumSize: CGSize
         /// Zero on an axis the application does not limit.
         public var maximumSize: CGSize = .zero
@@ -2833,6 +2833,13 @@ public final class AgentConnection {
         /// The program that owns the window, "Discord.exe", for choices kept per
         /// application. Empty on a host that predates it.
         public var program = ""
+
+        /// The same answer for a window carried along by its display.
+        public func offsetBy(dx: CGFloat, dy: CGFloat) -> Placement {
+            var moved = self
+            moved.frame = frame.offsetBy(dx: dx, dy: dy)
+            return moved
+        }
     }
 
     public func place(windowID: UInt64, at rect: CGRect,

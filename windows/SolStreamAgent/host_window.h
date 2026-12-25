@@ -121,6 +121,10 @@ void SayInstallOutcome(bool installed, const std::string& version,
 /// worker thread. Set before ShowHostWindow.
 void SetDisplayReadyHandler(std::function<void()> handler);
 
+/// What to run when Windows says the displays changed. Called on the window's
+/// thread, so it only leaves a note. Set before ShowHostWindow.
+void SetDisplaysChangedHandler(std::function<void()> handler);
+
 /// Pump the window's messages until it is closed. Returns the exit code.
 int RunHostWindowLoop();
 
