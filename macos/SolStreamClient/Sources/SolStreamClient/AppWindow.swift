@@ -508,7 +508,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let shown = Self.isShown(occlusion: window.occlusionState,
                                  miniaturized: window.isMiniaturized)
         if metalView?.isDrawingPaused == shown {
-            Log.info("[window] \"\(window.title)\" is \(shown ? "seen again" : "out of sight"); "
+            Log.info("[window] \"\(appTitle)\" is \(shown ? "seen again" : "out of sight"); "
                      + "\(shown ? "drawing" : "not drawing")")
         }
         metalView?.setDrawingPaused(!shown)
@@ -624,7 +624,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             lifeTimer?.fireDate = Date(timeIntervalSinceNow: 1)
         }
         guard offScreen.said != before else { return }
-        Log.info("[window] \"\(window?.title ?? "")\" is "
+        Log.info("[window] \"\(appTitle)\" is "
                  + (offScreen.said.map { "\($0) on the PC" } ?? "back on the PC's screen"))
         applySubtitle()
     }
@@ -834,6 +834,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = title
+        appTitle = title
         window.titlebarAppearsTransparent = true
         // An NSWindow created directly releases itself on close, which ARC then
         // releases again from the property below: a crash at the next drain.
@@ -908,7 +909,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // chrome rather than over the application, and never moves as the window
         // resizes.
         let accessory = NSTitlebarAccessoryViewController()
-        let holder = NSView(frame: NSRect(x: 0, y: 0, width: 78, height: 22))
+        let holder = NSView(frame: NSRect(x: 0, y: 0, width: Self.pillRoom, height: 22))
         pill.translatesAutoresizingMaskIntoConstraints = false
         holder.addSubview(pill)
         NSLayoutConstraint.activate([
@@ -956,6 +957,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) {
         // The dialogs over it keep their place on the picture as it scales.
         repositionOwned()
+        applyTitleBar()
         // Resizing the macOS window resizes the real Windows window while the
         // drag is happening, not after it, at whatever rate the host keeps up
         // with — see `requestResize`.
@@ -1512,7 +1514,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
         inputCapture?.disableCapture()
         if let capture = inputCapture {
-            Log.info("[input] \"\(window?.title ?? "")\": \(capture.mouseMovedSeen) moves, "
+            Log.info("[input] \"\(appTitle)\": \(capture.mouseMovedSeen) moves, "
                      + "\(capture.positionsSent) positions sent, "
                      + "\(capture.positionsOutside) outside the picture, "
                      + "\(capture.withheldFromGame) withheld from a game, "
@@ -1880,8 +1882,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// The app was renamed on the PC: the document it has open, an unread
     /// count. The window, the Window menu and ⌘Tab's names follow it.
     func hostTitleChanged(_ title: String) {
-        guard !isClosing, let window, window.title != title else { return }
-        window.title = title
+        guard !isClosing, appTitle != title else { return }
+        appTitle = title
+        applyTitleBar()
     }
 
     /// The app's taskbar button flashed on the PC. The Dock bounces once, as
@@ -2140,7 +2143,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// accessory: that accessory is a fixed-width holder with the quality pill
     /// pinned to its trailing edge, so a label placed beside the pill has no room
     /// and is silently clipped to nothing. AppKit sizes and truncates the
-    /// subtitle itself, next to the title, and cannot lose it.
+    /// subtitle itself, next to the title; `titleBar` keeps it room there.
     func setOccludedBy(_ name: String?) {
         occludedBy = name?.isEmpty == false ? name : nil
         applySubtitle()
@@ -2216,10 +2219,64 @@ final class AppWindow: NSObject, NSWindowDelegate {
     private func applySubtitle() {
         // Not "in front" while a dialog is shown over it: what covers the
         // picture on the PC is, most likely, that dialog, there to be seen.
-        window?.subtitle = Self.subtitle(inputBlocked: inputBlocked, offScreen: offScreen.said,
+        warning = Self.subtitle(inputBlocked: inputBlocked, offScreen: offScreen.said,
                                          typingGoesTo: typingGoesTo,
                                          occludedBy: ownedWindows.isEmpty ? occludedBy : nil)
+        applyTitleBar()
     }
+
+    /// The app's title on the PC, all of it: what menus and alerts call this
+    /// window. The title bar may show less of it beside a warning.
+    private(set) var appTitle = ""
+    /// What the title bar warns of now, or empty.
+    private var warning = ""
+
+    private func applyTitleBar() {
+        guard let window else { return }
+        let font = NSFont.titleBarFont(ofSize: NSFont.systemFontSize)
+        let shown = Self.titleBar(title: appTitle, warning: warning,
+                                  room: window.frame.width - Self.titleLeft - Self.pillRoom) {
+            ($0 as NSString).size(withAttributes: [.font: font]).width
+        }
+        if window.title != shown.title {
+            window.title = shown.title
+        }
+        // The Window menu takes the title bar's words otherwise.
+        if shown.title != appTitle {
+            NSApp.changeWindowsItem(window, title: appTitle, filename: false)
+        }
+        if window.subtitle != shown.subtitle { window.subtitle = shown.subtitle }
+    }
+
+    /// The width of the quality pill's place at the end of the title bar, and
+    /// of the three buttons with the gap after them at its start.
+    private static let pillRoom: CGFloat = 78
+    private static let titleLeft: CGFloat = 83
+
+    /// What the title bar shows. AppKit gives the title all the room it wants
+    /// and the subtitle what is left, so behind a long title -- a web page's --
+    /// a warning was cut away whole, with nothing to say it was there. The
+    /// title is cut instead; and in a window too narrow for both, the warning
+    /// takes its place.
+    static func titleBar(title: String, warning: String, room: CGFloat,
+                         width: (String) -> CGFloat) -> (title: String, subtitle: String) {
+        guard !warning.isEmpty else { return (title, "") }
+        let left = room - width(" – " + warning)
+        if width(title) <= left { return (title, warning) }
+        guard left >= leastTitle else { return (warning, "") }
+        // The longest start of it that fits with its ellipsis.
+        let letters = Array(title)
+        var fits = 0, over = letters.count
+        while over - fits > 1 {
+            let middle = (fits + over) / 2
+            if width(String(letters[..<middle]) + "…") <= left { fits = middle } else { over = middle }
+        }
+        let start = String(letters[..<fits]).trimmingCharacters(in: .whitespaces)
+        return (start + "…", warning)
+    }
+
+    /// Less of a title than this says nothing: about five letters.
+    private static let leastTitle: CGFloat = 48
 
     /// Kept short on purpose. AppKit centres the title and the quality pill
     /// sits in a right-hand accessory, so a long subtitle runs under the pill

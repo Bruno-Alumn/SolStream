@@ -58,7 +58,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         remoteWindowID = opened.id
         frame = Follow.frame(of: opened)
         super.init()
-        build(title: Follow.title(opened, parentTitle: parent.window?.title ?? ""))
+        build(title: Follow.title(opened, parentTitle: parent.appTitle))
     }
 
     private var displayRect: CGRect { AppDelegate.displayRect(display) }

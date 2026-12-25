@@ -63,6 +63,30 @@ final class InputBlockedSubtitleTests: XCTestCase {
         XCTAssertTrue(AppWindow.typingNote("Firefox").contains("goes to Firefox on the PC"))
     }
 
+    /// A warning is never pushed out of the title bar by the app's title. One
+    /// point a letter here, so a room is a count of them.
+    func testAWarningKeepsItsPlaceBesideALongTitle() {
+        let page = String(repeating: "A long page title ", count: 20)
+        let warning = "⚠ Typing goes to Firefox"
+        func shown(_ title: String, _ warning: String, room: CGFloat) -> (title: String, subtitle: String) {
+            AppWindow.titleBar(title: title, warning: warning, room: room) { CGFloat($0.count) }
+        }
+        // Nothing to warn of: the title as it is, for AppKit to cut.
+        XCTAssertTrue(shown(page, "", room: 10) == (page, ""))
+        // Room for both.
+        XCTAssertTrue(shown("Pad", warning, room: 200) == ("Pad", warning))
+        // The title gives way, by no more than it must.
+        let cut = shown(page, warning, room: 200)
+        XCTAssertEqual(cut.subtitle, warning)
+        XCTAssertTrue(cut.title.hasPrefix("A long page title ") && cut.title.hasSuffix("…"))
+        let total = cut.title.count + 3 + warning.count
+        XCTAssertLessThanOrEqual(total, 200)
+        XCTAssertGreaterThan(total, 196)
+        // Too narrow for both: the warning alone, where the title was.
+        XCTAssertTrue(shown(page, warning, room: 60) == (warning, ""))
+        XCTAssertTrue(shown("", warning, room: 200) == ("", warning))
+    }
+
     func testThePushIsUnderstoodAndSkippable() {
         XCTAssertTrue(AgentConnection.understoodPushes.split(separator: " ")
             .contains("keyboardElsewhere"))

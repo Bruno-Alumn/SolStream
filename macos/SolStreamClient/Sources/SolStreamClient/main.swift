@@ -3808,7 +3808,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quit and its ⌥ alternate, Force Quit, for `appWindow`, or for the
     /// stream in front when nil.
     private static func quitItems(for appWindow: AppWindow?) -> [NSMenuItem] {
-        let name = appWindow?.window?.title
+        let name = appWindow?.appTitle
         let quit = NSMenuItem(title: name.map { "Quit \u{201C}\($0)\u{201D} on PC" } ?? "Quit App on PC",
                               action: #selector(quitStreamedApp(_:)), keyEquivalent: "")
         let force = NSMenuItem(title: name.map { "Force Quit \u{201C}\($0)\u{201D} on PC…" }
@@ -3836,7 +3836,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func forceQuitStreamedApp(_ sender: NSMenuItem) {
         guard let target = quitTarget(sender) else { return }
-        let name = target.window?.title ?? "the app"
+        let name = target.appTitle
         guard Self.forceQuitAlert(name: name).runModal() == .alertFirstButtonReturn else { return }
         quit(target, force: true)
     }
@@ -3898,7 +3898,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// notification area instead; only a refusal needs saying.
     private func quit(_ target: AppWindow, force: Bool) {
         guard let agent else { return }
-        let name = target.window?.title ?? "the app"
+        let name = target.appTitle
         Log.info("[quit] \(force ? "force quitting" : "quitting") \"\(name)\" on the PC")
         agent.quit(windowID: target.remoteWindowID, force: force) { reason in
             guard let reason else {
@@ -4262,7 +4262,7 @@ extension AppDelegate: NSMenuItemValidation {
             // named when they were made.
             if menuItem.representedObject == nil {
                 let force = menuItem.action == #selector(forceQuitStreamedApp(_:))
-                let name = target?.window?.title
+                let name = target?.appTitle
                 menuItem.title = (force ? "Force Quit " : "Quit ")
                     + (name.map { "\u{201C}\($0)\u{201D}" } ?? "App")
                     + (force ? " on PC…" : " on PC")
