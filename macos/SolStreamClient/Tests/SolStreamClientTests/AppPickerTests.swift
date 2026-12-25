@@ -70,6 +70,12 @@ final class AppPickerTests: XCTestCase {
         picker.present(windows: [], apps: apps + [RemoteApp(name: "Zoom", path: "C:\\z.lnk")])
         XCTAssertEqual(clip.bounds.minY, 900, accuracy: 1)
         XCTAssertEqual(table.selectedRow, 0)
+        // And with the selected row half out of sight.
+        for y in [CGFloat(12), 900] {
+            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: y))
+            picker.present(windows: [], apps: apps)
+            XCTAssertEqual(clip.bounds.minY, y, accuracy: 1)
+        }
         // A list grown short of where it was scrolled to shows its end.
         picker.present(windows: [], apps: Array(apps.prefix(3)))
         XCTAssertLessThanOrEqual(clip.bounds.minY, table.frame.height)

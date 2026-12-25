@@ -360,7 +360,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let clip = tableView.enclosingScrollView?.contentView
         let origin = clip?.bounds.origin
         let sawSelection = tableView.selectedRow < 0
-            || tableView.rows(in: tableView.visibleRect).contains(tableView.selectedRow)
+            || tableView.visibleRect.contains(tableView.rect(ofRow: tableView.selectedRow))
         applyFilter()
         if let keepKey, let again = rows.firstIndex(where: { $0.key == keepKey }) {
             tableView.selectRowIndexes(IndexSet(integer: again), byExtendingSelection: false)
