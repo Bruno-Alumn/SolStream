@@ -866,6 +866,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                                                constant: -2 * DS.Space.x4),
         ])
         view.onDropFiles = { [weak self] urls in self?.filesDropped(urls) ?? false }
+        view.onDropPromises = { [weak self] promises in self?.filesPromised(promises) ?? false }
         compositionClearsNote = Self.layOutNotes(foot: transferNote, above: compositionNote, in: view)
 
         let capture = InputCapture()
@@ -1549,6 +1550,56 @@ final class AppWindow: NSObject, NSWindowDelegate {
             say(Self.busySendingText, for: 4)
             return false
         }
+        return sendFiles(urls, cancellation: AgentConnection.UploadCancellation())
+    }
+
+    /// Files an app makes only as they are dropped: an attachment from Mail, a
+    /// picture from Photos. Written to a folder of their own first, then sent
+    /// as any other, and the folder deleted.
+    func filesPromised(_ promises: [NSFilePromiseReceiver]) -> Bool {
+        guard !Self.isSendingFiles else {
+            say(Self.busySendingText, for: 4)
+            return false
+        }
+        let cancellation = AgentConnection.UploadCancellation()
+        guard let coming = PromisedFiles(promises, isStopped: { cancellation.isCancelled }) else {
+            say("This Mac has no room for a copy of what was dropped.", for: 6)
+            return false
+        }
+        Self.isSendingFiles = true
+        sendingFiles = cancellation
+        say(Self.fetchingText(coming.count))
+        coming.receive { [weak self] files, missing in
+            Self.isSendingFiles = false
+            guard let self, !self.isClosing else { return coming.remove() }
+            self.sendingFiles = nil
+            Log.info("[transfer] \(files.count) dropped files written here, \(missing) not")
+            if cancellation.isCancelled {
+                coming.remove()
+                self.holdNote(nil, as: .sending)
+                return self.say(Self.stoppedText(received: 0), for: 6)
+            }
+            guard !files.isEmpty else {
+                coming.remove()
+                self.holdNote(nil, as: .sending)
+                return self.say("The app they came from didn't hand over the "
+                                + "\(missing == 1 ? "file" : "files"). Save "
+                                + "\(missing == 1 ? "it" : "them") to a folder first, then drop "
+                                + "\(missing == 1 ? "it" : "them") from there.", for: 8)
+            }
+            if !self.sendFiles(files, cancellation: cancellation, missing: missing,
+                               whenDone: coming.remove) {
+                coming.remove()
+            }
+        }
+        return true
+    }
+
+    /// - Parameters:
+    ///   - missing: how many more were dropped that never came to be files.
+    ///   - whenDone: called once none of them is read any more.
+    private func sendFiles(_ urls: [URL], cancellation: AgentConnection.UploadCancellation,
+                           missing: Int = 0, whenDone: @escaping () -> Void = {}) -> Bool {
         // Through aliases and links, to what they point at, but under the
         // name that was dropped: an alias of a file is that file, not the
         // little bookmark that stands for it.
@@ -1568,7 +1619,6 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // files -- or a link to nothing -- is left out, and the note says so.
         let leftOut = urls.count - files.count
         Self.isSendingFiles = true
-        let cancellation = AgentConnection.UploadCancellation()
         sendingFiles = cancellation
         let sizes = files.map {
             Int64((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
@@ -1576,6 +1626,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let total = max(sizes.reduce(0, +), 1)
         var done: Int64 = 0
         var received: [String] = []
+        var failed: [(name: String, reason: String?)] = []
         Log.info("[transfer] sending \(files.count) file\(files.count == 1 ? "" : "s"), "
                  + "\(total) bytes, to the host")
 
@@ -1587,7 +1638,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
             }
             let file = files[index]
             let name = names[index]
-            say(Self.sendingText(files.count, name: name, percent: 0))
+            say(Self.isElsewhere(file) ? Self.downloadingText(name)
+                : Self.sendingText(files.count, name: name, percent: Int(done * 100 / total)))
             // What the PC said when it turned the file down for a reason of
             // its own -- too big, no room -- said instead of a guess.
             var reason: String?
@@ -1607,32 +1659,23 @@ final class AppWindow: NSObject, NSWindowDelegate {
                     // after the stream it was for has ended.
                     guard let self, !self.isClosing else {
                         AppWindow.isSendingFiles = false
-                        return
+                        return whenDone()
                     }
+                    done += sizes[index]
                     guard let path else {
-                        Self.isSendingFiles = false
-                        self.sendingFiles = nil
                         // Stopped from the menu: said as that, not as a
                         // failure to look into on the PC.
                         if cancellation.isCancelled { return stopped() }
-                        // Not only an old host: a full disk or a timeout end
-                        // here too. The files already across are on the PC, and
-                        // the note says so rather than leaving them forgotten.
-                        let kept = received.isEmpty ? ""
-                            : " The \(received.count == 1 ? "file" : "\(received.count) files") "
-                              + "before it \(received.count == 1 ? "is" : "are") in "
-                              + "Downloads\\SolStream on the PC."
-                        let skipped = leftOut == 0 ? ""
-                            : " \(leftOut == 1 ? "One item was" : "\(leftOut) items were") "
-                              + "left out too: only files can be sent, not folders."
-                        self.holdNote(nil, as: .sending)
-                        self.say("Couldn't send \(name) to the PC. "
-                                 + (reason ?? "Check that the PC has room and SolStream there "
-                                    + "is up to date.") + kept + skipped,
-                                 for: 8)
-                        return
+                        failed.append((name, reason))
+                        // One the PC turned down, or this Mac can't read, says
+                        // nothing about the next. With the connection gone
+                        // none would cross, nor anything reach the clipboard.
+                        if reason == AgentConnection.connectionLostMidUpload
+                            || reason == AgentConnection.pcStoppedAnswering {
+                            return ended(onClipboard: false, unsent: files.count - index - 1)
+                        }
+                        return send(index + 1)
                     }
-                    done += sizes[index]
                     received.append(path)
                     send(index + 1)
                 }
@@ -1641,6 +1684,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         func stopped() {
             Self.isSendingFiles = false
             sendingFiles = nil
+            whenDone()
             Log.info("[transfer] stopped by the person after \(received.count) of \(files.count)")
             holdNote(nil, as: .sending)
             say(Self.stoppedText(received: received.count, leftOut: leftOut), for: 6)
@@ -1649,24 +1693,24 @@ final class AppWindow: NSObject, NSWindowDelegate {
             // Nothing left to stop: the files are across, and this only puts
             // them on the PC's clipboard.
             sendingFiles = nil
+            guard !received.isEmpty else { return ended(onClipboard: false) }
             agent.setClipboardFiles(received) { [weak self] sequence in
                 DispatchQueue.main.async {
-                    AppWindow.isSendingFiles = false
-                    guard let self else { return }
-                    self.sendingFiles = nil
-                    if let sequence { self.onHostClipboardSet?(sequence) }
-                    let what = received.count == 1 ? "1 file" : "\(received.count) files"
-                    let skipped = leftOut == 0 ? ""
-                        : " \(leftOut == 1 ? "One item was" : "\(leftOut) items were") left "
-                          + "out: only files can be sent, not folders."
-                    self.holdNote(nil, as: .sending)
-                    self.say((sequence != nil
-                              ? "\(what) copied to the PC. Press ⌘V to paste."
-                              : "\(what) saved in Downloads\\SolStream on the PC.") + skipped,
-                             for: 6)
-                    Log.info("[transfer] \(what) on the host's clipboard: \(sequence != nil)")
+                    if let sequence { self?.onHostClipboardSet?(sequence) }
+                    ended(onClipboard: sequence != nil)
                 }
             }
+        }
+        func ended(onClipboard: Bool, unsent: Int = 0) {
+            Self.isSendingFiles = false
+            sendingFiles = nil
+            whenDone()
+            Log.info("[transfer] \(received.count) of \(files.count) files sent, "
+                     + "on the host's clipboard: \(onClipboard)")
+            holdNote(nil, as: .sending)
+            say(Self.sentText(received: received.count, onClipboard: onClipboard, failed: failed,
+                              unsent: unsent, leftOut: leftOut, missing: missing),
+                for: failed.isEmpty ? 6 : 10)
         }
         send(0)
         return true
@@ -1676,6 +1720,57 @@ final class AppWindow: NSObject, NSWindowDelegate {
     static func resolvingAlias(_ url: URL) -> URL {
         (try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]))
             ?? url.resolvingSymlinksInPath()
+    }
+
+    /// Whether what is in the file has still to come from iCloud or the like:
+    /// macOS keeps such a file as its name and size, and fetches it when read.
+    static func isElsewhere(_ file: URL) -> Bool {
+        var info = stat()
+        return stat(file.path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) != 0
+    }
+
+    static func downloadingText(_ name: String) -> String {
+        "Downloading \(shortName(name)) to this Mac first… · ⌃⌘. stops"
+    }
+
+    static func fetchingText(_ count: Int) -> String {
+        "Getting \(count == 1 ? "the file" : "\(count) files") to send… · ⌃⌘. stops"
+    }
+
+    /// How a drop ended: what is on the PC and where, what is not and why.
+    /// - Parameters:
+    ///   - unsent: how many were not tried, the connection having gone.
+    ///   - leftOut: folders and links to nothing among what was dropped.
+    ///   - missing: files the app they were dragged from never handed over.
+    static func sentText(received: Int, onClipboard: Bool,
+                         failed: [(name: String, reason: String?)] = [], unsent: Int = 0,
+                         leftOut: Int = 0, missing: Int = 0) -> String {
+        var said: [String] = []
+        if received > 0 {
+            let what = received == 1 ? "1 file" : "\(received) files"
+            said.append(onClipboard ? "\(what) copied to the PC. Press ⌘V to paste."
+                        : "\(what) saved in Downloads\\SolStream on the PC.")
+        }
+        if let first = failed.first {
+            // Not only an old host: a full disk ends here too.
+            let why = first.reason ?? "Check that the PC has room and SolStream there is up to date."
+            said.append((failed.count == 1 ? "Couldn't send \(shortName(first.name)) to the PC. "
+                         : "Couldn't send \(failed.count) files, the first \(shortName(first.name)). ")
+                        + why)
+        }
+        if unsent > 0 {
+            said.append(unsent == 1 ? "The file after it wasn't sent either."
+                        : "The \(unsent) files after it weren't sent either.")
+        }
+        if missing > 0 {
+            said.append("\(missing == 1 ? "One file" : "\(missing) files") never came from the app "
+                        + "\(missing == 1 ? "it was" : "they were") dragged from.")
+        }
+        if leftOut > 0 {
+            said.append("\(leftOut == 1 ? "One item was" : "\(leftOut) items were") left out"
+                        + "\(failed.isEmpty ? "" : " too"): only files can be sent, not folders.")
+        }
+        return said.joined(separator: " ")
     }
 
     static func sendingText(_ count: Int, name: String, percent: Int) -> String {
@@ -1706,6 +1801,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
               + "only files can be sent, not folders."
         return "Stopped sending." + kept + skipped
     }
+
+    var isFullScreen: Bool { window?.styleMask.contains(.fullScreen) == true }
 
     /// Whether this window's files are on their way, and can be stopped.
     var isSendingHere: Bool { sendingFiles.map { !$0.isCancelled } ?? false }

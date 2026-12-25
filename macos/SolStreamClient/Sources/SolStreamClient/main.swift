@@ -3408,14 +3408,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.info("[follow] not following \(what): it is shown here already")
                 return
             case .full:
-                // Logged only: a note for a window nobody asked for would be
-                // a surprise, and the PC still has it where it opened.
                 Log.info("[follow] not following \(what): \(appWindows.count) windows are "
                          + "streamed, the most the PC holds")
-                return
+                return sayNotShown(.full, opened)
             case .noRoom:
                 Log.info("[follow] not following \(what): no room left on the capture display")
-                return
+                return sayNotShown(.noRoom, opened)
             }
         }
         // The app's own, as its other windows are: a launcher for it, Add to
@@ -3425,6 +3423,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let appWindow = addToStream(target, quietly: true, link: link) else { return }
         Log.info("[follow] added \(what) to the stream: \(reason)")
         if opened.owned { appWindow.ownerID = opened.parent }
+    }
+
+    /// Said in the window it was opened from. These follow the user's own click
+    /// or key there: with a large window or one in full screen there is seldom
+    /// room for a second, and a message or a new browser window opened from it
+    /// seemed to do nothing.
+    private func sayNotShown(_ addition: StreamAddition, _ opened: OpenedWindow) {
+        guard let window = appWindows.first(where: { $0.remoteWindowID == opened.parent }),
+              let text = Self.notShown(addition, title: opened.title,
+                                       fullScreen: window.isFullScreen) else { return }
+        window.tell(text, for: 10)
+    }
+
+    /// What is said of a window that opened on the PC and is not shown here;
+    /// nil when it is. Pure, for the tests.
+    static func notShown(_ addition: StreamAddition, title: String, fullScreen: Bool) -> String? {
+        let own = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = own.isEmpty ? "Another window" : "“\(AppWindow.shortName(own, limit: 40))”"
+        switch addition {
+        case .noRoom:
+            return "\(name) opened on the PC, but there's no room to show it. "
+                + (fullScreen ? "Leave full screen, make" : "Make")
+                + " this window smaller, then choose Host › Add App…"
+        case .full:
+            return "\(name) opened on the PC, but SolStream shows \(TileAllocator.maxWindows) "
+                + "windows at once. Close one, then choose Host › Add App…"
+        case .add, .alreadyStreamed:
+            return nil
+        }
     }
 
     // MARK: - Menu

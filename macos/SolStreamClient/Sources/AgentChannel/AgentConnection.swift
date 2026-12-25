@@ -2428,37 +2428,65 @@ public final class AgentConnection {
                        progress: ((Int64) -> Void)? = nil,
                        refused: ((String) -> Void)? = nil,
                        completion: @escaping (String?) -> Void) {
-        guard let handle = try? FileHandle(forReadingFrom: file),
-              let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else {
-            refused?(Self.unreadableOnMac)
-            completion(nil)
-            return
-        }
+        // Read on a queue of its own. A file still in iCloud, or on a slow
+        // server, holds a read until it has come -- minutes -- and on `queue`
+        // that held every other request and the pings with it, until the PC
+        // took this Mac for gone and ended the stream. All else is `queue`'s.
+        let reader = FileReader(file)
+        var size = 0
         var offset = 0
+        var reads = 0
+        var reading = false
         func finish(_ path: String?) {
-            try? handle.close()
+            reader.close()
             completion(path)
+        }
+        func stop() {
+            Log.info("[transfer] stopped sending \(name)")
+            if offset > 0 { abortUpload() }
+            finish(nil)
+        }
+        // Stopped while the file has still to come: said at once, whenever
+        // the read ends.
+        func watch(_ number: Int) {
+            onQueue(after: 0.25) {
+                guard reading, reads == number else { return }
+                guard cancellation?.isCancelled == true else { return watch(number) }
+                reading = false
+                stop()
+            }
         }
         func next() {
             // Before each chunk: the window it was dropped on has closed, and
             // the rest of a large file would otherwise go on crossing, one
             // chunk at a time in front of every request the picker makes.
-            if cancellation?.isCancelled == true {
-                Log.info("[transfer] stopped sending \(name)")
-                if offset > 0 { abortUpload() }
-                return finish(nil)
+            if cancellation?.isCancelled == true { return stop() }
+            reads += 1
+            reading = true
+            let number = reads
+            reader.next(Self.transferChunkBytes) { [weak self] result in
+                guard let self else { return finish(nil) }
+                self.onQueue {
+                    guard reading, reads == number else { return }
+                    reading = false
+                    if cancellation?.isCancelled == true { return stop() }
+                    switch result {
+                    case .success(let read):
+                        size = read.size
+                        put(read.chunk, encoded: read.encoded)
+                    case .failure(let error):
+                        Log.error("[transfer] could not read \(file.lastPathComponent): \(error)")
+                        if offset > 0 { self.abortUpload() }
+                        refused?(Self.unreadableOnMac)
+                        finish(nil)
+                    }
+                }
             }
-            let chunk: Data
-            do {
-                chunk = try handle.read(upToCount: Self.transferChunkBytes) ?? Data()
-            } catch {
-                Log.error("[transfer] could not read \(file.lastPathComponent): \(error)")
-                if offset > 0 { abortUpload() }
-                refused?(Self.unreadableOnMac)
-                return finish(nil)
-            }
+            watch(number)
+        }
+        func put(_ chunk: Data, encoded: String) {
             send(["cmd": "upload", "name": name, "offset": offset, "total": size,
-                  "data": chunk.base64EncodedString()]) { [weak self] result in
+                  "data": encoded]) { [weak self] result in
                 guard let self else { return finish(nil) }
                 guard case .success(let message) = result, message["ok"] as? Bool == true else {
                     if case .failure(let error) = result {
@@ -2495,9 +2523,45 @@ public final class AgentConnection {
                 }
             }
         }
-        // On the agent queue, like every later chunk: the 512 KB read and its
-        // base64 are not work for the main thread, which the only caller is on.
-        queue.async { next() }
+        onQueue { next() }
+    }
+
+    /// `work` on `queue`, now or in a moment.
+    private func onQueue(after seconds: Double = 0, _ work: @escaping () -> Void) {
+        queue.asyncAfter(deadline: .now() + seconds) { work() }
+    }
+
+    /// A file read a chunk at a time on a queue of its own, where a read that
+    /// waits holds up nothing else.
+    private final class FileReader: @unchecked Sendable {
+        private let file: URL
+        private let queue = DispatchQueue(label: "com.solstream.upload")
+        private var handle: FileHandle?
+        private var size = 0
+
+        init(_ file: URL) { self.file = file }
+
+        /// The next `count` bytes, as they are and as they are sent, and the
+        /// size of the whole; the first opens the file. `then` is called on
+        /// the reader's own queue.
+        func next(_ count: Int,
+                  then: @escaping (Result<(chunk: Data, encoded: String, size: Int), Error>) -> Void) {
+            queue.async {
+                then(Result {
+                    if self.handle == nil {
+                        self.handle = try FileHandle(forReadingFrom: self.file)
+                        self.size = try self.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    }
+                    let chunk = try self.handle?.read(upToCount: count) ?? Data()
+                    return (chunk, chunk.base64EncodedString(), self.size)
+                })
+            }
+        }
+
+        /// After any read still held up, not under it.
+        func close() {
+            queue.async { try? self.handle?.close() }
+        }
     }
 
     /// Tell the host an upload under way will not be finished, so it deletes

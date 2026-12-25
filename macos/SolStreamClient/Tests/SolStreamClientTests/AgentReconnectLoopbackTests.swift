@@ -1598,6 +1598,46 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(seen.get("requests") as? [String], ["chunk", "abort"])
     }
 
+    /// A file that takes its time to be read -- in iCloud still, on a slow
+    /// server -- holds up nothing else on the connection, and can be stopped.
+    func testAFileSlowToReadHoldsUpNothingElse() throws {
+        // A pipe nobody writes to: opening it waits, as such a file's read does.
+        let file = folder.appendingPathComponent("slow.bin")
+        XCTAssertEqual(mkfifo(file.path, 0o600), 0)
+        let seen = Observations()
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            var commands: [String] = []
+            while let request = ScriptedHost.json(connection.readLine(timeout: 2)),
+                  let command = request["cmd"] as? String {
+                commands.append(command)
+                seen.set("commands", commands)
+                connection.send(#"{"type":"wakeInfo","ok":true,"adapters":[]}"#)
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+
+        let cancellation = AgentConnection.UploadCancellation()
+        let stopped = expectation(description: "stopped")
+        agent.upload(file, as: "slow.bin", cancellation: cancellation) {
+            XCTAssertNil($0)
+            stopped.fulfill()
+        }
+        let answered = expectation(description: "another request is answered meanwhile")
+        agent.wakeInfo { _ in answered.fulfill() }
+        wait(for: [answered], timeout: 2)
+        cancellation.cancel()
+        wait(for: [stopped], timeout: 2)
+        XCTAssertEqual(seen.get("commands") as? [String], ["wakeInfo"], "nothing of it was sent")
+        // Let the open go, so the thread it holds ends.
+        let writer = open(file.path, O_WRONLY | O_NONBLOCK)
+        if writer >= 0 { close(writer) }
+    }
+
     /// The host's picture comes a chunk at a time for one clipboard sequence,
     /// and a host that refuses midway gives nothing rather than half a PNG.
     func testAPictureIsFetchedInChunksAndAHalfOneIsNothing() throws {

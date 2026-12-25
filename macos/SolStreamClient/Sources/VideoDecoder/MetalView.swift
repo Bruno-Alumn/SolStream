@@ -185,10 +185,16 @@ public final class MetalView: NSView {
             if onDropFiles == nil {
                 unregisterDraggedTypes()
             } else {
-                registerForDraggedTypes([.fileURL])
+                registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes
+                    .map(NSPasteboard.PasteboardType.init(rawValue:)))
             }
         }
     }
+
+    /// The same for files that are made only once they are dropped, as Mail
+    /// does its attachments and Photos its pictures. Told only when the drag
+    /// has no files that exist already.
+    public var onDropPromises: (([NSFilePromiseReceiver]) -> Bool)?
 
     /// The file URLs a drag carries.
     static func fileURLs(in drag: NSDraggingInfo) -> [URL] {
@@ -196,13 +202,23 @@ public final class MetalView: NSView {
                                             options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 
+    /// The promises of files a drag carries.
+    static func filePromises(in drag: NSDraggingInfo) -> [NSFilePromiseReceiver] {
+        drag.draggingPasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self],
+                                            options: nil) as? [NSFilePromiseReceiver] ?? []
+    }
+
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard onDropFiles != nil, !Self.fileURLs(in: sender).isEmpty else { return [] }
-        return .copy
+        if onDropFiles != nil, !Self.fileURLs(in: sender).isEmpty { return .copy }
+        if onDropPromises != nil, !Self.filePromises(in: sender).isEmpty { return .copy }
+        return []
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        onDropFiles?(Self.fileURLs(in: sender)) ?? false
+        let files = Self.fileURLs(in: sender)
+        if !files.isEmpty { return onDropFiles?(files) ?? false }
+        let promises = Self.filePromises(in: sender)
+        return promises.isEmpty ? false : onDropPromises?(promises) ?? false
     }
 
     public override var acceptsFirstResponder: Bool { onInsertText != nil }
