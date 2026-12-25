@@ -146,6 +146,12 @@ final class ClipboardBridge {
     /// The Mac copy that the host failed to take once and is sent again; see
     /// `sendAgainOnce`.
     private var retriedChangeCount: Int?
+    /// The Mac copy the host last failed to take, until one crosses; see
+    /// `hostCameBack`.
+    private var untakenChangeCount: Int?
+    /// The Mac copy that files put on the PC's clipboard have replaced there;
+    /// it does not go over them however its own sending ended. See `adopt`.
+    private var supersededChangeCount: Int?
     private var inFlight = false
     /// A sync asked for while a request was on the wire, run as soon as it is
     /// answered rather than left to the next tick.
@@ -360,6 +366,7 @@ final class ClipboardBridge {
         // sync on pulls the PC's clipboard over, as it always has.
         if resuming {
             lastLocalChangeCount = pasteboard.changeCount
+            untakenChangeCount = nil
             noteFilesAtBaseline()
             adoptsRemoteBaseline = true
             lastSyncedText = nil
@@ -526,6 +533,7 @@ final class ClipboardBridge {
                     DispatchQueue.main.async {
                         guard let self else { return }
                         if let sequence {
+                            self.untakenChangeCount = nil
                             // Adopt the sequence our own write produced, so it is
                             // not read back as a remote change on the next tick.
                             self.lastRemoteSequence = sequence
@@ -698,6 +706,8 @@ final class ClipboardBridge {
         // A write of the Mac's copy that fails after this must not send it
         // over what was just put on the PC's clipboard.
         retriedChangeCount = pasteboard.changeCount
+        supersededChangeCount = pasteboard.changeCount
+        untakenChangeCount = nil
         unsettledCopy = nil
         lastSyncedText = nil
         lastSyncedImage = nil
@@ -893,6 +903,7 @@ final class ClipboardBridge {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let sequence {
+                    self.untakenChangeCount = nil
                     self.lastRemoteSequence = sequence
                     // A sequence of our own is a baseline already; the next read is a
                     // real answer, and a copy made on the PC since must come over.
@@ -936,6 +947,7 @@ final class ClipboardBridge {
     /// it never went again, and a paste on the PC got what was there before.
     /// Once: one the host cannot take at all is not sent every second.
     private func sendAgainOnce(_ changeCount: Int) {
+        if changeCount != supersededChangeCount { untakenChangeCount = changeCount }
         guard isRunning, pasteboard.changeCount == changeCount,
               lastLocalChangeCount == changeCount, retriedChangeCount != changeCount
         else { return }
@@ -946,6 +958,22 @@ final class ClipboardBridge {
         // Not at once: whatever held the PC's clipboard most likely still does.
         // The copy settles again first, as a new one would.
         unsettledCopy = (changeCount, Date())
+    }
+
+    /// The PC is back after its connection dropped. A copy made meanwhile was
+    /// sent, failed, was sent once more and failed again, all while there was
+    /// nobody to take it -- and then never again, so a paste on the PC got what
+    /// was there before the drop. It goes now, unless the Mac has copied
+    /// something else since or files have gone over it.
+    func hostCameBack() {
+        guard isRunning, let changeCount = untakenChangeCount,
+              pasteboard.changeCount == changeCount, lastLocalChangeCount == changeCount
+        else { return }
+        untakenChangeCount = nil
+        retriedChangeCount = nil
+        Log.info("[clipboard] the PC is back; sending it the copy it missed")
+        // Seen when it was copied, long settled: only counted as unhandled.
+        lastLocalChangeCount = changeCount - 1
     }
 
     /// The PC's picture to the Mac, unless the Mac copied something since the

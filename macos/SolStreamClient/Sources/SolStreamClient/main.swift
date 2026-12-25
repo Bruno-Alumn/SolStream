@@ -1893,6 +1893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.reconnectTrouble.cameBack()
             self.appWindows.forEach { $0.reassertOnHost() }
+            self.clipboard?.hostCameBack()
             // The host ends the media session whenever the agent channel drops
             // — a Wi-Fi blip, a missed heartbeat, a host restart — so the
             // picture is gone even though the windows came back. Ask again.

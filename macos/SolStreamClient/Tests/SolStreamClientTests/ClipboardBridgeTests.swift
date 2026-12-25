@@ -1343,6 +1343,96 @@ final class ClipboardBridgeTests: XCTestCase {
         XCTAssertEqual(fake.imageWrites.count, 2, "sent a third time")
     }
 
+    /// The PC was away for both tries: the copy goes once it is back.
+    private func failTwice(_ text: String) {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac(text)
+        for _ in 0..<2 {
+            bridge.syncNow()
+            fake.answerWrite(sequence: nil)
+            settle()
+        }
+        XCTAssertEqual(fake.writes, [text, text])
+    }
+
+    func testACopyMadeWhileThePCWasAwayGoesOnceItIsBack() {
+        failTwice("made while away")
+        bridge.hostCameBack()
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 3, "the PC never got the copy")
+        fake.answerWrite(sequence: 9)
+        settle()
+
+        // It has it now: another drop does not send it again.
+        bridge.hostCameBack()
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 3, "sent over whatever the PC holds since")
+    }
+
+    func testAPictureCopiedWhileThePCWasAwayGoesOnceItIsBack() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        let picture = png()
+        pasteboard.clearContents()
+        pasteboard.setData(picture, forType: .png)
+        for _ in 0..<2 {
+            bridge.syncNow()
+            fake.answerImageWrite(sequence: nil)
+            settle()
+        }
+        bridge.hostCameBack()
+        bridge.syncNow()
+        XCTAssertEqual(fake.imageWrites, [picture, picture, picture])
+    }
+
+    /// A copy that crossed before the drop is not sent again after it: the PC
+    /// may have copied something since.
+    func testACopyThatCrossedIsNotSentAgainWhenThePCIsBack() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac("crossed")
+        bridge.syncNow()
+        fake.answerWrite(sequence: 3)
+        settle()
+        bridge.hostCameBack()
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes, ["crossed"])
+    }
+
+    /// Files put on the PC's clipboard after the copy failed stay there.
+    func testACopyThePCMissedDoesNotGoOverFilesDroppedSince() {
+        failTwice("before the files")
+        bridge.adopt(remoteSequence: 40)
+        bridge.hostCameBack()
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 2, "the copy went over the files")
+    }
+
+    /// Nor does one whose failure is only heard after the files went.
+    func testACopyFailingAfterTheFilesWentDoesNotGoOverThem() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac("before the files")
+        bridge.syncNow()
+        bridge.adopt(remoteSequence: 40)
+        fake.answerWrite(sequence: nil)
+        settle()
+        bridge.hostCameBack()
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes, ["before the files"])
+    }
+
+    /// Sync turned off and on leaves what was copied before where it was.
+    func testACopyThePCMissedDoesNotGoAfterSyncWasTurnedOff() {
+        failTwice("before it was off")
+        bridge.stop()
+        bridge.start(resuming: true)
+        bridge.hostCameBack()
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 2)
+    }
+
     /// A new copy made before the retry goes instead; the failed one is not
     /// sent over it.
     func testANewCopyWinsOverARetry() {
