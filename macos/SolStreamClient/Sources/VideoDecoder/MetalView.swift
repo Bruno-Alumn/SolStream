@@ -48,6 +48,12 @@ public final class MetalView: NSView {
     /// was nothing on the window at all. Main thread only.
     private var showingError = false
     private var pendingEpoch = 0
+    /// Which drawables are on their way to the display. Under pendingLock;
+    /// not private for the tests.
+    var gate = DrawableGate()
+    /// The kept frame will be tried again once the gate gives up waiting.
+    /// Under pendingLock.
+    private var retryScheduled = false
     /// The window is not to be seen -- minimised, on another Space, or covered
     /// -- so frames are kept, newest only, and not drawn. Under pendingLock;
     /// see `setDrawingPaused`.
@@ -394,6 +400,21 @@ public final class MetalView: NSView {
             pendingLock.unlock()
             return
         }
+        // The display has as many as it can take: kept until it has shown
+        // one, and replaced meanwhile by anything newer. See `DrawableGate`.
+        let now = CACurrentMediaTime()
+        guard pendingPixelBuffer == nil || gate.isOpen(at: now) else {
+            presentScheduled = false
+            let retry = retryScheduled ? nil : gate.opensAt
+            retryScheduled = true
+            pendingLock.unlock()
+            if let retry {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (retry - now)) { [weak self] in
+                    self?.retryPending()
+                }
+            }
+            return
+        }
         let next = pendingPixelBuffer
         pendingPixelBuffer = nil
         presentScheduled = false
@@ -403,6 +424,28 @@ public final class MetalView: NSView {
         pendingLock.unlock()
 
         if let next { present(next, hidesStatus: afterCard) }
+    }
+
+    /// Nothing came of a drawable the kept frame waited for, perhaps.
+    private func retryPending() {
+        pendingLock.lock()
+        retryScheduled = false
+        pendingLock.unlock()
+        presentPending()
+    }
+
+    /// A drawable reached the display: draw the frame that waited for it. Any
+    /// thread.
+    func drawableShown(_ id: Int) {
+        pendingLock.lock()
+        gate.shown(id)
+        let draws = pendingPixelBuffer != nil && !presentScheduled && !drawingPaused
+        if draws { presentScheduled = true }
+        pendingLock.unlock()
+        guard draws else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.presentPending()
+        }
     }
 
     /// Stop drawing while macOS says the window cannot be seen, and start
@@ -424,6 +467,8 @@ public final class MetalView: NSView {
         pendingLock.lock()
         let changed = drawingPaused != paused
         drawingPaused = paused
+        // Seen again: drawn at once, whatever was on its way before.
+        if changed, !paused { gate.open() }
         pendingLock.unlock()
         if paused, covered {
             guard coveredTimer == nil else { return }
@@ -546,6 +591,14 @@ public final class MetalView: NSView {
                   destinationSlice: 0, destinationLevel: 0,
                   destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
         blit.endEncoding()
+        // Not for a covered window: nothing drawn there need ever be shown,
+        // and `drawCovered` has its own rests.
+        if !covered {
+            pendingLock.lock()
+            let id = gate.handOver(at: CACurrentMediaTime())
+            pendingLock.unlock()
+            drawable.addPresentedHandler { [weak self] _ in self?.drawableShown(id) }
+        }
         commandBuffer.present(drawable)
         // The texture cache may recycle the decoder's surface the moment the
         // CVMetalTexture is released, and the blit has not run yet — it runs
