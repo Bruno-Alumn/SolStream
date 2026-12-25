@@ -611,8 +611,11 @@ void MediaSession::Impl::CaptureLoop() {
     bool lastCauseEncoder = false;
     bool lastCauseDisplay = false;
     while (running.load()) {
-        // Until the last try: see `waitForHardware`.
-        waitForHardware = recovering && recoveries < 3;
+        // Until the last try: see `waitForHardware`. Not when the picture that
+        // was lost came from the software encoder: this PC's hardware one would
+        // not open to begin with, and waiting for it cost two failed rebuilds,
+        // over three seconds, each time. It is still tried first.
+        waitForHardware = recovering && recoveries < 3 && !softwareEncoder.load();
         retargetWanted.store(false);
         deviceLost = false;
         encoderFailed = false;
