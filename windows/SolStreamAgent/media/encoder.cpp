@@ -29,6 +29,8 @@ extern "C" HRESULT WINAPI MFCreateTrackedSample(IMFTrackedSample** sample);
 #endif
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -134,6 +136,11 @@ struct SurfaceLease : public IMFAsyncCallback {
 /// it holds, as before, is the lesser fault.
 constexpr int kStarvedFrames = 60;
 
+/// How long an encoder being shut down has to finish the pictures it was given.
+/// It holds one or two, a few milliseconds each; one that takes longer than
+/// this is stuck, and a stop or a resize must not wait on it.
+constexpr std::chrono::milliseconds kFinishLimit{250};
+
 // ── The event pump ───────────────────────────────────────────────────────────
 //
 // A hardware MFT is event-driven: polling ProcessOutput on one returns
@@ -154,6 +161,24 @@ struct EncoderCallback : public IMFAsyncCallback {
     /// work queue holds a reference for the duration of the call, so the mutex
     /// is still there to be taken however late the callback runs.
     std::mutex gate;
+
+    /// Nothing more will come from the encoder: it has finished what it was
+    /// given, or it has failed. What CloseTransform waits for before it shuts
+    /// the encoder down.
+    void Finished() {
+        {
+            std::lock_guard<std::mutex> guard(finishedLock);
+            finished = true;
+        }
+        finishedSignal.notify_all();
+    }
+    bool WaitUntilFinished(std::chrono::milliseconds limit) {
+        std::unique_lock<std::mutex> guard(finishedLock);
+        return finishedSignal.wait_for(guard, limit, [this] { return finished; });
+    }
+    std::mutex finishedLock;
+    std::condition_variable finishedSignal;
+    bool finished = false;   // guarded by finishedLock
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
         if (riid == IID_IUnknown || riid == __uuidof(IMFAsyncCallback)) {
@@ -230,6 +255,9 @@ struct Encoder::Impl {
     /// software one does neither: it is fed and drained inline.
     bool async = true;
     std::atomic<bool> running{false};
+    /// Being shut down: the encoder's events are still answered, so that it
+    /// can finish, but nothing is fed to it and its pictures are thrown away.
+    std::atomic<bool> closing{false};
     /// The encoder said it had failed, or stopped saying anything: see Failed.
     std::atomic<bool> failed{false};
 
@@ -309,7 +337,8 @@ HRESULT STDMETHODCALLTYPE EncoderCallback::Invoke(IMFAsyncResult* result) {
     // is null, so a callback arriving late does nothing at all.
     std::lock_guard<std::mutex> gateGuard(gate);
     Encoder::Impl* self = owner;
-    if (!self || !self->running.load() || !self->events || !self->mft) {
+    if (!self || !(self->running.load() || self->closing.load())
+        || !self->events || !self->mft) {
         return S_OK;
     }
     IMFMediaEvent* event = nullptr;
@@ -322,6 +351,7 @@ HRESULT STDMETHODCALLTYPE EncoderCallback::Invoke(IMFAsyncResult* result) {
             Log("[media] the encoder stopped reporting events (0x%08lx)", (unsigned long) ended);
             self->failed.store(true);
         }
+        Finished();
         return S_OK;
     }
     MediaEventType type = 0;
@@ -334,6 +364,14 @@ HRESULT STDMETHODCALLTYPE EncoderCallback::Invoke(IMFAsyncResult* result) {
     if (type == MEError && FAILED(status)) {
         Log("[media] the encoder reported an error (0x%08lx)", (unsigned long) status);
         self->failed.store(true);
+        Finished();
+        return S_OK;
+    }
+
+    if (type == METransformDrainComplete) {
+        // Sent only once CloseTransform has asked for it. Not asked for
+        // another event: there are none to come.
+        Finished();
         return S_OK;
     }
 
@@ -344,17 +382,18 @@ HRESULT STDMETHODCALLTYPE EncoderCallback::Invoke(IMFAsyncResult* result) {
         // have ProcessInput accept it; before, all three swallowed the credit,
         // nothing ever asked for input again and the encoder stopped for good
         // after one bad frame. Handing it back costs a frame, not the stream.
-        if (!self->havePending || !self->FeedLocked()) {
+        if (self->closing.load() || !self->havePending || !self->FeedLocked()) {
             ++self->needInput;
         }
     } else if (type == METransformHaveOutput) {
         self->Drain();
     }
 
-    if (self->running.load() && self->events
+    if ((self->running.load() || self->closing.load()) && self->events
         && FAILED(self->events->BeginGetEvent(this, nullptr))) {
         Log("[media] the encoder would not take another event request");
         self->failed.store(true);
+        Finished();
     }
     return S_OK;
 }
@@ -885,6 +924,10 @@ void Encoder::Impl::Emit(LONGLONG pictureTime, bool isIdr) {
     if (picture.empty() || pictureTime < 0) {
         return;
     }
+    // The tail of the encode, which a stop throws away.
+    if (closing.load()) {
+        return;
+    }
     const uint32_t frameId = (uint32_t) (pictureTime / ticksPerFrame);
     Meta& m = meta[frameId % kMetaRing];
 
@@ -1396,19 +1439,32 @@ bool Encoder::Impl::OpenTransform(IMFActivate* from, bool hardware) {
 
 void Encoder::Impl::CloseTransform() {
     Impl& s = *this;
-    s.running.store(false);
-    // Detach the callback FIRST, and block here until any Invoke that got past
-    // its `running` test has left. Everything below this point releases
-    // something that Invoke dereferences, so it cannot start until the callback
-    // is provably out.
+    // An asynchronous encoder that is working is asked to finish, and waited
+    // for, before anything of it is taken away. Shut down while one of its own
+    // threads was still encoding, NVIDIA's reported that picture to an event
+    // queue the shutdown had just destroyed, and took the host down with it: an
+    // access violation inside nvEncMFTH264x.dll, with nothing of ours on the
+    // stack. It is done when it says METransformDrainComplete.
     //
-    // The gate is taken and dropped before the drain rather than held across
-    // it. MFT_MESSAGE_COMMAND_DRAIN makes the MFT emit more events, and holding
-    // the lock the callback needs while deliberately provoking the callback is
-    // the one arrangement here that could deadlock. Ordered this way the drain
-    // runs with no callback in flight and no callback able to start: `owner` is
-    // already null, so whatever it provokes returns immediately. The tail of
-    // the encode is thrown away, which is what a stop is.
+    // `closing` before `running` goes: a callback between the two would find
+    // neither, not ask for its next event, and nothing would be heard again.
+    const bool finish = s.async && s.callback && s.mft && s.running.load() && !s.failed.load();
+    s.closing.store(finish);
+    s.running.store(false);
+    if (s.mft) {
+        // The callback's gate is not held here: the drain makes the encoder
+        // send events, and the callback has to be able to answer them.
+        s.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        s.mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+        if (finish && !s.callback->WaitUntilFinished(kFinishLimit)) {
+            Log("[media] the encoder had not finished after %lld ms; shutting it down anyway",
+                (long long) kFinishLimit.count());
+        }
+    }
+    // Detach the callback, and block here until any Invoke already past its
+    // tests has left. Everything below this point releases something that
+    // Invoke dereferences, so it cannot start until the callback is provably
+    // out.
     if (s.callback) {
         {
             std::lock_guard<std::mutex> guard(s.callback->gate);
@@ -1417,9 +1473,8 @@ void Encoder::Impl::CloseTransform() {
         s.callback->Release();
         s.callback = nullptr;
     }
+    s.closing.store(false);
     if (s.mft) {
-        s.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-        s.mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
         s.mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
     }
     // Shut down, not only released: see `activate`. The callback is already
