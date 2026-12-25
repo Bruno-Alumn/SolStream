@@ -1385,11 +1385,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return (even(width), even(height))
     }
 
-    /// How many pixels a full-screen window on this Mac can show: its screen in
-    /// points times the backing scale factor.
-    private static func screenPixels() -> (width: Int, height: Int)? {
+    /// How many of the PC's pixels a full-screen window on this Mac shows; see
+    /// `AppWindow.pixelsPerPoint`.
+    private static func screenPixels(of display: RemoteDisplay) -> (width: Int, height: Int)? {
         guard let screen = NSScreen.main else { return nil }
-        let scale = screen.backingScaleFactor
+        let scale = AppWindow.pixelsPerPoint(backing: screen.backingScaleFactor,
+                                             isVirtual: display.isVirtual)
         return (Int((screen.frame.width * scale).rounded()),
                 Int((screen.frame.height * scale).rounded()))
     }
@@ -1397,8 +1398,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The canvas this Mac wants the host to render at: anything larger is
     /// bitrate spent on pixels that get thrown away and anything smaller is
     /// upscaled. Clamped to the encoder's maximum.
-    private static func desiredCanvas() -> CGSize? {
-        guard let pixels = screenPixels() else { return nil }
+    private static func desiredCanvas(for display: RemoteDisplay) -> CGSize? {
+        guard let pixels = screenPixels(of: display) else { return nil }
         let clamped = clampedToEncoder(width: pixels.width, height: pixels.height)
         return CGSize(width: clamped.width, height: clamped.height)
     }
@@ -1448,7 +1449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Only ever resize a virtual display. A physical monitor is somebody's
         // actual screen, and changing its mode to suit a remote client would be
         // rude at best.
-        guard capture.isVirtual, let wanted = Self.desiredCanvas(),
+        guard capture.isVirtual, let wanted = Self.desiredCanvas(for: capture),
               Int(wanted.width) != capture.width || Int(wanted.height) != capture.height else {
             openApps(host: host, agent: agent, targets: targets,
                      display: capture, config: baseConfig)
@@ -2772,9 +2773,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A fixed-EDID dummy plug cannot offer arbitrary modes, which is the real
     /// argument for a virtual display over a dongle.
     private static func reportIdealCanvas(display: RemoteDisplay) {
-        guard let physical = screenPixels() else { return }
+        guard let physical = screenPixels(of: display) else { return }
         Log.info("[canvas] host display \(display.width)x\(display.height); this Mac "
-                 + "shows \(physical.width)x\(physical.height) physical")
+                 + "shows \(physical.width)x\(physical.height) of it")
         if display.width < physical.width || display.height < physical.height {
             Log.info("[canvas] a full-screen window would be upscaled. For 1:1, set the "
                      + "capture display to \(physical.width)x\(physical.height).")

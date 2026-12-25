@@ -102,4 +102,45 @@ final class CanvasCropTests: XCTestCase {
         XCTAssertEqual(usual.width, 3024)
         XCTAssertEqual(usual.height, 1964)
     }
+
+    // MARK: - Pixels a point
+
+    /// Windows is at 200% on the virtual display whatever Mac connects: one
+    /// pixel a point on a screen that is not Retina drew everything twice as
+    /// large, in a quarter of the room.
+    func testAScreenThatIsNotRetinaShowsTheSameSize() {
+        XCTAssertEqual(AppWindow.pixelsPerPoint(backing: 2, isVirtual: true), 2)
+        XCTAssertEqual(AppWindow.pixelsPerPoint(backing: 1, isVirtual: true), 2)
+        // A real monitor's scaling is its owner's.
+        XCTAssertEqual(AppWindow.pixelsPerPoint(backing: 1, isVirtual: false), 1)
+        XCTAssertEqual(AppWindow.pixelsPerPoint(backing: 2, isVirtual: false), 2)
+    }
+
+    /// Zoomed or in full screen on a screen the PC's display can't cover: the
+    /// picture is enlarged to fill it, in its own shape.
+    func testAWindowLargerThanThePCsDisplayIsFilled() {
+        let display = CGSize(width: 3600, height: 2338)
+        let screen = CGSize(width: 2560, height: 1440)
+        let scale = AppWindow.fittedScale(2, size: screen, room: display, fills: true)
+        XCTAssertEqual(scale, 3600.0 / 2560, accuracy: 0.0001)
+        let asked = AppWindow.request(size: CGSize(width: (screen.width * scale).rounded(),
+                                                   height: (screen.height * scale).rounded()),
+                                      at: .zero, within: CGRect(origin: .zero, size: display))
+        XCTAssertEqual(asked?.size, CGSize(width: 3600, height: 2025))
+        // What comes back is the window's own size again: nothing snaps.
+        XCTAssertEqual(try XCTUnwrap(asked).width / scale, screen.width, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(asked).height / scale, screen.height, accuracy: 0.5)
+    }
+
+    /// Up to the display's size, and beside other windows, nothing changes.
+    func testAWindowThatFitsKeepsItsScale() {
+        let display = CGSize(width: 3600, height: 2338)
+        XCTAssertEqual(AppWindow.fittedScale(2, size: CGSize(width: 1800, height: 1169),
+                                             room: display, fills: true), 2)
+        XCTAssertEqual(AppWindow.fittedScale(2, size: CGSize(width: 900, height: 700),
+                                             room: display, fills: true), 2)
+        XCTAssertEqual(AppWindow.fittedScale(2, size: CGSize(width: 2560, height: 1440),
+                                             room: display, fills: false), 2)
+        XCTAssertEqual(AppWindow.fittedScale(2, size: .zero, room: display, fills: true), 2)
+    }
 }

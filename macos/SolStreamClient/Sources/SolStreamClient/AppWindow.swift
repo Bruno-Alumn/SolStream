@@ -325,6 +325,46 @@ final class AppWindow: NSObject, NSWindowDelegate {
         lifeTimer = timer
     }
 
+    /// How many of the PC's pixels one point here shows.
+    ///
+    /// On the virtual display two, on any screen: SolStream keeps Windows at
+    /// 200% there, so what is a hundred wide to a PC application is two hundred
+    /// of its pixels. One each on a screen that is not Retina drew every
+    /// application twice as large as on a MacBook, in a quarter of the room;
+    /// its picture is drawn at half size there instead. Both screens the same,
+    /// so a window keeps its size and the application's as it is moved between
+    /// them. On a real monitor, whose scaling is whatever its owner likes, the
+    /// screen's own.
+    static func pixelsPerPoint(backing: CGFloat, isVirtual: Bool) -> CGFloat {
+        isVirtual ? max(backing, 2) : backing
+    }
+
+    private func pixelsPerPoint(on screen: NSScreen) -> CGFloat {
+        Self.pixelsPerPoint(backing: screen.backingScaleFactor, isVirtual: display.isVirtual)
+    }
+
+    /// `pixelsPerPoint`, or what of it `room` has for a picture of `size`
+    /// points: a window zoomed or in full screen on a screen larger than the
+    /// PC's display is filled with the picture enlarged, both sides alike,
+    /// instead of being snapped back to the display's size or given bars.
+    ///
+    /// - Parameter fills: whether the window may be larger than its room. Not
+    ///   beside other windows, where the room is what they leave: the
+    ///   application would grow and shrink with its neighbours.
+    static func fittedScale(_ scale: CGFloat, size: CGSize, room: CGSize, fills: Bool) -> CGFloat {
+        guard fills, size.width >= 1, size.height >= 1, room.width >= 1, room.height >= 1 else {
+            return scale
+        }
+        return min(scale, room.width / size.width, room.height / size.height)
+    }
+
+    /// The scale this window, as it is now, shows the PC's picture at.
+    private func pictureScale(in window: NSWindow, on screen: NSScreen, room: CGRect) -> CGFloat {
+        Self.fittedScale(pixelsPerPoint(on: screen), size: window.contentView?.bounds.size ?? .zero,
+                         room: CGSize(width: room.width, height: room.height - hiddenStrip),
+                         fills: neighbours().isEmpty || window.styleMask.contains(.fullScreen))
+    }
+
     /// How much of the screen a window may take when it opens. Not a limit on
     /// the window — it resizes to anything afterwards — just a starting size that
     /// leaves the desktop visible around it.
@@ -416,7 +456,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func neighboursChanged() {
         guard !isClosing, let lastPlacement, let window,
               let screen = window.screen ?? NSScreen.main else { return }
-        applySizeLimits(lastPlacement, achieved: picture(of: tile), scale: screen.backingScaleFactor)
+        applySizeLimits(lastPlacement, achieved: picture(of: tile), scale: pixelsPerPoint(on: screen))
     }
 
     func close() {
@@ -799,13 +839,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
         Log.info("[window] \(hides ? "hiding" : "showing") the application's own title bar "
                  + "(\(Int(hostTitleBar)) px)")
         guard let window, let screen = window.screen ?? NSScreen.main else { return }
-        let scale = screen.backingScaleFactor
+        let scale = pixelsPerPoint(on: screen)
         let shown = picture(of: tile)
         if let lastPlacement {
             applySizeLimits(lastPlacement, achieved: shown, scale: scale)
         }
         setTile(tile)
-        matchWindow(to: shown, scale: scale)
+        matchWindow(to: shown, scale: pictureScale(in: window, on: screen, room: room))
     }
 
     // MARK: - Window
@@ -816,7 +856,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // display), converted by the backing scale and capped well short of
         // the screen — see `openingSize`.
         let screen = NSScreen.main
-        let scale = screen?.backingScaleFactor ?? 2
+        let scale = screen.map(pixelsPerPoint(on:)) ?? 2
         let visible = screen?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
         var wanted = naturalSize.width > 0 && naturalSize.height > 0 ? naturalSize : tile.size
         // Beside other windows, no bigger than its room: the host window
@@ -1123,17 +1163,18 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     /// The rectangle, in capture-display pixels, the host window is asked to
-    /// take for this window as it is now: its size at the backing scale, plus
+    /// take for this window as it is now: its size at `pictureScale`, plus
     /// the application's own title bar when the picture leaves it out, kept
     /// inside `room` -- for one window, the display. Nil before there is a
     /// window or a size.
     private func openingRequest(within room: CGRect? = nil) -> CGRect? {
         guard let window, let screen = window.screen ?? NSScreen.main else { return nil }
-        let scale = screen.backingScaleFactor
+        let room = room ?? self.room
+        let scale = pictureScale(in: window, on: screen, room: room)
         let size = window.contentView?.bounds.size ?? .zero
         return Self.request(size: CGSize(width: (size.width * scale).rounded(),
                                          height: (size.height * scale).rounded() + hiddenStrip),
-                            at: tile.origin, within: room ?? self.room)
+                            at: tile.origin, within: room)
     }
 
     /// What is still on its way once the `place` for `answered` has its reply:
@@ -1162,8 +1203,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             completion?()
             return
         }
-        // Ask for the size in host pixels, using the window's backing scale so a
-        // Retina window does not request half the pixels it can display -- and
+        // Ask for the size in host pixels -- see `pixelsPerPoint` -- and
         // with the application's own title bar on top when the picture leaves
         // it out, so what shows is as big as this window.
         //
@@ -1176,8 +1216,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // by a drag, by full screen or by the code, so no path takes it over
         // a neighbour. The room it was asked inside is the one its answer is
         // clipped to.
-        let scale = screen.backingScaleFactor
+        let scale = pixelsPerPoint(on: screen)
         let room = self.room
+        let asked = pictureScale(in: window, on: screen, room: room)
         guard let requested = openingRequest(within: room) else {
             completion?()
             return
@@ -1232,7 +1273,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 // Never under a hand that took an edge again while the answer
                 // was on its way.
                 if matchBack, !stripLearnt, !(self.window?.inLiveResize ?? false) {
-                    self.matchWindow(to: shown, scale: scale)
+                    self.matchWindow(to: shown, scale: asked)
                 }
                 if visible != achieved {
                     Log.info("[window] host window \(Int(achieved.width))x\(Int(achieved.height))"
@@ -1248,10 +1289,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
                     // after it has corrected itself as far as it can, so anything
                     // above zero is the application refusing the size rather than
                     // SolStream getting it wrong.
-                    let asked = "\(Int(requested.width))x\(Int(requested.height))"
+                    let wanted = "\(Int(requested.width))x\(Int(requested.height))"
                     let got = "\(Int(achieved.width))x\(Int(achieved.height))"
                     if placement.missed > 2 {
-                        Log.info("[window] asked the host for \(asked), settled at \(got)"
+                        Log.info("[window] asked the host for \(wanted), settled at \(got)"
                                  + " at \(Int(achieved.minX)),\(Int(achieved.minY))"
                                  + " — \(placement.missed) px out, so the application"
                                  + " is refusing that size")
