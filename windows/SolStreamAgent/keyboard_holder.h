@@ -54,6 +54,34 @@ inline bool NextKeyboardHolder(KeyboardHolder& state, LONG session, HWND other) 
     return other != state.said && (other == nullptr || state.stable_ticks >= 8);
 }
 
+/// Whose window has the keyboard.
+enum class KeyboardGoes {
+    ToStream,       // the streamed window, or something that belongs to it
+    ToSameApp,      // another window of the streamed app's own
+    ToAnotherApp,
+};
+
+/// A window of the streamed app's process that Windows would list as one of its
+/// own -- a second browser window, not a menu or a dialog without an owner --
+/// is not the one the Mac shows, and gets the typing all the same. The desktop
+/// and the taskbar are Explorer's, and typing there is lost whichever Explorer
+/// window is streamed.
+///
+/// @param belongs      it is a streamed window, or is owned by one
+/// @param shell        it is one of Windows' own places
+/// @param same_process its process is a streamed window's
+/// @param stands_alone it, or what owns it, is an application window
+inline KeyboardGoes WhereKeyboardGoes(bool belongs, bool shell, bool same_process,
+                                      bool stands_alone) {
+    if (belongs) {
+        return KeyboardGoes::ToStream;
+    }
+    if (shell || !same_process) {
+        return KeyboardGoes::ToAnotherApp;
+    }
+    return stands_alone ? KeyboardGoes::ToSameApp : KeyboardGoes::ToStream;
+}
+
 /// Windows' own places that hold the keyboard, in words: their windows have no
 /// title, or one nobody has seen. Empty for any other.
 inline std::string ShellPlace(const std::string& cls) {

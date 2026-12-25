@@ -378,7 +378,8 @@ public enum TokenStore {
     /// Not when a test has given the real app a folder for its tokens: its
     /// preferences are still the person's, and a token found there was moved
     /// into the test's folder and gone with it.
-    private static var legacyDefaultsAreOurs: Bool { environmentDirectory == nil }
+    /// Set by the tests alone.
+    static var legacyDefaultsAreOurs = environmentDirectory == nil
 
     private static func keychainQuery(_ host: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,

@@ -139,9 +139,8 @@ int IconWidth(HICON icon) {
     return static_cast<int>(bitmap.bmWidth);
 }
 
-/// Whether a path is on a drive of this PC's. A program run from a network
-/// share is not worth reading again for its icon: a share that has gone holds
-/// the call, and every command behind it, until Windows gives up on it.
+}  // namespace
+
 bool IsOnThisPc(const std::wstring& path) {
     if (path.size() < 3 || path[1] != L':') {
         return false;
@@ -149,8 +148,6 @@ bool IsOnThisPc(const std::wstring& path) {
     const UINT type = GetDriveTypeW(path.substr(0, 3).c_str());
     return type != DRIVE_REMOTE && type != DRIVE_UNKNOWN && type != DRIVE_NO_ROOT_DIR;
 }
-
-}  // namespace
 
 /// Icons come back from Windows as two bitmaps — colour and mask — and the colour
 /// one is only sometimes 32-bit with real alpha. Drawing onto a black DIB and

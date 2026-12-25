@@ -20,11 +20,31 @@ final class TokenStoreTests: XCTestCase {
     override func tearDown() {
         UserDefaults.standard.removeObject(forKey: "SolStream.agentToken.\(host)")
         TokenStore.directoryOverride = nil
+        TokenStore.legacyDefaultsAreOurs = true
         TokenStore.namesDefaults.removePersistentDomain(
             forName: directory.appendingPathComponent("names").path)
         TokenStore.namesDefaults = .standard
         try? FileManager.default.removeItem(at: directory)
         super.tearDown()
+    }
+
+    /// The real app run by a test, with a folder for its tokens: what an old
+    /// build kept in the person's preferences is neither read, moved nor
+    /// deleted.
+    func testATestCopyLeavesThePersonsOldTokensAlone() {
+        let key = "SolStream.agentToken.\(host)", old = "ffeeddccbbaa99887766554433221100"
+        UserDefaults.standard.set(old, forKey: key)
+        TokenStore.legacyDefaultsAreOurs = false
+        XCTAssertNil(TokenStore.token(for: host))
+        XCTAssertFalse(TokenStore.hasToken(for: host))
+        TokenStore.set("00112233445566778899aabbccddeeff", for: host)
+        TokenStore.remove(for: host)
+        TokenStore.removeAll()
+        XCTAssertEqual(UserDefaults.standard.string(forKey: key), old)
+        // And an app of the person's own moves it, as it always has.
+        TokenStore.legacyDefaultsAreOurs = true
+        XCTAssertEqual(TokenStore.token(for: host), old)
+        XCTAssertNil(UserDefaults.standard.string(forKey: key))
     }
 
     func testATokenRoundTripsAndOnlyThisUserCanReadIt() throws {

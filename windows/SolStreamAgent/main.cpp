@@ -4082,8 +4082,9 @@ void ReportForegroundThief() {
 /// The name a person knows a window's app by, for the Mac: "Firefox", from the
 /// description in its program file. Not the window's title, which for a
 /// browser is the page. A program that says nothing about itself goes by its
-/// file name, and a window whose process cannot be read by its title.
-std::string AppNameForMac(HWND window) {
+/// file name, as does one on a network share, and a window whose process cannot
+/// be read by its title. With `another`, "another Firefox window".
+std::string AppNameForMac(HWND window, bool another) {
     const std::string cls = WindowClassForLog(window);
     std::string name = solstream::ShellPlace(cls);
     if (!name.empty()) {
@@ -4115,7 +4116,8 @@ std::string AppNameForMac(HWND window) {
         const HRESULT com =
             CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         IShellItem2* item = nullptr;
-        if (SUCCEEDED(SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(&item))) && item) {
+        if (solstream::IsOnThisPc(path)
+            && SUCCEEDED(SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(&item))) && item) {
             wchar_t* described = nullptr;
             if (SUCCEEDED(item->GetString(kFileDescription, &described)) && described) {
                 name = ToUtf8(described);
@@ -4130,6 +4132,9 @@ std::string AppNameForMac(HWND window) {
             const size_t dot = file.rfind(L'.');
             name = ToUtf8(dot == std::wstring::npos ? file : file.substr(0, dot));
         }
+        if (another) {
+            name = "another " + name + " window";
+        }
     }
     if (name.empty()) {
         name = WindowTitleForLog(window);
@@ -4137,16 +4142,15 @@ std::string AppNameForMac(HWND window) {
     return name.empty() ? "another window" : name;
 }
 
-/// Whether what is typed into `window` is still typed into the streamed app:
-/// it is a streamed window, belongs to one, or is another of its process's.
-/// The desktop and the taskbar are Explorer's, and typing there is lost
-/// whichever Explorer window is streamed.
-bool KeyboardStaysWithStream(HWND window) {
-    if (HeldWindow(window, nullptr) || HeldWindow(GetAncestor(window, GA_ROOTOWNER), nullptr)) {
-        return true;
-    }
-    if (!solstream::ShellPlace(WindowClassForLog(window)).empty()) {
-        return false;
+/// Whose `window` is, with the keyboard; see WhereKeyboardGoes.
+solstream::KeyboardGoes KeyboardGoesTo(HWND window) {
+    bool belongs = HeldWindow(window, nullptr);
+    HWND top = window;
+    HWND owner = GetWindow(window, GW_OWNER);
+    for (int depth = 0; owner && !belongs && depth < 16; ++depth) {
+        belongs = HeldWindow(owner, nullptr);
+        top = owner;
+        owner = GetWindow(owner, GW_OWNER);
     }
     DWORD pid = 0;
     GetWindowThreadProcessId(window, &pid);
@@ -4156,7 +4160,9 @@ bool KeyboardStaysWithStream(HWND window) {
         same = same || (pid != 0 && g_locks[i].active && g_locks[i].pid == pid);
     }
     LeaveCriticalSection(&g_lock_cs);
-    return same;
+    return solstream::WhereKeyboardGoes(
+        belongs, !solstream::ShellPlace(WindowClassForLog(window)).empty(), same,
+        same && IsUserWindow(top));
 }
 
 /// Tell the Mac when its typing goes to another app on this PC, and when it no
@@ -4172,14 +4178,16 @@ void ReportKeyboardElsewhere() {
     if (streaming && !front) {
         return;
     }
-    HWND other = streaming && !KeyboardStaysWithStream(front) ? front : nullptr;
+    const auto goes = streaming ? KeyboardGoesTo(front) : solstream::KeyboardGoes::ToStream;
+    HWND other = goes == solstream::KeyboardGoes::ToStream ? nullptr : front;
     const LONG session = InterlockedCompareExchange(&g_cursor_generation, 0, 0);
     if (!solstream::NextKeyboardHolder(state, session, other)
         || (InterlockedCompareExchange(&g_push_features, 0, 0)
             & solstream::kPushKeyboardElsewhere) == 0) {
         return;
     }
-    const std::string by = other ? AppNameForMac(other) : std::string();
+    const std::string by =
+        other ? AppNameForMac(other, goes == solstream::KeyboardGoes::ToSameApp) : std::string();
     if (PushLine("{\"type\":\"keyboardElsewhere\",\"by\":\"" + JsonEscape(by) + "\"}",
                  session, solstream::kPushKeyboardElsewhere)) {
         state.said = other;

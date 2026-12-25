@@ -55,6 +55,18 @@ final class TransferNoteStateTests: XCTestCase {
         XCTAssertFalse(note.showsQuiet)
     }
 
+    /// A warning that is over goes at once, and never another note with it.
+    func testAFlashIsTakenBack() {
+        var note = TransferNoteState()
+        note.hold("sending", as: .sending)
+        note.flash("typing goes elsewhere")
+        XCTAssertTrue(note.withdraw("typing goes elsewhere"))
+        XCTAssertEqual(note.shown, "sending")
+        note.flash("copied")
+        XCTAssertFalse(note.withdraw("typing goes elsewhere"))
+        XCTAssertEqual(note.shown, "copied")
+    }
+
     func testANewerFlashReplacesTheOlder() {
         var note = TransferNoteState()
         note.flash("one")

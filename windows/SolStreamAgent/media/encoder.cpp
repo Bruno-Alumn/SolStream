@@ -382,7 +382,7 @@ HRESULT STDMETHODCALLTYPE EncoderCallback::Invoke(IMFAsyncResult* result) {
         // have ProcessInput accept it; before, all three swallowed the credit,
         // nothing ever asked for input again and the encoder stopped for good
         // after one bad frame. Handing it back costs a frame, not the stream.
-        if (self->closing.load() || !self->havePending || !self->FeedLocked()) {
+        if (!self->running.load() || !self->havePending || !self->FeedLocked()) {
             ++self->needInput;
         }
     } else if (type == METransformHaveOutput) {
@@ -1427,6 +1427,8 @@ bool Encoder::Impl::OpenTransform(IMFActivate* from, bool hardware) {
         s.callback->owner = &s;
         if (FAILED(s.events->BeginGetEvent(s.callback, nullptr))) {
             Log("[media] the encoder would not take its first event request");
+            // Nothing will be heard from it, so closing it must not wait.
+            s.running.store(false);
             return false;
         }
     } else {
@@ -1449,8 +1451,13 @@ void Encoder::Impl::CloseTransform() {
     // `closing` before `running` goes: a callback between the two would find
     // neither, not ask for its next event, and nothing would be heard again.
     const bool finish = s.async && s.callback && s.mft && s.running.load() && !s.failed.load();
-    s.closing.store(finish);
-    s.running.store(false);
+    {
+        // Under the lock a frame is fed under, so that none goes in after the
+        // drain: the encoder would still have it when it is shut down.
+        std::lock_guard<std::mutex> guard(s.lock);
+        s.closing.store(finish);
+        s.running.store(false);
+    }
     if (s.mft) {
         // The callback's gate is not held here: the drain makes the encoder
         // send events, and the callback has to be able to answer them.

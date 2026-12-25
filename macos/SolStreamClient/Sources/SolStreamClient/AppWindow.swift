@@ -2185,6 +2185,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let now = Self.typingGoesTo(keyboardElsewhere, hasKeyboard: hasKeyboard,
                                     askedFor: keyboardAskedFor != nil)
         guard now != typingGoesTo else { return }
+        // Not true any more, so not left up for the rest of its time.
+        if let before = typingGoesTo, noteState.withdraw(Self.typingNote(before)) { showNote() }
         typingGoesTo = now
         applySubtitle()
         guard let now else { return }
@@ -2455,6 +2457,12 @@ struct TransferNoteState: Equatable {
 
     mutating func flash(_ text: String) { flashed = text }
     mutating func expireFlash() { flashed = nil }
+    /// Take `text` back if it is what is flashed now. True when it was.
+    mutating func withdraw(_ text: String) -> Bool {
+        guard flashed == text else { return false }
+        flashed = nil
+        return true
+    }
 
     private var pressing: String? { flashed ?? held.first.flatMap { heldText[$0] } }
     var shown: String? { pressing ?? quiet }

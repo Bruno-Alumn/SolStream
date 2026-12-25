@@ -19,6 +19,11 @@
 
 namespace solstream {
 
+/// Whether a path is on a drive of this PC's. A program run from a network
+/// share is not worth reading again for its icon or its name: a share that has
+/// gone holds the call, and everything behind it, until Windows gives up.
+bool IsOnThisPc(const std::wstring& path);
+
 /// What the picker is answered with, pixels square.
 constexpr int kIconSize = 64;
 /// For a launcher in the Mac's Dock, which draws icons up to 256 points.

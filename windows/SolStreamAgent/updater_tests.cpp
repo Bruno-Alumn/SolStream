@@ -6827,6 +6827,15 @@ void TestKeyboardHolder() {
     }
     CHECK(due == 4);
 
+    // The streamed window and its dialogs; its app's menus, which nobody owns.
+    CHECK(WhereKeyboardGoes(true, false, true, true) == KeyboardGoes::ToStream);
+    CHECK(WhereKeyboardGoes(false, false, true, false) == KeyboardGoes::ToStream);
+    // A second window of the same browser is not the one on the Mac.
+    CHECK(WhereKeyboardGoes(false, false, true, true) == KeyboardGoes::ToSameApp);
+    CHECK(WhereKeyboardGoes(false, false, false, true) == KeyboardGoes::ToAnotherApp);
+    // The desktop, with an Explorer window streamed.
+    CHECK(WhereKeyboardGoes(false, true, true, false) == KeyboardGoes::ToAnotherApp);
+
     CHECK(ShellPlace("Progman") == "the desktop");
     CHECK(ShellPlace("Shell_TrayWnd") == "the taskbar");
     CHECK(ShellPlace("Shell_SystemDialog") == "a Windows dialog");
