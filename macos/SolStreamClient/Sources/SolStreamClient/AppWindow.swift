@@ -131,7 +131,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     private let transferNote = CaptureHint(text: "")
     /// One sending at a time across every window: they share one connection,
     /// and the host keeps one upload at a time.
-    private(set) static var isSendingFiles = false
+    private(set) static var isSendingFiles = false {
+        didSet { TransferHold.shared.set(isSendingFiles, for: "sending") }
+    }
     /// Stops this window's files on their way to the PC when it closes.
     private var sendingFiles: AgentConnection.UploadCancellation?
     /// Told the host clipboard's new sequence once dropped files are on it,
@@ -445,7 +447,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             window?.alphaValue = 0
         }
         if let window {
-            if restorePlace(of: window, others: others) {
+            if restorePlace(others: others) {
                 // Where it was last put.
             } else if let previous, previous.isVisible, !previous.isMiniaturized,
                !previous.styleMask.contains(.fullScreen) {
@@ -461,7 +463,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 // bottom-left corner, half of it below the edge of the display.
                 window.center()
             }
-            ownFrame = window.frame
+            noteOwnFrame()
         }
         guard Follow.showActivates(quietly: quietly, appActive: NSApp.isActive) else {
             window?.orderFront(nil)
@@ -476,19 +478,32 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// What this window's place is kept under between runs; nil for one whose
     /// place is nobody's choice. See `StreamPlaces`.
     var placeKey: String?
-    /// Its frame as this app last set it, for as long as nobody else has.
+    /// Where they are kept; the tests keep their own.
+    var placeDefaults = UserDefaults.standard
+    /// Its frame as this app last set it, or as somebody left it since, and
+    /// the displays there were then: whatever differs from it on the same
+    /// displays was done by hand.
     private var ownFrame: NSRect?
-    /// Somebody moved or resized it, now or when its place was kept.
-    private var isArranged = false
+    private var ownScreens: [NSRect] = []
+    /// Where somebody put the window. Not where it is: the PC's app may have
+    /// made it smaller since, or macOS moved it off a display unplugged.
+    private var chosenPlace: StreamPlaces.Place?
 
-    private func restorePlace(of window: NSWindow, others: [NSWindow]) -> Bool {
-        guard let placeKey, let kept = StreamPlaces.place(for: placeKey) else { return false }
+    private func noteOwnFrame() {
+        ownFrame = window?.frame
+        ownScreens = NSScreen.screens.map(\.frame)
+    }
+
+    /// Go back to where the app's window was last put; false when that is
+    /// nowhere, or nowhere that can be reached. Not private, for the tests.
+    func restorePlace(others: [NSWindow]) -> Bool {
+        guard let window, let placeKey,
+              let kept = StreamPlaces.place(for: placeKey, in: placeDefaults) else { return false }
         let content = window.contentView?.bounds.size ?? .zero
         guard let place = StreamPlaces.opening(
             kept, chrome: CGSize(width: window.frame.width - content.width,
                                  height: window.frame.height - content.height),
             others: others.map { CGPoint(x: $0.frame.minX, y: $0.frame.maxY) }) else { return false }
-        isArranged = true
         // Not a resize to tell the PC of: its window is placed to fit this
         // one right after. Beside other windows it opens at the size there is
         // room for on the capture display, as it was built.
@@ -498,28 +513,43 @@ final class AppWindow: NSObject, NSWindowDelegate {
             DispatchQueue.main.async { [weak self] in self?.isMatchingHostSize = false }
         }
         window.setFrameTopLeftPoint(place.corner)
+        noteOwnFrame()
         return true
     }
 
-    /// Whether the window is where somebody put it, not where it opened or
-    /// was fitted to the PC's window.
+    /// Take in what somebody has done to the window since it was last looked
+    /// at: called for every move and resize, and before it is fitted to the
+    /// PC's window, which is this app's doing.
     private func noteArranged() {
-        guard !isArranged, let window, let ownFrame,
-              !window.styleMask.contains(.fullScreen), !fullScreenTransition else { return }
-        isArranged = [window.frame.minX - ownFrame.minX, window.frame.maxY - ownFrame.maxY,
-                      window.frame.width - ownFrame.width,
-                      window.frame.height - ownFrame.height].contains { abs($0) > 2 }
+        guard let window, let ownFrame, let content = window.contentView?.bounds.size,
+              !isMatchingHostSize, !fullScreenTransition,
+              !window.styleMask.contains(.fullScreen) else { return }
+        guard ownScreens == NSScreen.screens.map(\.frame) else {
+            // macOS has moved it, for a display that came or went.
+            return noteOwnFrame()
+        }
+        let frame = window.frame
+        let moved = abs(frame.minX - ownFrame.minX) > 2 || abs(frame.maxY - ownFrame.maxY) > 2
+        let resized = abs(frame.width - ownFrame.width) > 2 || abs(frame.height - ownFrame.height) > 2
+        guard moved || resized else { return }
+        // The half nobody touched stays as it was kept: moved while the app
+        // showed its small sign-in window, it keeps the size it had.
+        let before = chosenPlace ?? placeKey.flatMap { StreamPlaces.place(for: $0, in: placeDefaults) }
+        let corner = CGPoint(x: frame.minX, y: frame.maxY)
+        chosenPlace = .init(corner: moved ? corner : before?.corner ?? corner,
+                            size: resized ? content : before?.size ?? content)
+        noteOwnFrame()
     }
 
-    /// Keep where the window is for the next time its app is opened, if
-    /// somebody put it there. Full screen is not a place: what it was before
-    /// is, kept as it went.
+    /// Keep where somebody put the window for the next time its app is opened.
     func rememberPlace() {
         noteArranged()
-        guard let placeKey, isArranged, let window, let content = window.contentView,
-              !window.styleMask.contains(.fullScreen), !fullScreenTransition else { return }
-        StreamPlaces.keep(.init(corner: CGPoint(x: window.frame.minX, y: window.frame.maxY),
-                                size: content.bounds.size), for: placeKey)
+        guard let placeKey, let chosenPlace else { return }
+        StreamPlaces.keep(chosenPlace, for: placeKey, in: placeDefaults)
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        noteArranged()
     }
 
     /// Take the title bar's height as the host measures it now. Only once the
@@ -1089,6 +1119,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // drag is happening, not after it, at whatever rate the host keeps up
         // with — see `requestResize`.
         guard !isMatchingHostSize else { return }
+        noteArranged()
         requestResize()
         // A resize that was not a drag -- tiling, Zoom, Window › Fill -- has no
         // end of a live resize to settle on, so an app that refused the size
@@ -1528,7 +1559,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         noteArranged()
         isMatchingHostSize = true
         window.setContentSize(target)
-        ownFrame = window.frame
+        noteOwnFrame()
         let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
         keptScale = scale < full
             ? KeptScale(scale: scale, full: full, size: window.contentView?.bounds.size ?? target,
@@ -1632,6 +1663,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
         alert.addButton(withTitle: "Keep Sending")
         alert.addButton(withTitle: verb)
         alert.buttons.first?.keyEquivalent = "\r"
+        // Or AppKit turns away a shutdown or a logout, without asking the
+        // app, for as long as this waits for an answer.
+        alert.window.preventsApplicationTerminationWhenModal = false
         return alert
     }
 

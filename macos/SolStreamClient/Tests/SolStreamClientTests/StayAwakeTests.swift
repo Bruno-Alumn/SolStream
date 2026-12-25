@@ -189,4 +189,36 @@ final class StayAwakeTests: XCTestCase {
         awake.hold()
         XCTAssertTrue(awake.isHeld)
     }
+
+    /// The sound output rests only while nothing holds the Mac awake.
+    func testItSaysWhenTheHoldChanges() {
+        let later = Later()
+        let (awake, _, _) = make(later)
+        var told: [Bool] = []
+        awake.onChange = { told.append($0) }
+        awake.hold()
+        awake.hold()
+        awake.seen(false)
+        later.fire()
+        awake.release()
+        awake.seen(true)
+        awake.pictureBack()
+        XCTAssertEqual(told, [true, false, true])
+    }
+
+    /// Files both ways at once: held until the last of them is across.
+    func testFilesCrossingKeepTheMacFromSleeping() {
+        var begun = 0, ended = 0
+        let hold = TransferHold(begin: { begun += 1; return NSObject() }, end: { _ in ended += 1 })
+        hold.set(true, for: "sending")
+        hold.set(true, for: "sending")
+        hold.set(true, for: "receiving")
+        hold.set(false, for: "sending")
+        XCTAssertTrue(hold.isHeld)
+        hold.set(false, for: "receiving")
+        hold.set(false, for: "receiving")
+        XCTAssertFalse(hold.isHeld)
+        XCTAssertEqual(begun, 1)
+        XCTAssertEqual(ended, 1)
+    }
 }

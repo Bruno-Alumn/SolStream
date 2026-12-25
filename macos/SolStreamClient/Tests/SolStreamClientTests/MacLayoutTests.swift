@@ -170,6 +170,17 @@ final class OptionKeyTests: XCTestCase {
         XCTAssertEqual(packets(), [altDown] + mask + [[8, 6, 0x00, 0x39, 1, 0x04, 0x00, 0x7E]])
     }
 
+    /// The same with an accent no ASCII has, from a dead key of its own: the
+    /// accent, and not Alt+Space, which opens the window's menu.
+    func testAnAccentTypedWithOptionDownForTheSpace() {
+        let (capture, packets) = makeCapture()
+        defer { capture.disableCapture() }
+        capture.handleKeyEvent(key(.keyDown, 0x18, "", ignoring: "´"))
+        capture.handleKeyEvent(key(.flagsChanged, 0x3A, "", flags: option))
+        capture.handleKeyEvent(key(.keyDown, 0x31, "´\u{A0}", ignoring: "\u{A0}", flags: option))
+        XCTAssertEqual(packets(), [altDown, [8, 6, 0x00, 0x39, 1, 0x04, 0x00, 0xB4]])
+    }
+
     /// ⌘ pressed before the dead key came up, and its release never seen: the
     /// next N is an N.
     func testAKeyIsNotSwallowedAfterItsReleaseWasLost() {

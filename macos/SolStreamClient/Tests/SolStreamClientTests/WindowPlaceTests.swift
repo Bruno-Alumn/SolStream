@@ -158,6 +158,113 @@ final class StreamPlacesTests: XCTestCase {
     }
 }
 
+/// What a real stream window keeps as its place, and what it does not.
+final class StreamWindowPlaceTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private let suite = "SolStream.StreamWindowPlaceTests"
+    private var window: AppWindow!
+    private var kept: StreamPlaces.Place!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        _ = NSApplication.shared
+        defaults = UserDefaults(suiteName: suite)
+        defaults.removePersistentDomain(forName: suite)
+        let screen = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        kept = .init(corner: CGPoint(x: screen.minX + 40, y: screen.maxY - 30),
+                     size: CGSize(width: 500, height: 400))
+        window = opened()
+    }
+
+    override func tearDown() {
+        window = nil
+        defaults.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private func opened() -> AppWindow {
+        let window = AppWindow.unshown()
+        window.placeDefaults = defaults
+        window.placeKey = "app"
+        return window
+    }
+
+    /// Past the turn in which this app's own resizes are told from others.
+    private func settle() {
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 5)
+    }
+
+    private func restore() {
+        StreamPlaces.keep(kept, for: "app", in: defaults)
+        XCTAssertTrue(window.restorePlace(others: []))
+        settle()
+    }
+
+    private var frame: NSRect { window.window!.frame }
+    private var stored: StreamPlaces.Place? { StreamPlaces.place(for: "app", in: defaults) }
+
+    /// The PC's app takes another size than asked, as one at its sign-in.
+    private func fit(width: CGFloat, height: CGFloat) {
+        window.matchWindow(to: CGRect(x: 0, y: 0, width: width, height: height), scale: 1,
+                           room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
+        settle()
+    }
+
+    func testItOpensWhereItWasPut() {
+        restore()
+        XCTAssertEqual(CGPoint(x: frame.minX, y: frame.maxY), kept.corner)
+        XCTAssertEqual(window.window?.contentView?.bounds.size, kept.size)
+    }
+
+    func testWithNoPlaceKeptItIsNotMoved() {
+        XCTAssertFalse(window.restorePlace(others: []))
+        window.rememberPlace()
+        XCTAssertNil(stored)
+    }
+
+    /// Nobody touched it: what the PC's app did to its size is not a choice.
+    func testAnUntouchedWindowChangesNothing() {
+        restore()
+        fit(width: 300, height: 200)
+        window.rememberPlace()
+        XCTAssertEqual(stored, kept)
+    }
+
+    /// Stepped off another window of the same app: not a further step each
+    /// time it is opened.
+    func testSteppingOffAnotherWindowIsNotKept() {
+        restore()
+        let second = opened()
+        XCTAssertTrue(second.restorePlace(others: [window.window!]))
+        settle()
+        XCTAssertNotEqual(second.window!.frame.minX, kept.corner.x)
+        second.rememberPlace()
+        XCTAssertEqual(stored, kept)
+    }
+
+    /// Moved while the app was small: the new place, and the size it had.
+    func testAMoveKeepsTheSizeChosenBefore() {
+        restore()
+        fit(width: 300, height: 200)
+        let corner = CGPoint(x: kept.corner.x + 60, y: kept.corner.y - 50)
+        window.window?.setFrameTopLeftPoint(corner)
+        window.rememberPlace()
+        XCTAssertEqual(stored, .init(corner: corner, size: kept.size))
+    }
+
+    /// Resized, and then fitted to what the app could do: what was asked for.
+    func testAResizeIsKeptAsItWasMade() {
+        restore()
+        window.window?.setContentSize(NSSize(width: 620, height: 450))
+        window.window?.setFrameTopLeftPoint(kept.corner)
+        fit(width: 610, height: 440)
+        window.rememberPlace()
+        XCTAssertEqual(stored, .init(corner: kept.corner, size: CGSize(width: 620, height: 450)))
+    }
+}
+
 /// Quitting with files on their way to the PC.
 final class SendingQuitTests: XCTestCase {
     /// Return keeps sending; the way out is the other button.
@@ -166,6 +273,8 @@ final class SendingQuitTests: XCTestCase {
         XCTAssertEqual(alert.messageText, "Files are still being sent to STUDIO")
         XCTAssertEqual(alert.buttons.map(\.title), ["Keep Sending", "Quit"])
         XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\r")
+        XCTAssertFalse(alert.window.preventsApplicationTerminationWhenModal,
+                       "a shutdown is turned away while the question is up")
         XCTAssertEqual(AppWindow.sendingAlert(verb: "Close", pc: "").messageText,
                        "Files are still being sent to the PC")
     }

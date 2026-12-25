@@ -50,6 +50,16 @@ final class StreamSession {
     /// and then play into freed memory. The same hazard `pointerStats` below
     /// describes, on the object with a live CoreAudio unit inside it.
     private var audioRenderer: AudioRenderer?
+    /// Whether the sound output may stop while there is nothing to play; see
+    /// `AudioRenderer.mayRest`. Main thread only.
+    var soundMayRest = false {
+        didSet {
+            audioLock.lock()
+            let renderer = audioRenderer
+            audioLock.unlock()
+            renderer?.mayRest = soundMayRest
+        }
+    }
     private let audioLock = NSLock()
     /// Whether the host was asked for its speakers at all. Kept from the config
     /// because `start()` is where the renderer is built, and building one for a
@@ -475,6 +485,7 @@ final class StreamSession {
             let renderer = AudioRenderer()
             loggedAudio = nil   // every session says what it starts with
             applyAudioSettings(to: renderer)
+            renderer.mayRest = soundMayRest
             audioLock.lock()
             audioRenderer = renderer
             audioLock.unlock()

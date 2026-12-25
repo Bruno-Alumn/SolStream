@@ -32,6 +32,32 @@ final class AudioRingBufferTests: XCTestCase {
         return out
     }
 
+    /// The output takes 300 ms to start after a rest: the sound that gathers
+    /// meanwhile is heard from its beginning, and caught up with in time.
+    func testASoundThatStartsTheOutputIsKeptWhole() {
+        let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+        write([Int16](repeating: 0, count: 2400), to: ring)
+        ring.startOver()
+        XCTAssertFalse(ring.hasPlayed)
+        var written: [Int16] = []
+        for packet in 0..<60 {
+            let samples = stereo(frames: 240, startingAt: packet * 240)
+            write(samples, to: ring)
+            written += samples
+        }
+        XCTAssertEqual(read(960, from: ring), Array(written[..<960]), "the beginning was cut")
+        XCTAssertEqual(ring.framesDropped, 0)
+        // As fast as it comes from here on, a little less is left each time,
+        // never a jump.
+        for packet in 60..<800 {
+            let before = ring.available
+            write(stereo(frames: 240, startingAt: packet * 240), to: ring)
+            XCTAssertLessThanOrEqual(before + 480 - ring.available, 192)
+            _ = read(480, from: ring)
+        }
+        XCTAssertLessThanOrEqual(ring.available, 50 * 96)
+    }
+
     func testRoundTripsExactly() {
         let ring = AudioRingBuffer(prefillMilliseconds: 0)
         let input = stereo(frames: 240)

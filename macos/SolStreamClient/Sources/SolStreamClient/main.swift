@@ -451,11 +451,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return event.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
     }
 
+    private var askingAboutSends = false
+
     /// Whether to go on with something that closes the stream windows: at
     /// once, unless files are on their way to the PC from one of them, and
     /// then as the person says. `verb` is the button that goes on.
     private func mayDropSends(_ verb: String) -> Bool {
         guard appWindows.contains(where: { $0.isSendingHere }) else { return true }
+        // ⌘Q over the question itself: it is still the one to answer.
+        guard !askingAboutSends else { return false }
+        askingAboutSends = true
+        defer { askingAboutSends = false }
         let alert = AppWindow.sendingAlert(verb: verb, pc: pcLabel(streamHost ?? ""))
         let goes = alert.runModal() == .alertSecondButtonReturn
         Log.info("[transfer] \(verb) during a send: \(goes ? "goes on" : "called off")")
@@ -574,8 +580,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !appWindows.isEmpty, AppLink.sameHost(streamHost, link.host) {
             // One application at a time, as Switch App: the stream closes and
             // the picker comes back over the same connection, and opens this.
+            guard mayDropSends("Switch App") else { return }
             pendingOpen = link
-            switchApp()
+            closeForSwitch()
             return
         }
         if let picker, let agent, let host = pickerHost, AppLink.sameHost(host, link.host),
@@ -646,7 +653,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.messageText = "Open \(link.name) on \(pcLabel(link.host))?"
             alert.informativeText = "This ends the stream from \(pcLabel(current))"
-                + (streamLink.map { " (\($0.name))" } ?? "") + "."
+                + (streamLink.map { " (\($0.name))" } ?? "")
+                + (appWindows.contains { $0.isSendingHere }
+                    ? ", and files still being sent to it won't all arrive." : ".")
             alert.addButton(withTitle: "Open")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else {
@@ -1888,6 +1897,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.session = session
         streamsOpened += 1
         hiddenRate = HiddenRate()
+        // The sound output keeps the Mac awake by itself, silent or not: let
+        // go of with the display, and not before, so nobody listening waits
+        // for a slow headset to start again.
+        stayAwake.onChange = { [weak self] held in self?.session?.soundMayRest = !held }
         stayAwake.hold()
         streamConfig = config
         streamDisplay = display
@@ -2220,7 +2233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // be found and clicked again. A whole display, with no app to name,
         // goes back to the list.
         appWindow.onRetry = { [weak self, weak appWindow] in
-            guard let self else { return }
+            guard let self, self.mayDropSends("Try Again") else { return }
             // The app of the window whose Try Again it was, when it has one:
             // each window says the stream has ended, and the one clicked is
             // the one wanted back. Otherwise the app the stream was opened
@@ -2298,6 +2311,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Pictures again after an error said the stream had ended,
                 // or after they had been gone long enough to let go.
                 self.stayAwake.pictureBack()
+                // Asked, not only told of: a window that opened behind others,
+                // or on a locked Mac, never changes to being out of sight.
+                self.refreshHiddenRate()
             case .stalled(let seconds):
                 self.pictureLive = false
                 self.stayAwake.pictureLost()
@@ -2356,6 +2372,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // card, or after its picture had been gone long enough to let
                 // go, let the display sleep in the middle of a film.
                 self.stayAwake.pictureBack()
+                // Asked, not only told of: a window that opened behind others,
+                // or on a locked Mac, never changes to being out of sight.
+                self.refreshHiddenRate()
             case .failed(let message):
                 self.pictureLive = false
                 self.stayAwake.pictureLost()
@@ -2649,6 +2668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let fresh = StreamSession(host: host, config: config, session: media)
             fresh.retryReopensApp = self.streamLink != nil
+            fresh.soundMayRest = !self.stayAwake.isHeld
             self.session = fresh
             self.wire(fresh, host: host, agent: agent)
             self.appWindows.forEach { $0.rebind(to: fresh) }
@@ -3791,6 +3811,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// deliberately rather than a second one.
     @objc private func switchApp() {
         guard !appWindows.isEmpty, mayDropSends("Switch App") else { return }
+        closeForSwitch()
+    }
+
+    private func closeForSwitch() {
         closeAddPicker()
         appWindows.forEach { $0.close() }
     }

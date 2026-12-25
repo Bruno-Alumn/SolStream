@@ -864,9 +864,11 @@ public final class InputCapture {
             // the accent, and the no-break space ⌥Space is. Only the first of
             // them was meant, and goes as a key does, with Alt lifted for it.
             var characters = event.characters
+            var isAccentAlone = false
             if event.modifierFlags.contains(.option), characters?.count == 2,
                characters?.last == "\u{A0}" {
                 characters?.removeLast()
+                isAccentAlone = true
             }
             // An accent that did not combine with the key after it -- ´ then k
             // -- is two characters, which no one key types: they go as text.
@@ -888,9 +890,12 @@ public final class InputCapture {
                     character = keyCharacters[event.keyCode]
                     letter = keyLetters[event.keyCode]
                 } else if typesMacCharacters {
-                    character = Self.characterToSend(characters: characters,
-                                                     flags: event.modifierFlags,
-                                                     isOptionLetter: { isOptionLetter($0, event) })
+                    // By position, an accent no ASCII has would be Alt+Space,
+                    // which opens the window's own menu on the PC.
+                    character = isAccentAlone ? characters
+                        : Self.characterToSend(characters: characters,
+                                               flags: event.modifierFlags,
+                                               isOptionLetter: { isOptionLetter($0, event) })
                     if sendsShortcutLetters {
                         letter = Self.shortcutLetter(
                             characters: event.characters,

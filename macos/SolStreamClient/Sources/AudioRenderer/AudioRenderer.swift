@@ -148,9 +148,45 @@ public final class AudioRenderer {
         case .drop: return false
         case .wake: break
         }
-        // What was read before the rest says nothing of a stall after it.
-        ringBuffer.forgetPlayed()
+        ringBuffer.startOver()
         stallSince = 0
+        wokenAt = DispatchTime.now().uptimeNanoseconds
+        startAgain()
+        return true
+    }
+
+    /// Whether the output may rest: not while the Mac is kept awake anyway.
+    /// See `OutputRest`.
+    public var mayRest: Bool {
+        get { rest.withLock { $0.isAllowed } }
+        set {
+            guard rest.withLock({ $0.allow(newValue) }) else { return }
+            startAgain()
+        }
+    }
+
+    /// When a sound last ended a rest, in uptime nanoseconds, until the
+    /// device has read some of it. Receive thread only.
+    private var wokenAt: UInt64 = 0
+    /// Longer than the slowest speaker takes to start, an AirPlay one.
+    private static let wakeTime: UInt64 = 6_000_000_000
+
+    /// Whether the output was started again and never came to read anything:
+    /// CoreAudio's server went while the unit was stopped. `stalled` waits
+    /// for a first read, which would be for ever.
+    private func neverWoke() -> Bool {
+        guard wokenAt != 0 else { return false }
+        if ringBuffer.hasPlayed {
+            wokenAt = 0
+            return false
+        }
+        guard DispatchTime.now().uptimeNanoseconds &- wokenAt > Self.wakeTime else { return false }
+        wokenAt = 0
+        return true
+    }
+
+    /// Start the output after a rest.
+    private func startAgain() {
         retryQueue.async { [weak self] in
             guard let self, self.isRunning, let audioUnit = self.audioUnit else { return }
             let status = AudioOutputUnitStart(audioUnit)
@@ -159,7 +195,6 @@ public final class AudioRenderer {
             self.fail("starting the output again", status)
             self.state.withLock { $0.running = false }
         }
-        return true
     }
 
     /// At or below this a sample is digital silence, give or take the last
@@ -275,10 +310,11 @@ public final class AudioRenderer {
         if now.running {
             // Nothing is read out while it rests, and nothing is wrong.
             guard !rest.withLock({ $0.isResting }) else { return true }
-            guard Self.stalled(playedLately: ringBuffer.wasPlayed(within: 1.5),
-                               hasPlayed: ringBuffer.hasPlayed,
-                               since: &stallSince, lastPacket: &lastPacketAt,
-                               now: DispatchTime.now().uptimeNanoseconds) else { return true }
+            let stalled = Self.stalled(playedLately: ringBuffer.wasPlayed(within: 1.5),
+                                       hasPlayed: ringBuffer.hasPlayed,
+                                       since: &stallSince, lastPacket: &lastPacketAt,
+                                       now: DispatchTime.now().uptimeNanoseconds)
+            guard neverWoke() || stalled else { return true }
             // Running by its own account, and nothing read out for seconds
             // while packets arrive: CoreAudio stopped calling -- its server
             // restarted, or the device went with nothing to fall back on. A
@@ -462,7 +498,9 @@ public final class AudioRenderer {
 
         // Only now: `playAudio` gates on this, and everything it lets through
         // goes to a buffer the render callback is the sole reader of.
-        rest.withLock { $0 = OutputRest(startedAt: DispatchTime.now().uptimeNanoseconds) }
+        rest.withLock {
+            $0 = OutputRest(startedAt: DispatchTime.now().uptimeNanoseconds, allowed: $0.isAllowed)
+        }
         state.withLock { if !$0.stopped { $0.running = true } }
         failureLock.withLock { $0 = nil }
         Log.info("[audio] output unit running at 48 kHz, 16-bit stereo")
@@ -937,15 +975,40 @@ final class AudioRingBuffer {
         // picture for the rest of the stream. A backlog past twice the ceiling
         // is not drift -- the Mac stalled, or a burst arrived at once -- and
         // goes straight back to the target.
+        //
+        // Nor is what gathers while the output starts after a rest: it is the
+        // beginning of a sound, all of which was meant to be heard. Kept until
+        // the device reads, and then caught up with a little at a time.
+        if startingOver, lastPlayed == 0 { return }
         if filled > ceiling { trimming = true }
         if trimming {
-            if filled > 2 * ceiling {
+            if filled > 2 * ceiling, !startingOver {
                 discardOldest(filled - target)
             } else if filled > target {
                 discardOldest(min(filled - target, trimStep))
             }
             if filled <= target { trimming = false }
         }
+        if filled <= ceiling, !trimming { startingOver = false }
+    }
+
+    /// See `write`. Under `lock`.
+    private var startingOver = false
+
+    /// The output starts after a rest: what is still here is the silence it
+    /// ended with, and what was read before says nothing of a stall after.
+    func startOver() {
+        os_unfair_lock_lock(lock)
+        tail = head
+        filled = 0
+        priming = prefill > 0
+        trimming = false
+        refilling = false
+        leastWaiting = .max
+        playedSinceLook = 0
+        lastPlayed = 0
+        startingOver = true
+        os_unfair_lock_unlock(lock)
     }
 
     /// Copy in what is known to fit. Call with the lock held.

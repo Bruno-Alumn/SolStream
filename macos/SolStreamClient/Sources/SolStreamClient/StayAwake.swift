@@ -56,6 +56,8 @@ final class StayAwake {
     }
 
     var isHeld: Bool { activity != nil }
+    /// Told whenever `isHeld` changes.
+    var onChange: ((Bool) -> Void)?
 
     /// A stream is opening, in a window that is about to be seen. Held once
     /// however often it is asked: Switch App and Retry start a stream over
@@ -81,6 +83,7 @@ final class StayAwake {
             cancelRelease = nil
             guard activity == nil else { return }
             activity = begin("Streaming from the PC")
+            onChange?(true)
         } else if activity != nil, cancelRelease == nil {
             cancelRelease = after(Self.grace) { [weak self] in
                 guard let self, self.cancelRelease != nil else { return }
@@ -96,6 +99,7 @@ final class StayAwake {
         guard let activity else { return }
         end(activity)
         self.activity = nil
+        onChange?(false)
     }
 
     /// The picture has stopped, or is being fetched again.
@@ -118,4 +122,41 @@ final class StayAwake {
     }
 
     deinit { release() }
+}
+
+/// Keeps the Mac from sleeping by itself while files are crossing, either
+/// way. The display may sleep: nobody need watch.
+///
+/// Nothing did: a large file dropped on a window that was then minimised went
+/// for as long as the display was lit or the sound output ran, which for a
+/// stream nobody sees is a couple of minutes.
+final class TransferHold {
+    static let shared = TransferHold()
+
+    private let begin: () -> NSObjectProtocol
+    private let end: (NSObjectProtocol) -> Void
+    private var crossing: Set<AnyHashable> = []
+    private var activity: NSObjectProtocol?
+
+    init(begin: @escaping () -> NSObjectProtocol = {
+             ProcessInfo.processInfo.beginActivity(options: .userInitiated,
+                                                   reason: "Copying files to or from the PC")
+         },
+         end: @escaping (NSObjectProtocol) -> Void = { ProcessInfo.processInfo.endActivity($0) }) {
+        self.begin = begin
+        self.end = end
+    }
+
+    var isHeld: Bool { activity != nil }
+
+    /// Main thread only. `who` is whatever sends or receives.
+    func set(_ isCrossing: Bool, for who: AnyHashable) {
+        if isCrossing { crossing.insert(who) } else { crossing.remove(who) }
+        if !crossing.isEmpty, activity == nil {
+            activity = begin()
+        } else if crossing.isEmpty, let activity {
+            end(activity)
+            self.activity = nil
+        }
+    }
 }

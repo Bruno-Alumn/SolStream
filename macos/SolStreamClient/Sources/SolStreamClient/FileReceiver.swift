@@ -28,7 +28,9 @@ final class FileReceiver {
     let agent: AgentConnection
     private var queue: [Offer] = []
     /// The file being fetched now, by its saved name.
-    private var current: String?
+    private var current: String? {
+        didSet { TransferHold.shared.set(current != nil, for: ObjectIdentifier(self)) }
+    }
     /// Waiting for the connection to come back, with the rest still queued.
     private var paused = false
     /// Replaced by a new connection's receiver: nothing more is fetched here.

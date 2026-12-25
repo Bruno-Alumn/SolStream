@@ -10,6 +10,10 @@ import Foundation
 /// packets of nothing, which is what a PC sending one app's sound sends
 /// between sounds -- the unit is stopped, and the first sound starts it.
 ///
+/// Only while it is `allowed`: a stream somebody is watching keeps the Mac
+/// awake itself, and a headset that takes a second to start would be late for
+/// the first line after a quiet scene.
+///
 /// Pure, for the tests: the renderer tells it what arrives and does what it
 /// says.
 struct OutputRest: Equatable {
@@ -27,9 +31,21 @@ struct OutputRest: Equatable {
     }
 
     private(set) var isResting = false
+    private(set) var isAllowed: Bool
     private var lastSound: UInt64
 
-    init(startedAt: UInt64 = 0) { lastSound = startedAt }
+    init(startedAt: UInt64 = 0, allowed: Bool = false) {
+        lastSound = startedAt
+        isAllowed = allowed
+    }
+
+    /// True when the output has to start again at once: resting is over.
+    mutating func allow(_ allowed: Bool) -> Bool {
+        isAllowed = allowed
+        guard isResting, !allowed else { return false }
+        isResting = false
+        return true
+    }
 
     /// A packet has arrived, of sound or of silence.
     mutating func packet(isSound: Bool, at now: UInt64) -> Packet {
@@ -42,7 +58,7 @@ struct OutputRest: Equatable {
 
     /// Asked every few seconds: true when the output is to stop now.
     mutating func rests(at now: UInt64) -> Bool {
-        guard !isResting, now > lastSound, now - lastSound >= Self.quiet else { return false }
+        guard isAllowed, !isResting, now > lastSound, now - lastSound >= Self.quiet else { return false }
         isResting = true
         return true
     }
