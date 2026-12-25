@@ -569,6 +569,8 @@ private final class StatusOverlay: NSView {
     private static let widest: CGFloat = 460
     private var mostWidth: NSLayoutConstraint?
     private var mostHeight: NSLayoutConstraint?
+    /// Something is under way, which the spinner shows where there is room.
+    private var isBusy = false
     /// Between the card's edge and what is in it; see `fitWords`.
     private var padding: [NSLayoutConstraint] = []
 
@@ -580,6 +582,12 @@ private final class StatusOverlay: NSView {
     /// The words wrap at the width this window leaves them. A small window
     /// gives up the card's padding before it gives up words.
     private func fitWords() {
+        // In the lowest window the spinner, the words and the button do not
+        // all go in, and the words were squeezed to a sliver of a line. The
+        // title says as much as the spinner.
+        let crowded = bounds.height > 0 && bounds.height < 200
+            && !detailLabel.isHidden && !retryButton.isHidden
+        spinner.isHidden = !isBusy || crowded
         guard bounds.width > 0 else { return }
         let small = bounds.width < 440 || bounds.height < 260
         let pad = small ? DS.Space.x3 : DS.Space.x6
@@ -610,12 +618,13 @@ private final class StatusOverlay: NSView {
         detailLabel.stringValue = detail ?? ""
         detailLabel.isHidden = (detail ?? "").isEmpty
 
-        spinner.isHidden = !busy
+        isBusy = busy
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
 
         retryButton.title = "Try Again"
         retryButton.style = .primary
         retryButton.isHidden = !(isError && onRetry != nil)
+        fitWords()
 
         setHidden(false)
     }
@@ -627,6 +636,7 @@ private final class StatusOverlay: NSView {
         retryButton.title = "Back to Apps"
         retryButton.style = .secondary
         retryButton.isHidden = false
+        fitWords()
     }
 
     func setHidden(_ hidden: Bool) {

@@ -147,6 +147,8 @@ final class ClipboardBridge {
     /// The Mac copy that the host failed to take once and is sent again; see
     /// `sendAgainOnce`.
     private var retriedChangeCount: Int?
+    /// The Mac copy whose picture could not go, so that its address does.
+    private var addressInstead: Int?
     /// The Mac copy the host last failed to take, until one crosses; see
     /// `hostCameBack`.
     private var untakenChangeCount: Int?
@@ -498,7 +500,8 @@ final class ClipboardBridge {
             // the clipboard as a string too: sent, the PC's clipboard became
             // "report.pdf" in place of whatever it held.
             let isFiles = pasteboard.types?.contains(.fileURL) ?? false
-            let local = isFiles || Self.isPictureWithItsAddress(pasteboard) ? nil
+            let isPicture = addressInstead != changeCount && Self.isPictureWithItsAddress(pasteboard)
+            let local = isFiles || isPicture ? nil
                 : pasteboard.string(forType: .string)
                 .map { AgentConnection.clipboardPayload(Self.macLineEndings($0)) }
             // Looked at once more, after the text: sent only while it is still
@@ -581,6 +584,7 @@ final class ClipboardBridge {
                     onPictureTooLarge?()
                 }
                 if isFiles { tellFilesCopied(changeCount) }
+                if isPicture, sendsAddressInstead(changeCount) { return tick() }
             }
         }
 
@@ -792,10 +796,14 @@ final class ClipboardBridge {
     /// Copy Image writes the picture and, as a link and as text, where it came
     /// from or what it links to; taken for text, the PC pasted that address,
     /// and where only a picture can go, nothing. An address with anything
-    /// beside it is text somebody selected.
+    /// beside it is text somebody selected, and so is one that is no link, or
+    /// that comes with its looks or as a table: a spreadsheet's cell, which
+    /// can bring a picture of itself.
     static func isPictureWithItsAddress(_ pasteboard: NSPasteboard) -> Bool {
         let types = pasteboard.types ?? []
         guard types.contains(.png) || types.contains(.tiff),
+              types.contains(.URL) || types.contains(.init("Apple URL pasteboard type")),
+              !types.contains(.rtf), !types.contains(.tabularText),
               let words = pasteboard.string(forType: .string)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
               !words.isEmpty else { return false }
@@ -904,6 +912,8 @@ final class ClipboardBridge {
                         self.toldTooLarge = changeCount
                         self.onPictureTooLarge?()
                     }
+                    // For the tick below, if there is one to send.
+                    _ = self.sendsAddressInstead(changeCount)
                 }
                 // Nothing to send: on to asking the host, as the tick would
                 // have gone had there been nothing to encode.
@@ -934,7 +944,10 @@ final class ClipboardBridge {
                     }
                 } else if self.lastSyncedImage == digest {
                     self.lastSyncedImage = nil
-                    self.sendAgainOnce(changeCount)
+                    // Refused twice, by a host from before pictures perhaps.
+                    if self.retriedChangeCount != changeCount || !self.sendsAddressInstead(changeCount) {
+                        self.sendAgainOnce(changeCount)
+                    }
                 }
                 self.settle()
             }
@@ -981,6 +994,19 @@ final class ClipboardBridge {
         unsettledCopy = (changeCount, Date())
     }
 
+    /// The picture of a copy that is one with its address cannot go: too big,
+    /// unreadable, or not taken by the PC. The address goes in its place, at
+    /// the next tick; true when there is one to send.
+    private func sendsAddressInstead(_ changeCount: Int) -> Bool {
+        guard isRunning, pasteboard.changeCount == changeCount,
+              lastLocalChangeCount == changeCount, supersededChangeCount != changeCount,
+              addressInstead != changeCount, Self.isPictureWithItsAddress(pasteboard)
+        else { return false }
+        addressInstead = changeCount
+        lastLocalChangeCount = changeCount - 1
+        return true
+    }
+
     /// The PC is back after its connection dropped. A copy made meanwhile was
     /// sent, failed, was sent once more and failed again, all while there was
     /// nobody to take it -- and then never again, so a paste on the PC got what
@@ -992,6 +1018,7 @@ final class ClipboardBridge {
         else { return }
         untakenChangeCount = nil
         retriedChangeCount = nil
+        addressInstead = nil
         Log.info("[clipboard] the PC is back; sending it the copy it missed")
         // Seen when it was copied, long settled: only counted as unhandled.
         lastLocalChangeCount = changeCount - 1

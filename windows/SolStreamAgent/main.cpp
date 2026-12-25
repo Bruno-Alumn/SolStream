@@ -1668,7 +1668,6 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
     // the Mac allows timeout_ms and a few seconds more for the whole answer.
     const ULONGLONG start = GetTickCount64();
     const ULONGLONG deadline = asked_at + timeout_ms;
-    const ULONGLONG settle = solstream::LaunchSettleMs(IsAppsFolderPath(path), launched_pid);
     HWND fallback = nullptr;
     ULONGLONG fallback_seen = 0;
     while (GetTickCount64() < deadline) {
@@ -1698,7 +1697,9 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
         }
         // Give the exact match a moment to show up, then take what we have
         // rather than sitting out the whole timeout for a stub launcher.
-        if (fallback && GetTickCount64() - fallback_seen > settle) {
+        if (fallback && GetTickCount64() - fallback_seen
+                            > solstream::LaunchSettleMs(IsAppsFolderPath(path), launched_pid,
+                                                        GetWindowLongPtrW(fallback, GWL_STYLE))) {
             return IdFromWindow(fallback);
         }
 

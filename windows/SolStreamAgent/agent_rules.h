@@ -67,11 +67,14 @@ inline bool ForegroundIsMacsOwnDoing(bool held, uint64_t mac_press_at, uint64_t 
 /// Three seconds for a shortcut: it may start a stub that opens the real
 /// application, or an application that shows a splash screen first. A Store
 /// application is started by Windows, which names no process (`started_pid`
-/// zero), so no better match can come, and it has its one window from the
-/// start: Calculator was held back three seconds with its window open. Half a
-/// second there, for a window that is still being put up.
-constexpr uint64_t LaunchSettleMs(bool store_app, DWORD started_pid) {
-    return store_app && started_pid == 0 ? 500 : 3000;
+/// zero), so no better match can come: Calculator was held back three seconds
+/// with its window open. Half a second there, for a window that is still being
+/// put up -- but only one with a caption and an edge to resize it by
+/// (`style`, the window's), which an application's own window has and a splash
+/// screen does not. Games come from the Store too, and show one.
+constexpr uint64_t LaunchSettleMs(bool store_app, DWORD started_pid, LONG_PTR style) {
+    constexpr LONG_PTR own = WS_CAPTION | WS_THICKFRAME;
+    return store_app && started_pid == 0 && (style & own) == own ? 500 : 3000;
 }
 
 /// How long a launch left waiting on an administrator prompt is remembered.

@@ -590,81 +590,78 @@ public final class MediaClient {
     /// is kept for the next one.
     ///
     /// The newest `inputWindow` events, behind what is still owed from before
-    /// them -- how each key and button now stands, see `SMTInput.stillOwed`.
-    /// That used to be carried only while it was among the newest eight, and
-    /// kept only while it was among the newest thirty-two, and a mouse sends a
-    /// hundred moves a second: let go of W in a network gap while still
-    /// aiming, and W-up was gone from every datagram, then from this Mac,
-    /// before the gap was over. The host never heard it, and the character
-    /// walked on until W was pressed again; press the button and drag, and
-    /// the PC saw only the pointer move. Now each is carried for `owedNanos`
-    /// from when it first fell behind the newest events -- not for ever,
-    /// because one the host already has goes unacknowledged for as long as
-    /// some older event it never got holds its acknowledgement back -- and is
-    /// kept until then, however much input comes after it.
+    /// them -- how each key, each button and the pointer now stand, see
+    /// `SMTInput.stillOwed`. That used to be carried only while it was among
+    /// the newest eight, and kept only while it was among the newest
+    /// thirty-two, and a mouse sends a hundred moves a second: let go of W in
+    /// a network gap while still aiming, and W-up was gone from every
+    /// datagram, then from this Mac, before the gap was over. The host never
+    /// heard it, and the character walked on until W was pressed again; press
+    /// the button and drag, and the PC saw only the pointer move. Now each is
+    /// carried for `owedNanos` from when it first fell behind the newest
+    /// events -- not for ever, because one the host already has goes
+    /// unacknowledged for as long as some older event it never got holds its
+    /// acknowledgement back -- and is kept until then, however much input
+    /// comes after it.
     ///
-    /// Between the two, any other key, button or text (`SMTInput.saidOnce`)
+    /// Between the two, any other key, button or text (`SMTInput.isSaidOnce`)
     /// is carried for `saidNanos` while it is in the tail, so that a click the
     /// mouse moves on from at once is not lost to eight moves either.
     ///
-    /// In sequence order, and cut to one datagram; see `fitted`. Pure, so the
-    /// rule can be tested without a session or a clock.
+    /// And nothing goes without what it needs, however old that is: the
+    /// Control a C was pressed under, the place a button was pressed at. See
+    /// `SMTInput.withNeeds`.
+    ///
+    /// In sequence order, and cut to one datagram: it fits with room to spare,
+    /// thirty-two events being some four hundred bytes, and one for every key
+    /// on a keyboard about a thousand more. Should it ever not -- a text event
+    /// can be 260 bytes -- the oldest of what is not still owed goes first,
+    /// with what only it needed, then the oldest of what is, and never the
+    /// newest event; `sendInputBatch` would otherwise send none of it. Pure,
+    /// so the rule can be tested without a session or a clock.
     static func inputBatch(_ pending: [(seq: UInt32, blob: Data)],
                            keptSince: [UInt32: UInt64], now: UInt64)
         -> (batch: [(seq: UInt32, blob: Data)], unacked: [(seq: UInt32, blob: Data)],
             keptSince: [UInt32: UInt64], whole: Bool) {
-        let owed = Set(SMTInput.stillOwed(pending).map(\.seq))
-        let said = Set(SMTInput.saidOnce(Array(pending.suffix(inputTail))).map(\.seq))
+        let owed = SMTInput.stillOwed(pending)
         let windowStart = max(0, pending.count - inputWindow)
         let tailStart = max(0, pending.count - inputTail)
-        var batch: [(seq: UInt32, blob: Data)] = []
-        var kept: [(seq: UInt32, blob: Data)] = []
+        var chosen = Set(windowStart..<pending.count)
         var since: [UInt32: UInt64] = [:]
         for (index, event) in pending.enumerated() {
-            let keepFor = owed.contains(event.seq) ? owedNanos
-                : said.contains(event.seq) ? saidNanos : 0
-            if index >= windowStart {
-                // Among the newest, so carried anyway. One kept past a
-                // give-up keeps its time, for when it falls behind again.
-                if keepFor > 0, let first = keptSince[event.seq] { since[event.seq] = first }
-                batch.append(event)
-                kept.append(event)
+            let keepFor = owed.contains(index) ? owedNanos
+                : index >= tailStart && SMTInput.isSaidOnce(event.blob) ? saidNanos : 0
+            guard keepFor > 0 else { continue }
+            // Among the newest, so carried anyway. One kept past a give-up
+            // keeps its time, for when it falls behind again.
+            guard index < windowStart else {
+                since[event.seq] = keptSince[event.seq]
                 continue
             }
-            var carried = false
-            if keepFor > 0 {
-                let first = keptSince[event.seq] ?? now
-                carried = now <= first || now - first < keepFor
-                // An expired one still in the tail keeps its time too, or
-                // the next datagram would start its five seconds again.
-                if carried || index >= tailStart { since[event.seq] = first }
-            }
-            if carried { batch.append(event) }
-            if carried || index >= tailStart { kept.append(event) }
+            let first = keptSince[event.seq] ?? now
+            if now <= first || now - first < keepFor { chosen.insert(index) }
+            // An expired one still in the tail keeps its time too, or the
+            // next datagram would start it again.
+            since[event.seq] = first
+        }
+        let carried = SMTInput.withNeeds(chosen, in: pending)
+        let kept = pending.indices.filter { $0 >= tailStart || carried.contains($0) }
+        let stays = Set(kept.map { pending[$0].seq })
+
+        func size(_ indices: Set<Int>) -> Int {
+            indices.reduce(4) { $0 + 4 + pending[$1].blob.count }
+        }
+        var fit = carried
+        while size(fit) > SMT.maxPlaintext, chosen.count > 1 {
+            let older = chosen.sorted().dropLast()
+            chosen.remove(older.first { !owed.contains($0) } ?? older[0])
+            fit = SMTInput.withNeeds(chosen, in: pending)
         }
         // Whole, when nothing had to be cut to fit: only then is the first
         // event the lowest that may be sent again (see inputFloorFlag) -- one
         // cut is still eligible, and lies below it.
-        let fit = fitted(batch, owed: owed)
-        return (fit, kept, since, fit.count == batch.count)
-    }
-
-    /// `batch`, cut to what one datagram holds. It fits with room to spare:
-    /// thirty-two events are some four hundred bytes, and one for every key
-    /// on a keyboard about a thousand more. Should it ever not -- a text event
-    /// can be 260 bytes -- the oldest of what is not still owed goes first,
-    /// then the oldest of what is, and never the newest event;
-    /// `sendInputBatch` would otherwise send none of it.
-    static func fitted(_ batch: [(seq: UInt32, blob: Data)],
-                       owed: Set<UInt32>) -> [(seq: UInt32, blob: Data)] {
-        var events = batch
-        var size = 4 + events.reduce(0) { $0 + 4 + $1.blob.count }
-        while size > SMT.maxPlaintext && events.count > 1 {
-            let oldest = events.indices.dropLast().first { !owed.contains(events[$0].seq) } ?? 0
-            size -= 4 + events[oldest].blob.count
-            events.remove(at: oldest)
-        }
-        return events
+        return (fit.sorted().map { pending[$0] }, kept.map { pending[$0] },
+                since.filter { stays.contains($0.key) }, fit.count == carried.count)
     }
 
     /// How long the last event for a key or button is kept, and repeated, once
@@ -680,20 +677,22 @@ public final class MediaClient {
     /// What of the unacknowledged input outlives a give-up, and since when
     /// each of it has been kept.
     ///
-    /// What is still owed -- see `SMTInput.stillOwed` -- each until
-    /// `owedNanos` after it was first kept. Pure, so the rule
+    /// What is still owed -- see `SMTInput.stillOwed` -- and what that needs,
+    /// each until `owedNanos` after it was first kept. Pure, so the rule
     /// can be tested without a session or a clock.
     static func keptPastGivingUp(_ pending: [(seq: UInt32, blob: Data)],
                                  keptSince: [UInt32: UInt64], now: UInt64)
         -> (events: [(seq: UInt32, blob: Data)], keptSince: [UInt32: UInt64]) {
-        var events: [(seq: UInt32, blob: Data)] = []
+        var chosen: Set<Int> = []
         var since: [UInt32: UInt64] = [:]
-        for event in SMTInput.stillOwed(pending) {
-            let first = keptSince[event.seq] ?? now
+        for index in SMTInput.stillOwed(pending) {
+            let seq = pending[index].seq
+            let first = keptSince[seq] ?? now
             guard now <= first || now - first < owedNanos else { continue }
-            events.append(event)
-            since[event.seq] = first
+            chosen.insert(index)
+            since[seq] = first
         }
+        let events = SMTInput.withNeeds(chosen, in: pending).sorted().map { pending[$0] }
         return (events, since)
     }
 
@@ -807,7 +806,7 @@ public final class MediaClient {
             // a key that stays down, and auto-repeats, until something else is
             // typed. This timer is the thing that makes that impossible.
             //
-            // And gives up 300 ms after the last new event, keeping only the
+            // And gives up 300 ms after the last new event, keeping only
             // what is still owed: see `repeatStep`.
             self.stateLock.lock()
             let step = Self.repeatStep(self.unacked, inputAck: self.inputAck,

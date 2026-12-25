@@ -2433,12 +2433,16 @@ void TestAgentRules() {
     CHECK(!ForegroundIsMacsOwnDoing(false, 5200, 5000));
 
     // A Store application's window is not held back for a match by process
-    // that cannot come; one whose process is known, and any shortcut, waits.
+    // that cannot come; one whose process is known, a splash screen, and any
+    // shortcut's, waits.
     using solstream::LaunchSettleMs;
-    CHECK(LaunchSettleMs(true, 0) == 500);
-    CHECK(LaunchSettleMs(true, 4711) == 3000);
-    CHECK(LaunchSettleMs(false, 0) == 3000);
-    CHECK(LaunchSettleMs(false, 4711) == 3000);
+    CHECK(LaunchSettleMs(true, 0, WS_OVERLAPPEDWINDOW | WS_VISIBLE) == 500);
+    CHECK(LaunchSettleMs(true, 0, WS_POPUP | WS_VISIBLE) == 3000);
+    CHECK(LaunchSettleMs(true, 0, WS_POPUP | WS_BORDER) == 3000);
+    CHECK(LaunchSettleMs(true, 0, 0) == 3000);
+    CHECK(LaunchSettleMs(true, 4711, WS_OVERLAPPEDWINDOW) == 3000);
+    CHECK(LaunchSettleMs(false, 0, WS_OVERLAPPEDWINDOW) == 3000);
+    CHECK(LaunchSettleMs(false, 4711, WS_OVERLAPPEDWINDOW) == 3000);
 
     // Asked again for an application whose administrator prompt is still up:
     // answered at once, not started again behind it. Any other application,

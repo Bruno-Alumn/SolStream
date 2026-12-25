@@ -1639,8 +1639,9 @@ bool MediaSession::Start(const unsigned char* okm, const MediaConfig& config,
     // with them, each waited its turn behind a game or a build on every core,
     // and the picture stood still while the application ran on: with one busy
     // process a core, 30 fps became 8, and with three, 1 to 2; ahead of them
-    // it stays 30. Measured with the software encoder, as busy_pc in
-    // tests/stream/stream_test.py does. The multimedia scheduler, which the
+    // it stays 30. Measured with the software encoder, which runs on the
+    // capture thread, as busy_pc in tests/stream/stream_test.py does; a
+    // hardware one is fed on a Media Foundation thread this does not raise. The multimedia scheduler, which the
     // sound's thread uses, was tried and helped little: 13 and 2 fps.
     const auto ahead = [](auto loop) {
         return std::thread([loop] {

@@ -119,6 +119,7 @@ final class StatusCardTests: XCTestCase {
                     let frame = label.convert(label.bounds, to: view)
                     XCTAssertTrue(view.bounds.insetBy(dx: 8, dy: 8).contains(frame),
                                   "\(label.stringValue) at \(frame) in \(size)")
+                    XCTAssertGreaterThanOrEqual(frame.height, 14, "a sliver of \(label.stringValue) in \(size)")
                 }
             }
         }

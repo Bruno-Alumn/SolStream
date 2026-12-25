@@ -696,6 +696,54 @@ final class ClipboardBridgeTests: XCTestCase {
         XCTAssertEqual(fake.writes, [])
     }
 
+    /// When the picture cannot go, the address does, as it always did: one
+    /// that is no picture after all, one too big, and one the PC will not
+    /// take, after it was tried twice.
+    func testTheAddressGoesWhenThePictureCannot() {
+        let address = "https://example.com/cat.png"
+        func copy(_ data: Data, as type: NSPasteboard.PasteboardType) {
+            pasteboard.clearContents()
+            pasteboard.setData(data, forType: type)
+            pasteboard.setString(address, forType: .URL)
+            pasteboard.setString(address, forType: .string)
+        }
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copy(blankPNG(width: 8000, height: 5000), as: .png)
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes, [address])
+        XCTAssertTrue(fake.imageWrites.isEmpty)
+        fake.answerWrite(sequence: 3)
+        settle()
+
+        // Something else between: the same text twice running goes once.
+        copyOnTheMac("other")
+        bridge.syncNow()
+        fake.answerWrite(sequence: 4)
+        settle()
+        copy(Data([1, 2, 3]), as: .tiff)
+        bridge.syncNow()
+        waitUntil("the address went") { self.fake.writes.count == 3 }
+        XCTAssertEqual(fake.writes.last, address)
+        fake.answerWrite(sequence: 5)
+        settle()
+
+        copyOnTheMac("other")
+        bridge.syncNow()
+        fake.answerWrite(sequence: 6)
+        settle()
+        copy(png(), as: .png)
+        bridge.syncNow()
+        for sent in 1...2 {
+            waitUntil("the picture went \(sent)") { self.bridge.syncNow(); return self.fake.imageWrites.count == sent }
+            fake.answerImageWrite(sequence: nil)
+            settle()
+        }
+        waitUntil("the address went") { self.bridge.syncNow(); return self.fake.writes.count == 5 }
+        XCTAssertEqual(fake.writes.last, address)
+        XCTAssertEqual(fake.imageWrites.count, 2)
+    }
+
     func testWhatCountsAsAPicturesAddress() {
         func isPicture(_ text: String?, link: String? = nil, picture: Bool = true) -> Bool {
             pasteboard.clearContents()
@@ -706,7 +754,15 @@ final class ClipboardBridgeTests: XCTestCase {
         }
         XCTAssertTrue(isPicture("https://example.com/cat.png", link: "https://example.com/cat.png"))
         XCTAssertTrue(isPicture("https://example.com/né.png", link: "https://example.com/n%C3%A9.png"))
-        XCTAssertTrue(isPicture("data:image/png;base64,AAAA"))
+        XCTAssertTrue(isPicture("data:image/png;base64,AAAA", link: "data:image/png;base64,AAAA"))
+        // No link: an address in a spreadsheet's cell, with a picture of it.
+        XCTAssertFalse(isPicture("https://example.com/cat.png"))
+        pasteboard.clearContents()
+        pasteboard.setData(png(), forType: .png)
+        for type in [NSPasteboard.PasteboardType.URL, .string, .tabularText] {
+            pasteboard.setString("https://example.com/", forType: type)
+        }
+        XCTAssertFalse(ClipboardBridge.isPictureWithItsAddress(pasteboard))
         // Words, with or without an address among them, are a selection.
         XCTAssertFalse(isPicture("A cat: https://example.com/cat.png"))
         XCTAssertFalse(isPicture("cat"))

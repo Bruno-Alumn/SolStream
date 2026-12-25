@@ -2246,6 +2246,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
             NSApp.changeWindowsItem(window, title: appTitle, filename: false)
         }
         if window.subtitle != shown.subtitle { window.subtitle = shown.subtitle }
+        // VoiceOver reads the title bar's words otherwise, cut as they are.
+        window.setAccessibilityTitle(warning.isEmpty || appTitle.isEmpty ? appTitle + warning
+                                     : "\(appTitle) – \(warning)")
     }
 
     /// The width of the quality pill's place at the end of the title bar, and
@@ -2257,22 +2260,27 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// and the subtitle what is left, so behind a long title -- a web page's --
     /// a warning was cut away whole, with nothing to say it was there. The
     /// title is cut instead; and in a window too narrow for both, the warning
-    /// takes its place.
+    /// takes its place, cut itself if it must be: AppKit would run it on under
+    /// the quality pill.
     static func titleBar(title: String, warning: String, room: CGFloat,
                          width: (String) -> CGFloat) -> (title: String, subtitle: String) {
         guard !warning.isEmpty else { return (title, "") }
         let left = room - width(" – " + warning)
         if width(title) <= left { return (title, warning) }
-        guard left >= leastTitle else { return (warning, "") }
-        // The longest start of it that fits with its ellipsis.
-        let letters = Array(title)
+        guard left >= leastTitle else { return (cut(warning, to: room, width: width), "") }
+        return (cut(title, to: left, width: width), warning)
+    }
+
+    /// The longest start of `text` that fits in `room`, with its ellipsis.
+    private static func cut(_ text: String, to room: CGFloat, width: (String) -> CGFloat) -> String {
+        if width(text) <= room { return text }
+        let letters = Array(text)
         var fits = 0, over = letters.count
         while over - fits > 1 {
             let middle = (fits + over) / 2
-            if width(String(letters[..<middle]) + "…") <= left { fits = middle } else { over = middle }
+            if width(String(letters[..<middle]) + "…") <= room { fits = middle } else { over = middle }
         }
-        let start = String(letters[..<fits]).trimmingCharacters(in: .whitespaces)
-        return (start + "…", warning)
+        return String(letters[..<fits]).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     /// Less of a title than this says nothing: about five letters.

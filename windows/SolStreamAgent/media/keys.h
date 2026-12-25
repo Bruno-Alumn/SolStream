@@ -250,8 +250,8 @@ void BuildCapsLockToggle(INPUT out[2]);
 // The host applies an event the first time any copy of it arrives, whatever
 // came before, so two datagrams that swap places on the way -- a Wi-Fi roam,
 // a relay switch -- can put a key's events in the wrong order. The Mac carries
-// a release for up to five seconds while the PC has not acknowledged it, and
-// stops as soon as the key is pressed again; a datagram from before that press
+// the last event of each key, a release say, for up to five seconds while the PC
+// has not acknowledged it, and stops soon after the next one; a datagram from before that press
 // arriving after it let go of the key the hand had gone back to. So each key
 // and button keeps the sequence of its newest event applied, and an older one
 // for the same key or button is passed over: it has been overtaken.

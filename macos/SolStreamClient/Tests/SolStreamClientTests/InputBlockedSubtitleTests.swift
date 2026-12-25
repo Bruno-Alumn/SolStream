@@ -85,6 +85,8 @@ final class InputBlockedSubtitleTests: XCTestCase {
         // Too narrow for both: the warning alone, where the title was.
         XCTAssertTrue(shown(page, warning, room: 60) == (warning, ""))
         XCTAssertTrue(shown("", warning, room: 200) == ("", warning))
+        // Too narrow for that too: cut, rather than run under the pill.
+        XCTAssertTrue(shown(page, warning, room: 20) == ("⚠ Typing goes to Fi…", ""))
     }
 
     func testThePushIsUnderstoodAndSkippable() {

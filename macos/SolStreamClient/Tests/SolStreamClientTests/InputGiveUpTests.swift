@@ -20,6 +20,15 @@ final class InputGiveUpTests: XCTestCase {
 
     private func seqs(_ events: [(seq: UInt32, blob: Data)]) -> [UInt32] { events.map(\.seq) }
 
+    private func owed(_ events: [(seq: UInt32, blob: Data)]) -> [UInt32] {
+        SMTInput.stillOwed(events).sorted().map { events[$0].seq }
+    }
+
+    private func needs(_ seq: UInt32, _ events: [(seq: UInt32, blob: Data)]) -> [UInt32] {
+        SMTInput.withNeeds([events.firstIndex { $0.seq == seq }!], in: events)
+            .sorted().map { events[$0].seq }.filter { $0 != seq }
+    }
+
     func testWhatAnEventHolds() {
         XCTAssertEqual(SMTInput.holdTarget(of: wDown)?.releases, false)
         XCTAssertEqual(SMTInput.holdTarget(of: wUp)?.releases, true)
@@ -50,28 +59,51 @@ final class InputGiveUpTests: XCTestCase {
         let events: [(seq: UInt32, blob: Data)] = [
             (1, leftDown), (2, wDown), (3, move), (4, wUp), (5, aDown), (6, leftUp),
         ]
-        XCTAssertEqual(seqs(SMTInput.stillOwed(events)), [4, 5, 6])
+        XCTAssertEqual(owed(events), [4, 5, 6])
     }
 
     /// A release with a newer press of the same key after it is not owed: sent
     /// late, it would let go of a key the hand is holding.
     func testAReleaseSupersededByAPressIsNotKept() {
         let events: [(seq: UInt32, blob: Data)] = [(1, wUp), (2, wDown)]
-        XCTAssertEqual(seqs(SMTInput.stillOwed(events)), [2])
+        XCTAssertEqual(owed(events), [2])
         let again: [(seq: UInt32, blob: Data)] = [(1, wUp), (2, wDown), (3, wUp)]
-        XCTAssertEqual(seqs(SMTInput.stillOwed(again)), [3])
+        XCTAssertEqual(owed(again), [3])
     }
 
-    /// With a button goes the place the pointer was sent to last before it,
-    /// and only that one. A key acts where the keyboard is, and takes none.
-    func testAButtonTakesThePointersPlaceWithIt() {
+    /// Where the pointer was last put is owed as well, until it moves by
+    /// steps: then no event says where it is.
+    func testThePointersLastPlaceIsOwed() {
+        let events: [(seq: UInt32, blob: Data)] = [(1, point(1)), (2, leftDown), (3, point(2)), (4, wDown)]
+        XCTAssertEqual(owed(events), [2, 3, 4])
+        XCTAssertEqual(owed(events + [(5, move)]), [2, 4])
+    }
+
+    /// A button needs the place it was pressed or let go of at, and only that
+    /// one.
+    func testAButtonNeedsItsPlace() {
         let events: [(seq: UInt32, blob: Data)] = [
             (1, point(1)), (2, point(2)), (3, leftDown), (4, point(3)), (5, point(4)), (6, wDown),
+            (7, wUp), (8, leftUp), (9, point(5)), (10, move), (11, leftDown),
         ]
-        XCTAssertEqual(seqs(SMTInput.stillOwed(events)), [2, 3, 6])
-        XCTAssertEqual(seqs(SMTInput.stillOwed(events + [(7, leftUp), (8, point(5))])), [5, 6, 7])
-        XCTAssertEqual(seqs(SMTInput.saidOnce(events + [(7, leftUp), (8, point(5))])), [2, 3, 5, 6, 7])
-        XCTAssertEqual(seqs(SMTInput.stillOwed([(3, leftDown)])), [3], "the host has the place")
+        XCTAssertEqual(needs(3, events), [2])
+        XCTAssertEqual(needs(8, events), [5])
+        XCTAssertEqual(needs(6, events), [2, 3], "the button down with it, and that one's place")
+        XCTAssertEqual(needs(9, events), [])
+        XCTAssertEqual(needs(11, events), [], "moved by steps since: nothing says where it was")
+        XCTAssertEqual(needs(3, [(3, leftDown)]), [], "the host has the place")
+    }
+
+    /// A key, a scroll or text needs every key that was down with it; a key
+    /// let go of, and a move, need nothing.
+    func testAKeyNeedsWhatWasDownWithIt() {
+        let events: [(seq: UInt32, blob: Data)] = [
+            (1, wDown), (2, aDown), (3, SMTInput.scroll(amount: 120)), (4, wUp), (5, aUp),
+            (6, SMTInput.text("a")[0]), (7, move),
+        ]
+        XCTAssertEqual(needs(2, events), [1])
+        XCTAssertEqual(needs(3, events), [1, 2])
+        for seq in UInt32(4)...7 { XCTAssertEqual(needs(seq, events), []) }
     }
 
     /// Kept, and repeated, for five seconds from when each was first kept,
@@ -201,6 +233,7 @@ final class InputGiveUpTests: XCTestCase {
         for n in 1...40 {
             let batch = sender.send(point(2 + n), at: UInt64(n) * 10_000_000)
             XCTAssertEqual(batch.filter { $0 <= 3 }, n <= 5 ? [1, 2, 3] : [2, 3], "move \(n)")
+            XCTAssertEqual(batch.last, UInt32(3 + n))
         }
         // Let go of: how the button stands now is the release, at its place.
         let batch = sender.send(leftUp, at: 41 * 10_000_000)
@@ -223,6 +256,121 @@ final class InputGiveUpTests: XCTestCase {
         // Later than that it is not clicked: only that the button is up.
         let late = sender.send(point(20), at: MediaClient.saidNanos + 12 * 8_000_000)
         XCTAssertEqual(late.prefix(3), [1, 3, 9])
+    }
+
+    /// ⌘ held while the mouse moves on, then C tapped and ⌘ let go of, all in
+    /// one gap: ⌘'s press goes for as long as C's does, though it fell behind
+    /// long before and is out of the tail. Without it the PC typed a c over
+    /// what was to be copied.
+    func testAKeyNeverGoesWithoutWhatWasHeldUnderIt() {
+        var sender = Sender()
+        let control = { SMTInput.scanKey(code: 0x1D, pressed: $0, modifiers: []) }
+        let step: UInt64 = 10_000_000
+        _ = sender.send(control(true), at: 0)
+        for n in 1...40 { _ = sender.send(move, at: UInt64(n) * step) }
+        for (n, blob) in [aDown, aUp, control(false)].enumerated() {
+            _ = sender.send(blob, at: UInt64(41 + n) * step)
+        }
+        var with = 0
+        for n in 44...100 {
+            let batch = sender.send(move, at: UInt64(n) * step)
+            XCTAssertEqual(batch.contains(42), batch.contains(1), "at \(n * 10) ms")
+            XCTAssertTrue(batch.contains(44), "⌘ is up")
+            with += batch.contains(42) ? 1 : 0
+        }
+        XCTAssertGreaterThan(with, 25, "for some 300 ms")
+        XCTAssertLessThan(with, 45)
+    }
+
+    /// Anything, in any gap: the datagrams of the first part of it are lost,
+    /// and what the PC then makes of the rest is held against what was done
+    /// here. Every key, button, scroll and text it takes has under it the keys
+    /// that were down here, and every button is at its own place.
+    func testWhatArrivesAfterAGapMeansWhatItDid() {
+        struct Dice: RandomNumberGenerator {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                return (state >> 33) ^ (state << 29)
+            }
+        }
+        struct Truth { var down: Set<UInt32>; var place: Data? }
+        let ms: UInt64 = 1_000_000
+        var taken = 0
+        for seed in 1...120 as ClosedRange<UInt64> {
+            var dice = Dice(state: seed)
+            var sender = Sender()
+            var truths: [UInt32: Truth] = [:], sent: [UInt32: Data] = [:]
+            var truth = Truth(down: [], place: nil)
+            // The PC: what it has applied, what is down there, where its
+            // pointer is, and the newest event applied for each key.
+            var applied: Set<UInt32> = [], host = Truth(down: [], place: nil), order: [UInt32: UInt32] = [:]
+            func arrive(_ batch: [UInt32]) {
+                for seq in batch where applied.insert(seq).inserted {
+                    let blob = sent[seq]!, was = truths[seq]!
+                    let hold = SMTInput.holdTarget(of: blob)
+                    if let hold {
+                        guard seq > order[hold.target] ?? 0 else { continue }
+                        order[hold.target] = seq
+                    }
+                    let isButton = blob.first == SMTInput.Kind.button.rawValue
+                    if blob.first == SMTInput.Kind.mouseAbs.rawValue { host.place = blob }
+                    if hold?.releases == false || isButton || SMTInput.isSaidOnce(blob) && hold == nil
+                        || blob.first == SMTInput.Kind.scrollV.rawValue {
+                        XCTAssertTrue(was.down.subtracting([hold?.target ?? 0]).isSubset(of: host.down),
+                                      "seed \(seed): \(seq) came without a key held under it")
+                        taken += 1
+                    }
+                    if isButton { XCTAssertEqual(host.place, was.place, "seed \(seed): \(seq) elsewhere") }
+                    if let hold {
+                        if hold.releases { host.down.remove(hold.target) } else { host.down.insert(hold.target) }
+                    }
+                }
+            }
+            let gapEnds = UInt64.random(in: 20...900, using: &dice) * ms
+            let every = UInt64.random(in: 2...30, using: &dice) * ms
+            var now: UInt64 = 0, lastSent: UInt64 = 0, tick = 0, x = 0
+            while now < gapEnds + 200 * ms {
+                now += every
+                // The repeat timer's datagrams between, every ten ms.
+                while UInt64(tick + 1) * 10 * ms < now {
+                    tick += 1
+                    let at = UInt64(tick) * 10 * ms
+                    let step = MediaClient.repeatStep(
+                        sender.unacked, inputAck: 0, sinceSentMs: Double(at &- lastSent) / 1e6,
+                        keptSince: sender.keptSince, tick: tick, now: at)
+                    (sender.unacked, sender.keptSince) = (step.unacked, step.keptSince)
+                    if at >= gapEnds { arrive(step.repeats.map(\.seq)) }
+                }
+                if Int.random(in: 0..<60, using: &dice) == 0 { now += 350 * ms }
+                let blob: Data
+                switch Int.random(in: 0..<20, using: &dice) {
+                case 0...2:
+                    let key = UInt16([0x1D, 0x2A, 0x2E, 0x11].randomElement(using: &dice)!)
+                    let target = SMTInput.holdTarget(
+                        of: SMTInput.scanKey(code: key, pressed: true, modifiers: []))!.target
+                    blob = SMTInput.scanKey(code: key, pressed: !truth.down.contains(target), modifiers: [])
+                case 3:
+                    let target = SMTInput.holdTarget(of: leftDown)!.target
+                    blob = SMTInput.mouseButton(.left, pressed: !truth.down.contains(target))
+                case 4: blob = SMTInput.scroll(amount: 120)
+                case 5: blob = SMTInput.text("é")[0]
+                default: x += 1; blob = point(x)
+                }
+                let seq = sender.nextSeq
+                (sent[seq], truths[seq]) = (blob, truth)
+                if let hold = SMTInput.holdTarget(of: blob) {
+                    if hold.releases { truth.down.remove(hold.target) } else { truth.down.insert(hold.target) }
+                } else if blob.first == SMTInput.Kind.mouseAbs.rawValue { truth.place = blob }
+                let batch = sender.send(blob, at: now)
+                lastSent = now
+                if now >= gapEnds { arrive(batch) }
+            }
+            // And at the end the PC stands as this Mac does.
+            XCTAssertEqual(host.down, truth.down, "seed \(seed)")
+            XCTAssertEqual(host.place, truth.place, "seed \(seed)")
+        }
+        XCTAssertGreaterThan(taken, 500, "too little arrived to say")
     }
 
     /// Typed text is said once too, and no key press makes up for it.
@@ -335,10 +483,11 @@ final class InputGiveUpTests: XCTestCase {
     }
 
     /// A button still held when the host stops answering is sent on, at the
-    /// place it was pressed: a drag begun in a Wi-Fi roam.
+    /// place it was pressed, and so is where the pointer is now: a drag begun
+    /// in a Wi-Fi roam.
     func testAHeldPressSurvivesTheGiveUp() {
         let result = run([(1, point(1)), (2, leftDown), (3, point(2))], ticks: 1...10, sinceSentMs: 301)
-        XCTAssertEqual(result.sentOn, [10: [1, 2]])
+        XCTAssertEqual(result.sentOn, [10: [1, 2, 3]])
     }
 
     /// Every release kept past the give-up is sent, not the newest eight of

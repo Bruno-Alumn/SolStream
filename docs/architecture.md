@@ -159,8 +159,9 @@ for, within limits worked out from the round trip, or with an older host closed
 25 ms after its LAST fragment; VideoToolbox for decode, AudioToolbox for Opus and AudioUnit for
 playback, and a 10 ms timer that
 repeats unacknowledged input: the newest events until the host's ack covers
-them or 300 ms pass with nothing new, and the last event of each key and button,
-with the pointer's place before a button's, for up to five seconds.
+them or 300 ms pass with nothing new, and how each key, each button and the
+pointer now stand for up to five seconds; nothing goes without the keys that were
+down with it, or a button without its place.
 
 ## Discovery — UDP 47629
 
@@ -193,7 +194,7 @@ and crops, which is what lets several windows share one encoder.
 | Sustained frame rate | **49 fps at 3600×2338**, capture-bound; the encoder and transport kept up with all of it |
 | Swap-chain applications | WGC sees them, per-window and per-display alike — not black rectangles |
 | A whole stream, on every change to the host | `tests/stream/stream_test.py`, on CI's Windows Server 2022: software H.264 at 1024×768, no sound |
-| A PC with every core busy | The same test and encoder, two busy processes a core: 30 of 30 fps with the picture's threads ahead of ordinary ones. Level with them, as they were until 2.4.0, 8 fps at one a core and 1 to 2 at three. A PC with a hardware encoder has less of its own to do, and what a saturated **graphics card** does is untested |
+| A PC with every core busy | The same test and encoder, two busy processes a core: 30 of 30 fps with the picture's threads ahead of ordinary ones. Level with them, as they were until 2.4.0, 8 fps at one a core and 1 to 2 at three. Not every thread is ahead: a hardware encoder is fed on one of Windows' own, at normal priority, as each captured picture is handed over. **A hardware encoder on a busy PC, and a saturated graphics card, are untested** |
 | The packaged Mac app's end of a stream, on every change to the app | `tests/stream/mac_stream_test.py`, on CI's macOS runner, against a stand-in for the PC written from these documents: the token and the sealed channel, the picture on its screen, the pointer, lost fragments mended by a PC that sends them again and by a keyframe from one that does not, a dropped connection taken back, and the network gone for four seconds and for nine. A stand-in is not a PC: a real encoder and its timing, a real network, and the two real ends together are **not covered**, nor is what the sound is like |
 | The Windows windows, through a screen reader's interfaces | `tests/windows/access_test.py`, on the same runner: every control by name, role and state, and what is announced. What Narrator and NVDA say aloud is **untested** |
 | Behaviour under loss | sending lost video again is exercised by the stream test, which loses a tenth of it on purpose, and in simulation (`docs/transport-smt1.md`). On a real lossy link it is **unmeasured** |

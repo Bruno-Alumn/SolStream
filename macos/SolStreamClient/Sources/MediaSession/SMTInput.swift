@@ -183,55 +183,80 @@ public enum SMTInput {
         }
     }
 
-    /// The events that say how each key and button now stands: the last one
-    /// for each, a press the hand is still holding as much as a release, and
-    /// with a button's the pointer's place before it.
+    /// The events that say how things now stand, as indices: the last one for
+    /// each key and button, a press the hand is still holding as much as a
+    /// release, and where the pointer was last put.
     ///
     /// What must outlive the moment MediaClient stops repeating a host that
-    /// is not acknowledging. Everything else can go: a move or a scroll is
-    /// stale by then. But a release dropped there was a key or button held on
-    /// the PC with nothing left anywhere to let it go -- let go of W during a
-    /// Wi-Fi roam and the character walked on until W was pressed again. And a
-    /// press dropped was a drag that never started, or a Shift-click that
-    /// arrived as a click. Only the last event for each, so an old release can
-    /// never arrive after a newer press of the same key and let go of a key
-    /// the hand is holding. `events` must be in sequence order.
-    static func stillOwed(_ events: [(seq: UInt32, blob: Data)])
-        -> [(seq: UInt32, blob: Data)] {
+    /// is not acknowledging. Everything else can go: a step of the mouse or a
+    /// scroll is stale by then. But a release dropped there was a key or
+    /// button held on the PC with nothing left anywhere to let it go -- let go
+    /// of W during a Wi-Fi roam and the character walked on until W was
+    /// pressed again. And a press dropped was a drag that never started. Only
+    /// the last event for each, so an old release can never arrive after a
+    /// newer press of the same key and let go of a key the hand is holding.
+    /// `events` must be in sequence order.
+    static func stillOwed(_ events: [(seq: UInt32, blob: Data)]) -> Set<Int> {
         var last: [UInt32: Int] = [:]
-        for (index, event) in events.enumerated() {
-            if let hold = holdTarget(of: event.blob) { last[hold.target] = index }
-        }
-        return withPlaces(Set(last.values), in: events).map { events[$0] }
-    }
-
-    /// The events that each say something of their own, places included: a
-    /// key, a button, typed text. Not a move or a scroll, of which a later one
-    /// makes up for one lost.
-    static func saidOnce(_ events: [(seq: UInt32, blob: Data)])
-        -> [(seq: UInt32, blob: Data)] {
-        let said = events.indices.filter { index in
-            let blob = events[index].blob
-            return holdTarget(of: blob) != nil || blob.first == Kind.text.rawValue
-        }
-        return withPlaces(Set(said), in: events).map { events[$0] }
-    }
-
-    /// `chosen`, and for each button among them the pointer position sent
-    /// last before it. A button acts where the PC's pointer is, and when what
-    /// was lost took the moves with it, that is where the pointer was before
-    /// the loss: the click would land on something else.
-    private static func withPlaces(_ chosen: Set<Int>,
-                                   in events: [(seq: UInt32, blob: Data)]) -> [Int] {
-        var all = chosen
         var place: Int?
         for (index, event) in events.enumerated() {
-            if event.blob.first == Kind.mouseAbs.rawValue { place = index }
-            if let place, event.blob.first == Kind.button.rawValue, chosen.contains(index) {
-                all.insert(place)
-            }
+            if let hold = holdTarget(of: event.blob) { last[hold.target] = index }
+            place = placeAfter(event.blob, at: index, was: place)
         }
-        return all.sorted()
+        return Set(last.values).union([place].compactMap { $0 })
+    }
+
+    /// Whether an event says something of its own: a key, a button, typed
+    /// text. Not a move or a scroll, of which a later one makes up for one
+    /// lost.
+    static func isSaidOnce(_ event: Data) -> Bool {
+        holdTarget(of: event) != nil || event.first == Kind.text.rawValue
+    }
+
+    /// `chosen`, and what each of them needs before it to mean what it did.
+    ///
+    /// A key, a scroll, a button or text needs every key and button that was
+    /// down when it was sent: C without the Control before it types a letter
+    /// over what was selected, and a Shift-click is a click. A button needs
+    /// the pointer's place too. It acts where the PC's pointer is, and when
+    /// what was lost took the moves with it, that is where the pointer was
+    /// before the loss: the click would land on something else.
+    static func withNeeds(_ chosen: Set<Int>,
+                          in events: [(seq: UInt32, blob: Data)]) -> Set<Int> {
+        var down: [UInt32: Int] = [:]
+        var place: Int?
+        var needs = [[Int]](repeating: [], count: events.count)
+        for (index, event) in events.enumerated() {
+            let hold = holdTarget(of: event.blob)
+            let kind = event.blob.first.flatMap(Kind.init(rawValue:))
+            if let hold { down[hold.target] = nil }
+            // A key let go of needs nothing: it is up whatever else is down.
+            // A button let go of drops what it was dragging, which Control
+            // held makes a copy.
+            if kind == .button || kind == .text || kind == .scrollV || kind == .scrollH
+                || hold?.releases == false {
+                needs[index] = Array(down.values)
+            }
+            if kind == .button, let place { needs[index].append(place) }
+            if let hold, !hold.releases { down[hold.target] = index }
+            place = placeAfter(event.blob, at: index, was: place)
+        }
+        // From the last: what one needs comes before it, and has needs too.
+        var all = chosen
+        for index in events.indices.reversed() where all.contains(index) {
+            all.formUnion(needs[index])
+        }
+        return all
+    }
+
+    /// Which event put the pointer where it is, after `event`. None once it
+    /// has moved by steps: no event says where it is then.
+    private static func placeAfter(_ event: Data, at index: Int, was place: Int?) -> Int? {
+        switch event.first.flatMap(Kind.init(rawValue:)) {
+        case .mouseAbs: return index
+        case .mouseRel: return nil
+        default: return place
+        }
     }
 
     /// Characters no keycode can express, as UTF-16 code units.
