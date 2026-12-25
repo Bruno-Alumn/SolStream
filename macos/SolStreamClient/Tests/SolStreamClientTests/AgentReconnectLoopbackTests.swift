@@ -1083,6 +1083,55 @@ final class AgentReconnectLoopbackTests: XCTestCase {
 
     // MARK: - Focus
 
+    /// With the backoff grown long, a network that comes back is tried at once
+    /// -- but one that was there all along calls no backoff off.
+    func testANetworkThatComesBackEndsTheBackoff() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 0.2)
+            connection.close()
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let lock = NSLock()
+        var tell: ((Bool) -> Void)?, stopped = 0
+        agent.watchPath = { queue, told in
+            lock.withLock { tell = { up in queue.async { told(up) } } }
+            queue.async { told(true) }      // as it starts: what there is now
+            return { lock.withLock { stopped += 1 } }
+        }
+        connectAndWaitForGreeting(agent)
+        XCTAssertFalse(agent.isReconnecting)
+        // Closed after its greeting, and nothing there after that.
+        host.stop()
+        var tries = 0
+        agent.onState = { if case .connecting = $0 { tries += 1 } }
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        wait(5) { agent.isReconnecting && lock.withLock { tell != nil } }
+        XCTAssertTrue(agent.isReconnecting)
+        // Two seconds between tries, at the quickest: no try comes at once.
+        let quiet = tries
+        lock.withLock { tell }?(true)
+        wait(0.5) { tries > quiet + 1 }
+        XCTAssertLessThanOrEqual(tries, quiet + 1, "called off a backoff for a network never gone")
+        wait(5) { tries > quiet + 1 }
+        // That try has failed, and the next is two seconds off.
+        wait(0.3) { false }
+        let before = tries
+        lock.withLock { tell }?(false)
+        lock.withLock { tell }?(true)
+        let asked = Date()
+        wait(5) { tries > before }
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 1.4, "waited its backoff out")
+        agent.disconnect()
+        wait(5) { lock.withLock { stopped > 0 } }
+        XCTAssertGreaterThan(lock.withLock { stopped }, 0, "still watched after leaving")
+    }
+
     /// The connection goes in the middle of a drop's second file: both are on
     /// the PC once it is back, the first sent once, and on its clipboard.
     @MainActor
