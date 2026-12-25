@@ -151,6 +151,13 @@ void RememberOwed(std::vector<OwedWindow>& owed, const OwedWindow& entry);
 /// claim it until FinishRestore clears that ownership.
 bool RestoreInProgress(const std::vector<uint64_t>& restoring, uint64_t window);
 
+/// Whether this window will be put back without anyone else's help: a restore
+/// has hold of it, or it is owed one and `pending` says another try is due. A
+/// debt nobody will try again to settle is no reason to leave a window where
+/// it cannot be seen.
+bool RestoreToCome(const std::vector<OwedWindow>& owed, const std::vector<uint64_t>& restoring,
+                   uint64_t window, bool pending);
+
 /// How long a `lock` or `topmost` waits for an older restore of the same window
 /// to finish, and how often it looks.
 ///

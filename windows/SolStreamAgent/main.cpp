@@ -2320,6 +2320,9 @@ std::vector<uint64_t> g_restoring_windows;
 /// and how many tries since the debt last grew; see ScheduleOwedRetry. Same lock.
 ULONGLONG g_owed_retry_at = 0;
 int g_owed_retries = 0;
+/// Releases whose windows are still being given back, from the slots' emptying
+/// to the last of them. Same lock.
+int g_release_passes = 0;
 /// A pass over g_left_behind is under way, at startup or on a retry; one at a
 /// time.
 std::atomic<bool> g_owed_pass_running{false};
@@ -4046,6 +4049,22 @@ BOOL CALLBACK StrandedProc(HWND window, LPARAM param) {
     return TRUE;
 }
 
+/// Whether a window on the capture display is about to be put back by itself.
+///
+/// A stream that ends lets go of its windows first and gives them back one by
+/// one, and until its turn each looks stranded. Carried off here meanwhile, one
+/// ended up in the middle of the main monitor and not where it had been, with
+/// nothing to put that right.
+bool RestoreToCome(HWND window) {
+    const uint64_t id = IdFromWindow(window);
+    EnterCriticalSection(&g_lock_cs);
+    const bool to_come = solstream::RestoreToCome(
+        g_left_behind, g_restoring_windows, id,
+        g_release_passes > 0 || g_owed_retry_at != 0 || g_owed_pass_running.load());
+    LeaveCriticalSection(&g_lock_cs);
+    return to_come;
+}
+
 /// Carry anything that is not ours off the capture display and onto a monitor.
 ///
 /// The capture display has no panel. SolStream created it so that a streamed
@@ -4087,8 +4106,11 @@ void RescueStrandedWindows() {
     EnumWindows(StrandedProc, reinterpret_cast<LPARAM>(&search));
 
     for (HWND window : search.found) {
+        // Asked in this order: given back since it was found, it is owed
+        // nothing any more, and is where it belongs.
         RECT rect{};
-        if (!GetWindowRect(window, &rect)) {
+        if (RestoreToCome(window) || !GetWindowRect(window, &rect)
+            || !solstream::MiddleInside(rect, search.capture)) {
             continue;
         }
         const LONG width = rect.right - rect.left;
@@ -5147,6 +5169,9 @@ std::vector<WindowLock> TakeSlotsForRestore(HWND window = nullptr) {
         released.push_back(g_locks[i]);
         g_locks[i] = WindowLock{};
     }
+    if (!released.empty()) {
+        ++g_release_passes;    // until RestoreReleasedSlots, which every caller goes on to
+    }
     LeaveCriticalSection(&g_lock_cs);
     return released;
 }
@@ -5207,7 +5232,12 @@ void RestoreReleasedSlots(const std::vector<WindowLock>& released) {
         WaitForWatcher(saved.window);
         RestoreMarkedWindow(saved);
     }
+    // The retry first: between the two a window still owed would look like one
+    // nobody is coming back for.
     ScheduleOwedRetry(true);
+    EnterCriticalSection(&g_lock_cs);
+    --g_release_passes;
+    LeaveCriticalSection(&g_lock_cs);
 }
 
 void UnlockWindow(HWND window) {

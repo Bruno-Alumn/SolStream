@@ -175,6 +175,21 @@ bool RestoreInProgress(const std::vector<uint64_t>& restoring, uint64_t window) 
     return false;
 }
 
+bool RestoreToCome(const std::vector<OwedWindow>& owed, const std::vector<uint64_t>& restoring,
+                   uint64_t window, bool pending) {
+    if (RestoreInProgress(restoring, window)) {
+        return true;
+    }
+    if (pending) {
+        for (const OwedWindow& entry : owed) {
+            if (entry.window == window) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool WaitWhileBusy(const std::function<bool()>& busy,
                    const std::function<uint64_t()>& now,
                    const std::function<void(uint32_t)>& sleep,
