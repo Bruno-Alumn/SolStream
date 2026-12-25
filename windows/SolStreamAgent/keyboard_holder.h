@@ -62,24 +62,27 @@ enum class KeyboardGoes {
 };
 
 /// A window of the streamed app's process that Windows would list as one of its
-/// own -- a second browser window, not a menu or a dialog without an owner --
-/// is not the one the Mac shows, and gets the typing all the same. The desktop
-/// and the taskbar are Explorer's, and typing there is lost whichever Explorer
+/// own -- a second browser window, not a menu -- is not the one the Mac shows,
+/// and gets the typing all the same. Nor is a dialog without an owner, which
+/// opens under the streamed window, as that is kept on top -- unless the dialog
+/// is on top too, and so in the Mac's picture to be typed into. The desktop and
+/// the taskbar are Explorer's, and typing there is lost whichever Explorer
 /// window is streamed.
 ///
 /// @param belongs      it is a streamed window, or is owned by one
 /// @param shell        it is one of Windows' own places
 /// @param same_process its process is a streamed window's
 /// @param stands_alone it, or what owns it, is an application window
+/// @param in_picture   it is always on top, in the middle of a streamed window
 inline KeyboardGoes WhereKeyboardGoes(bool belongs, bool shell, bool same_process,
-                                      bool stands_alone) {
+                                      bool stands_alone, bool in_picture) {
     if (belongs) {
         return KeyboardGoes::ToStream;
     }
     if (shell || !same_process) {
         return KeyboardGoes::ToAnotherApp;
     }
-    return stands_alone ? KeyboardGoes::ToSameApp : KeyboardGoes::ToStream;
+    return stands_alone && !in_picture ? KeyboardGoes::ToSameApp : KeyboardGoes::ToStream;
 }
 
 /// Windows' own places that hold the keyboard, in words: their windows have no

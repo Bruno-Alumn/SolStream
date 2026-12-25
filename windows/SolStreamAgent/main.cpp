@@ -4154,15 +4154,23 @@ solstream::KeyboardGoes KeyboardGoesTo(HWND window) {
     }
     DWORD pid = 0;
     GetWindowThreadProcessId(window, &pid);
+    RECT frame{};
+    const bool topmost = (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0
+        && GetWindowRect(window, &frame);
     bool same = false;
+    bool in_picture = false;
     EnterCriticalSection(&g_lock_cs);
     for (int i = 0; i < kMaxLocks; ++i) {
-        same = same || (pid != 0 && g_locks[i].active && g_locks[i].pid == pid);
+        if (pid != 0 && g_locks[i].active && g_locks[i].pid == pid) {
+            same = true;
+            in_picture = in_picture
+                || (topmost && solstream::MiddleInside(frame, g_locks[i].desired));
+        }
     }
     LeaveCriticalSection(&g_lock_cs);
     return solstream::WhereKeyboardGoes(
         belongs, !solstream::ShellPlace(WindowClassForLog(window)).empty(), same,
-        same && IsUserWindow(top));
+        same && IsUserWindow(top), in_picture);
 }
 
 /// Tell the Mac when its typing goes to another app on this PC, and when it no
