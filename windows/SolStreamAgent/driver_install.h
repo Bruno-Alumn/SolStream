@@ -55,10 +55,14 @@ enum class DriverState {
     Missing,         ///< no device of it at all: setup may install one
     Ready,           ///< present and running
     RestartPending,  ///< installed, and Windows starts it once the PC restarts
-    Off,             ///< present and switched off in Device Manager -- left alone
-    Failing,         ///< present and switched on, and it didn't start -- left alone
+    Off,             ///< present and switched off in Device Manager
+    Failing,         ///< present and switched on, and it didn't start
 };
 DriverState CurrentDriverState();
+
+/// Whether the device SolStream made is on this PC. Off or Failing, that one
+/// is Set up's to turn on or restart; anybody else's is left alone.
+bool OwnDriverHere();
 
 /// False on an ARM PC: the driver SolStream fetches is the amd64 build.
 bool CanInstallDisplayDriver();
@@ -70,9 +74,9 @@ std::string ManualInstallAdvice();
 /// Fetch, check and install the driver, create its device, and set the display
 /// up for streaming. Needs administrator rights and the interactive session.
 ///
-/// Only on a PC with no device of the driver's at all: a device that is there
-/// but switched off is somebody's own, and this says so rather than install
-/// over it. One that waits for a restart is installed already, and this says
+/// Installs only on a PC with no device of the driver's at all. SolStream's own
+/// that is switched off or didn't start is turned on or restarted; somebody
+/// else's is theirs, and this says so rather than install over it. One that waits for a restart is installed already, and this says
 /// to restart (`restart`) and changes nothing. What it does install it records
 /// -- the store package only if this call added it, the device it created, the
 /// settings folder if it made it, or else the settings file if it wrote one

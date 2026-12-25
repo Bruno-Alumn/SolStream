@@ -89,6 +89,7 @@
 #include "keyboard_holder.h"
 #include "occlusion.h"
 #include "agent_rules.h"
+#include "lan_address.h"
 #include "tailscale.h"
 #include "vdd.h"
 #include "window_restore.h"
@@ -2655,6 +2656,39 @@ void TestTailscaleAdapter() {
     CHECK(!IsTailscaleIpv6(other));
 }
 
+/// The address in the window is the home network's while a VPN carries
+/// everything, not the VPN's, which no Mac at home can reach.
+void TestPickLanAddress() {
+    const LanAdapter ethernet{"192.168.1.20", true, true, true, false, true, 25};
+    const LanAdapter wifi{"192.168.1.30", true, true, true, false, true, 45};
+    // WireGuard's tunnel, and OpenVPN's, which says it is Ethernet.
+    const LanAdapter wireguard{"10.8.0.2", true, false, false, false, true, 5};
+    const LanAdapter tap{"10.9.0.6", true, true, false, false, true, 5};
+    const LanAdapter wsl{"172.28.0.1", true, true, false, true, false, 15};
+
+    CHECK(PickLanAddress({wireguard, ethernet}, "10.8.0.2") == "192.168.1.20");
+    CHECK(PickLanAddress({tap, ethernet}, "10.9.0.6") == "192.168.1.20");
+    CHECK(PickLanAddress({tap, wifi, ethernet}, "10.9.0.6") == "192.168.1.20");
+    // No VPN: the one Windows leaves by, whatever the metrics say.
+    CHECK(PickLanAddress({ethernet, wifi, wsl}, "192.168.1.30") == "192.168.1.30");
+    // Hyper-V's switch over the card has the address then; one with no way
+    // out is WSL's or Docker's.
+    const LanAdapter over_card{"192.168.1.40", true, true, false, true, true, 25};
+    CHECK(PickLanAddress({wsl, over_card, tap}, "10.9.0.6") == "192.168.1.40");
+    CHECK(PickLanAddress({over_card, ethernet}, "192.168.1.40") == "192.168.1.20");
+    // Unplugged, no gateway, or DHCP silent: not the network a Mac is on.
+    LanAdapter off = ethernet;
+    off.up = false;
+    LanAdapter alone = ethernet;
+    alone.gateway = false;
+    LanAdapter silent = ethernet;
+    silent.address = "169.254.10.2";
+    CHECK(PickLanAddress({off, alone, silent, wifi}, "10.8.0.2") == "192.168.1.30");
+    // Nothing better: what Windows said.
+    CHECK(PickLanAddress({off, wireguard}, "10.8.0.2") == "10.8.0.2");
+    CHECK(PickLanAddress({}, "").empty());
+}
+
 /// The choice among adapters, which the checks above don't reach: a WARP or
 /// NetBird address listed first, or an address of Tailscale's on some other
 /// adapter, must never be taken for Tailscale's.
@@ -3733,6 +3767,10 @@ void TestAdvicePlace() {
     status.driver_off = false;
     status.driver_failing = true;
     CHECK(AdvicePlaceFor(status) == AdvicePlace::DeviceManager);
+    // SolStream's own, stopped: Set up starts it, so no Device Manager.
+    status.driver_ours = true;
+    CHECK(AdvicePlaceFor(status) == AdvicePlace::None);
+    status.driver_ours = false;
     // A restart owed is the thing to do; no place.
     status.driver_restart_pending = true;
     CHECK(AdvicePlaceFor(status) == AdvicePlace::None);
@@ -7248,6 +7286,7 @@ int wmain(int argc, wchar_t** argv) {
     TestSwitchedOff();
     TestTailscaleAdapter();
     TestPickTailscaleAddress();
+    TestPickLanAddress();
     TestClipboardLineEndings();
     TestClipboardHtml();
     TestRichTextTravels();

@@ -44,6 +44,9 @@ struct HostStatus {
     /// the window says a restart may start it and Device Manager says why, and
     /// offers nothing to install over it.
     bool driver_failing = false;
+    /// With either of those: the device is the one SolStream made, so the
+    /// window offers Set up, which turns it on or restarts it.
+    bool driver_ours = false;
     /// The Virtual Display Driver is installed and Windows starts it once this
     /// PC restarts: the window says to restart, and offers nothing else.
     bool driver_restart_pending = false;

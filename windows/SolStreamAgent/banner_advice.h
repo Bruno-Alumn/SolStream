@@ -16,8 +16,8 @@ namespace solstream {
 enum class AdvicePlace { None, NetworkSettings, WindowsUpdate, DeviceManager };
 
 /// Where the banner for `status` sends somebody, in the window's own order:
-/// no address, then streaming that cannot start, then a virtual display
-/// driver that is here and switched off or failing. A restart owed names no
+/// no address, then streaming that cannot start, then somebody's own virtual
+/// display driver that is here and switched off or failing. A restart owed names no
 /// place -- the restart is the thing to do -- nor does a driver SolStream can
 /// set up itself, which has a button of its own.
 inline AdvicePlace AdvicePlaceFor(const HostStatus& status) {
@@ -27,7 +27,7 @@ inline AdvicePlace AdvicePlaceFor(const HostStatus& status) {
     if (!status.streaming_ready) {
         return status.windows_too_old ? AdvicePlace::WindowsUpdate : AdvicePlace::None;
     }
-    if (status.virtual_display || status.driver_restart_pending) {
+    if (status.virtual_display || status.driver_restart_pending || status.driver_ours) {
         return AdvicePlace::None;
     }
     return status.driver_off || status.driver_failing ? AdvicePlace::DeviceManager

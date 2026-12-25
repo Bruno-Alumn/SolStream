@@ -81,6 +81,7 @@
 #include "mouse_fence.h"
 #include "occlusion.h"
 #include "agent_rules.h"
+#include "lan_address.h"
 #include "tailscale.h"
 #include "transfer.h"
 #include "wake.h"
@@ -362,8 +363,11 @@ std::string LocalAddressToward(const sockaddr_in& peer) {
 /// blocks: in practice a 172.x address on Windows is a virtual switch far more
 /// often than it is somebody's home network.
 std::string BestLocalAddress() {
-    if (const std::string routed = RoutedLocalAddress(); !routed.empty()) {
-        return routed;
+    // The route out is a VPN's while one that carries everything is on, and
+    // the Mac at home cannot reach that.
+    if (const std::string address = solstream::LanAddress(RoutedLocalAddress());
+        !address.empty()) {
+        return address;
     }
     char host[256] = {0};
     if (gethostname(host, sizeof(host)) != 0) {
@@ -9417,20 +9421,24 @@ int wmain(int argc, wchar_t** argv) {
             static ULONGLONG off_checked = 0;
             static bool off = false;
             static bool failing = false;
+            static bool stopped_ours = false;
             static bool restart_pending = false;
             if (status.virtual_display) {
                 off = false;
                 failing = false;
+                stopped_ours = false;
                 restart_pending = false;
             } else if (off_checked == 0 || GetTickCount64() - off_checked > 10000) {
                 const solstream::DriverState state = solstream::CurrentDriverState();
                 off = state == solstream::DriverState::Off;
                 failing = state == solstream::DriverState::Failing;
+                stopped_ours = (off || failing) && solstream::OwnDriverHere();
                 restart_pending = state == solstream::DriverState::RestartPending;
                 off_checked = GetTickCount64();
             }
             status.driver_off = off;
             status.driver_failing = failing;
+            status.driver_ours = stopped_ours;
             status.driver_restart_pending = restart_pending;
             // Running and not attached, which the host leaves for Set up.
             const std::wstring virtual_device =

@@ -550,6 +550,12 @@ DriverState CurrentDriverState() {
     return off ? DriverState::Off : DriverState::Failing;
 }
 
+bool OwnDriverHere() {
+    const std::wstring instance = ReadState(kDeviceValue);
+    return !instance.empty()
+        && FindRecordedDevice(instance, ReadState(kDeviceMarkValue)) == RecordedDevice::Ours;
+}
+
 bool CanInstallDisplayDriver() {
     // The package is the amd64 build. On an ARM PC SolStream itself runs
     // under emulation, but a driver cannot, and the project's ARM64 build
@@ -634,7 +640,29 @@ bool InstallDisplayDriver(const std::function<void(DriverStep)>& progress, HWND 
         }
     } release{one_at_a_time};
     ForgetGoneDevice();
-    const DriverState state = CurrentDriverState();
+    DriverState state = CurrentDriverState();
+    if ((state == DriverState::Off || state == DriverState::Failing) && OwnDriverHere()) {
+        // SolStream's own, so there is nobody else's choice to respect, and
+        // whoever pressed Set up wants it running. This used to call it "this
+        // PC's own" driver and leave it, with no way back but Device Manager.
+        progress(DriverStep::Configuring);
+        const DWORD code = RunHidden((state == DriverState::Off
+                                          ? L"pnputil.exe /enable-device \""
+                                          : L"pnputil.exe /restart-device \"")
+                                         + ReadState(kDeviceValue) + L"\"",
+                                     120000);
+        LogDetail("starting SolStream's stopped virtual display: pnputil " + RunOutcome(code));
+        for (int attempt = 0; attempt < 20 && !HasVirtualDisplay(); ++attempt) {
+            Sleep(500);
+        }
+        state = CurrentDriverState();
+        if (state == DriverState::Off || state == DriverState::Failing) {
+            error = "SolStream's virtual display still doesn't start. Restart this PC, then "
+                    "choose Set up again. If that doesn't help, uninstall SolStream and "
+                    "install it again.";
+            return false;
+        }
+    }
     already = state == DriverState::Ready;
     // The settings file's backup, when this run wrote the file into a folder
     // that was already there and no backup of it was there yet.

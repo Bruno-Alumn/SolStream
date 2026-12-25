@@ -228,6 +228,9 @@ std::wstring g_notice_detail;
 DriverState g_driver_state = DriverState::Missing;
 bool g_can_install_driver = true;
 bool g_driver_ours = false;
+/// With g_driver_state Off or Failing: whether the device is SolStream's own,
+/// which the host window's Set up turns on or restarts. Read with it.
+bool g_stopped_ours = false;
 /// With g_driver_state Ready after a failed set-up: whether the host window
 /// offers Set up for the display as it was left -- not attached, or attached
 /// at a scaling setup did not choose. Read with g_driver_state, not while
@@ -244,6 +247,15 @@ bool DisplayOffersSetUp() {
     }
     return VirtualDisplayOffScale() != 0;
 }
+
+/// Whether the host window's Set up is what a display found in g_driver_state
+/// still needs.
+void ReadDriverLeft() {
+    g_ready_offers_set_up = g_driver_state == DriverState::Ready && DisplayOffersSetUp();
+    g_stopped_ours = (g_driver_state == DriverState::Off || g_driver_state == DriverState::Failing)
+                  && OwnDriverHere();
+}
+
 /// What was ticked when Install was pressed, for the summary afterwards.
 InstallOptions g_chosen;
 /// Registered: the elevated half's progress, a DriverStep in wParam.
@@ -1245,7 +1257,12 @@ Screen Describe(const HostStatus& status) {
         // is switched off or failing, or this is an ARM PC. Turning it on is
         // said only of one that is switched off: a failing one has no switch,
         // and people told to turn it on went looking for one.
-        if (status.driver_off) {
+        if (status.driver_ours) {
+            screen.why += status.driver_off
+                ? L"SolStream's virtual display is turned off. Set up turns it on."
+                : L"SolStream's virtual display didn't start. Set up restarts it.";
+            OfferSetUp(screen, true);
+        } else if (status.driver_off) {
             screen.why += L"This PC's Virtual Display Driver is turned off; turn it on in "
                           L"Device Manager (Display adapters) to stream to it.";
             ShowAdviceButton(screen, status);
@@ -1409,7 +1426,12 @@ SetupCopy CopyForPhase() {
                     // and the thing a person installing a host most worries about.
                     L"Waits beside the clock, so nothing on this PC is interrupted",
                 };
-                if (g_driver_state == DriverState::Ready) {
+                if (g_stopped_ours
+                    || (g_driver_state == DriverState::Ready && g_ready_offers_set_up)) {
+                    copy.bullets.push_back(L"Leaves the virtual display on this PC as it is: "
+                                           L"it isn't set up for your Mac yet, and Set up in "
+                                           L"SolStream's window does that");
+                } else if (g_driver_state == DriverState::Ready) {
                     copy.bullets.push_back(L"Streams from the virtual display already on "
                                            L"this PC");
                 } else if (g_driver_state == DriverState::RestartPending) {
@@ -1652,11 +1674,19 @@ float DrawSetupSummary(float pad, float top, float right) {
                                   L"display. Until then SolStream streams your main display.";
                 break;
             case DriverState::Off:
+                if (g_stopped_ours) {
+                    display.detail += L" Until it runs, SolStream streams your main display.";
+                    break;
+                }
                 display.detail += L" The virtual display is installed but turned off, so "
                                   L"SolStream streams your main display. Turn it on in "
                                   L"Device Manager (Display adapters) to stream to it.";
                 break;
             case DriverState::Failing:
+                if (g_stopped_ours) {
+                    display.detail += L" Until it runs, SolStream streams your main display.";
+                    break;
+                }
                 display.detail += L" The virtual display is installed but didn't start, so "
                                   L"SolStream streams your main display. Restarting this PC "
                                   L"may start it; if not, Device Manager (Display adapters) "
@@ -1673,6 +1703,18 @@ float DrawSetupSummary(float pad, float top, float right) {
                       L"command prompt run as administrator.";
                 break;
         }
+    } else if (g_stopped_ours) {
+        display.mark = Mark::NeedsYou;
+        display.title = L"Virtual display not running";
+        display.detail = L"Until it is, SolStream streams your main display. Choose Set up in "
+                         L"SolStream's window to start it.";
+    } else if (g_driver_state == DriverState::Ready && g_ready_offers_set_up) {
+        // Called ready, it read as done, while SolStream's own window said it
+        // was streaming the main display and offered Set up.
+        display.mark = Mark::NeedsYou;
+        display.title = L"Virtual display not set up yet";
+        display.detail = L"There is one on this PC. Choose Set up in SolStream's window to "
+                         L"use it at the right size for your Mac.";
     } else if (g_driver_state == DriverState::Ready) {
         display.mark = Mark::Live;
         display.title = L"Virtual display ready";
@@ -3526,6 +3568,7 @@ void ShowTrayMenu(HWND window, bool from_pointer) {
         state.offer_display = (!g_status.virtual_display && !g_status.driver_off
                                && !g_status.driver_failing && !g_status.driver_restart_pending
                                && CanInstallDisplayDriver())
+                           || (!g_status.virtual_display && g_status.driver_ours)
                            || (g_status.virtual_display
                                && (g_status.display_detached || g_status.display_off_scale != 0));
     }
@@ -3731,6 +3774,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                 // Not offered at all when one is here already.
                 g_driver_state = CurrentDriverState();
                 g_can_install_driver = CanInstallDisplayDriver();
+                ReadDriverLeft();
                 if (g_driver_state == DriverState::Missing && g_can_install_driver) {
                     g_checks.push_back({kIdCheckDisplay,
                                         L"Set up a virtual display (recommended)",
@@ -3849,7 +3893,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                 // not one Set up is offered for.
                 if (g_display_result.rfind("failed", 0) == 0) {
                     g_driver_state = CurrentDriverState();
-                    g_ready_offers_set_up = DisplayOffersSetUp();
+                    ReadDriverLeft();
                 }
             }
             delete text;
@@ -4411,7 +4455,7 @@ static bool SameStatus(const HostStatus& a, const HostStatus& b) {
         && a.display_detail == b.display_detail
         && a.connected_clients == b.connected_clients
         && a.tailscale_address == b.tailscale_address && a.driver_off == b.driver_off
-        && a.driver_failing == b.driver_failing
+        && a.driver_failing == b.driver_failing && a.driver_ours == b.driver_ours
         && a.driver_restart_pending == b.driver_restart_pending
         && a.display_detached == b.display_detached
         && a.display_off_scale == b.display_off_scale
