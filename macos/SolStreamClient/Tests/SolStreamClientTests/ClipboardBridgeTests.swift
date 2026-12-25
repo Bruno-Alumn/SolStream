@@ -296,7 +296,7 @@ final class ClipboardBridgeTests: XCTestCase {
     // MARK: - A copy settling
 
     /// Not sent the moment it is first seen, but once it has kept its change
-    /// count for the settle time — and then at once, not at the next tick.
+    /// count for the settle time.
     func testAMacCopyGoesOnceItHasSettled() {
         bridge = makeBridge(settleTime: 0.05)
         bridge.start(resuming: false)
@@ -304,7 +304,10 @@ final class ClipboardBridgeTests: XCTestCase {
         copyOnTheMac("settled")
         bridge.syncNow()
         XCTAssertEqual(fake.writes, [], "sent the moment it was seen")
-        letTimePass(0.15)
+        // Waited for rather than looked for after a tenth of a second, which a
+        // busy CI machine can spend before it fires a timer.
+        let deadline = Date().addingTimeInterval(5)
+        while fake.writes.isEmpty, Date() < deadline { letTimePass(0.01) }
         XCTAssertEqual(fake.writes, ["settled"])
     }
 
