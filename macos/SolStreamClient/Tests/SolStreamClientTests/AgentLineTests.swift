@@ -151,6 +151,7 @@ final class AgentLineTests: XCTestCase {
     /// 1252 and answers requests from `replies`, then hands over the session.
     /// `dropped` is met whenever the connection is lost.
     private func overLoopback(replies: [String: String], dropped: XCTestExpectation,
+                              pairedAs: String? = nil,
                               _ body: (AgentConnection) -> Void) throws {
         let tokens = FileManager.default.temporaryDirectory
             .appendingPathComponent("solstream-lines-\(UUID().uuidString)", isDirectory: true)
@@ -160,7 +161,12 @@ final class AgentLineTests: XCTestCase {
         try FileManager.default.createDirectory(at: tokens, withIntermediateDirectories: true)
         let ids = tokens.appendingPathComponent("defaults").path
         AgentConnection.clientIDDefaultsOverride = UserDefaults(suiteName: ids)
+        let names = TokenStore.namesDefaults
+        TokenStore.namesDefaults = UserDefaults(
+            suiteName: tokens.appendingPathComponent("names").path)!
+        if let pairedAs { TokenStore.setName(pairedAs, for: "::1") }
         defer {
+            TokenStore.namesDefaults = names
             AgentConnection.clientIDDefaultsOverride = nil
             UserDefaults().removePersistentDomain(forName: ids)
             TokenStore.directoryOverride = nil
@@ -194,8 +200,8 @@ final class AgentLineTests: XCTestCase {
         agent.onState = { [weak agent] state in
             switch state {
             case .connected(host: let name):
-                XCTAssertEqual(agent?.answeredByAnotherPC, false, "nothing is paired here")
-                XCTAssertEqual(name, "J\u{FFFD}RGEN-PC")
+                XCTAssertEqual(agent?.answeredByAnotherPC, pairedAs.map { $0 != "J\u{FFFD}RGEN-PC" } ?? false)
+                XCTAssertEqual(name, pairedAs ?? "J\u{FFFD}RGEN-PC")
                 connected.fulfill()
             case .disconnected:
                 dropped.fulfill()
@@ -234,6 +240,18 @@ final class AgentLineTests: XCTestCase {
         agent.connect()
         wait(for: [connected, occluded, renamed, flashed, resized], timeout: 5)
         body(agent)
+    }
+
+    /// What answers calls itself something other than the PC paired there, or
+    /// the same.
+    func testAnotherPCAtAPairedAddressIsKnown() throws {
+        for (name, another) in [("DESK", true), ("J\u{FFFD}RGEN-PC", false)] {
+            try overLoopback(replies: [:], dropped: XCTestExpectation(description: "\(name) dropped"),
+                             pairedAs: name) { agent in
+                XCTAssertEqual(agent.answeredByAnotherPC, another, name)
+                agent.disconnect()
+            }
+        }
     }
 
     private static let windowsReply = #"{"type":"windows","windows":[{"id":1,"pid":2,"#

@@ -509,7 +509,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// - Parameter moved: the PC was just found at this address, having left the
     ///   one the link was kept with: it is not looked for again.
     private func open(link: AppLink, moved: Bool = false) {
-        let link = link.at(anyOf: [streamHost, pickerHost])
+        // Not a stream that is lost: its address may be the dead one now, and
+        // the launcher's the one that works.
+        let link = link.at(anyOf: [agent?.isSessionUp == true ? streamHost : nil, pickerHost])
         NSApp.activate(ignoringOtherApps: true)
         // Whichever window it is: one added beside the first is on screen
         // too, and opened again it was added twice. And the stream's own app
@@ -561,7 +563,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let picker, let agent, AppLink.sameHost(pickerHost, link.host) {
             pendingOpen = link
             picker.show()
-            if !agent.isSessionUp { lookForMovedPC(link) }
+            // One still looking is left to: what it is to do when it ends --
+            // ask for a token, say what failed -- would go with it.
+            lookAgain(for: agent)
             // `isConnected` is a socket, not an answer: one stuck waiting
             // on a sleeping PC counts, and that is the case here.
             if !agent.isConnected || agent.lastFailureMightBeAsleep, let host = pickerHost {
@@ -639,7 +643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                           isNamesake: { TokenStore.isNamesake($0, of: link.host) }) {
             [weak self, weak picker, weak agent] address in
             guard let self, let picker, let agent, self.picker === picker, self.agent === agent,
-                  !agent.isSessionUp, let waiting = self.pendingOpen,
+                  !agent.isSessionUp || agent.answeredByAnotherPC, let waiting = self.pendingOpen,
                   AppLink.sameHost(waiting.host, link.host) else { return }
             Log.info("[app] \(link.host) is not answering; its PC is at \(address) now")
             picker.close()
@@ -723,6 +727,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Menu. Taken as the answer, it said "isn't on the PC any more" for an
         // app that was, after one timed-out list; the next fill brings it.
         guard !apps.isEmpty else { return }
+        // Its address is another PC's now, one this Mac is paired with too:
+        // not the one to open it on. Its own may still be found.
+        if agent.answeredByAnotherPC {
+            let say = { [weak self, weak picker] in
+                guard let self, let picker, self.picker === picker, self.pendingOpen != nil
+                else { return }
+                self.pendingOpen = nil
+                picker.showFailure("\(self.pcLabel(host)) has the address \(link.name) was kept "
+                                   + "with now. Choose an app here, or go back for another PC.")
+            }
+            if let movedPC, movedPC.isRunning { movedPC.onNotFound = say } else { say() }
+            return
+        }
         let windowID = pendingWindowID
         pendingOpen = nil
         guard !picker.isOpening else {

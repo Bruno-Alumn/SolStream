@@ -488,6 +488,29 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertTrue(shown(in: window).contains("192.168.1.40"))
     }
 
+    /// The same for one the window found by itself at its other address.
+    func testAPCFoundAtItsOtherAddressIsNotSwappedEither() throws {
+        TokenStore.setName("ALPHA", for: "192.168.1.20")
+        TokenStore.setName("ALPHA", for: "100.101.102.103")
+        TokenStore.setName("BETA", for: "192.168.1.21")
+        defaults.set(["192.168.1.20", "100.101.102.103", "192.168.1.21"],
+                     forKey: "SolStream.recentHosts")
+        let world = World(tailscale: .connected(address: "100.88.1.4"),
+                          answering: ["100.101.102.103"])
+        let (connect, window) = try makeWindow(world)
+        connect.answerHoldsFor = 0
+        connect.scheduleProbe()
+        waitUntil(5) { self.shown(in: window).contains("Reachable and paired") }
+        XCTAssertTrue(shown(in: window).contains("100.101.102.103"))
+
+        world.answering = ["192.168.1.21"]
+        becomeKey(connect, window)
+        waitUntil(5) { self.shown(in: window).contains("Not answering") }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertTrue(shown(in: window).contains("ALPHA"))
+        XCTAssertFalse(shown(in: window).contains("Reachable"))
+    }
+
     // MARK: - A PC by its name
 
     /// The name a PC was paired under is shown for its address, in the row

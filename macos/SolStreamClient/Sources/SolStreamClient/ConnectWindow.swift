@@ -674,7 +674,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// to ICMP.
     ///
     /// One probe per debounced keystroke: each is a connection the agent sees.
-    private func scheduleProbe() {
+    func scheduleProbe() {
         probe?.cancel()
         probeGeneration += 1
         let generation = probeGeneration
@@ -1007,6 +1007,8 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                 self.state.name = nil
                 self.state.isReachable = true
                 self.state.latency = found.latency
+                self.answered = found.address
+                self.answeredAt = Date()
                 self.state.askedUnderTailscale = askedUnderTailscale
                 self.remember(host: found.address)
                 self.refresh()

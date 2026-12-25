@@ -3462,6 +3462,13 @@ public final class AgentConnection {
                     Self.rememberToken(token, for: host)
                     if let greetedName { TokenStore.setName(greetedName, for: host) }
                 }
+                if nameToken == nil {
+                    // It holds this address's own token, or the one a person
+                    // typed for it: the same PC renamed, or meant.
+                    stateLock.lock()
+                    greetedByAnother = false
+                    stateLock.unlock()
+                }
                 nameToken = nil
                 refusedNameToken = nil
                 mayTalk = true
