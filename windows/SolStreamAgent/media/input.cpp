@@ -217,8 +217,9 @@ bool InputInjector::ApplyOne(unsigned char kind, const unsigned char* body,
         }
         case kInputButton: {
             if (length < 2) { return false; }
-            const unsigned char button = body[0];
             const bool down = body[1] != 0;
+            const unsigned char button =
+                buttonMap_.Physical(body[0], down, GetSystemMetrics(SM_SWAPBUTTON) != 0);
             input.type = INPUT_MOUSE;
             switch (button) {
                 case 1: input.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP; break;

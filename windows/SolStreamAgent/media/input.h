@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <mutex>
 
+#include "buttons.h"
 #include "keys.h"
 #include "smt.h"
 
@@ -182,7 +183,10 @@ private:
     void MatchCapsLock(bool wanted);
     CapsLockBelief capsLock_;
 
-    unsigned char buttonsDown_ = 0;   ///< bitmask over the five buttons
+    /// The PC's own buttons for the Mac's: see buttons.h. Receive thread only.
+    ButtonMap buttonMap_;
+    /// Bitmask over the five buttons, as SendInput was given them.
+    unsigned char buttonsDown_ = 0;
     /// The keys held down: a virtual key from `kInputKey`, or a scan code from
     /// `kInputKeyScan` marked with `kHeldByScan`, or a shortcut's letter with
     /// its scan code, so each is released the way it was pressed. See keys.h.

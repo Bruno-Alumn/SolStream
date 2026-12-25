@@ -75,4 +75,20 @@ final class ScrollUnitsTests: XCTestCase {
                                                    residual: sideways.residual)
         XCTAssertEqual(sidewaysBack.horizontal, 120)
     }
+
+    /// macOS makes a tenth of a line of a notch turned slowly. It is a notch
+    /// on the PC all the same, each of them, either way.
+    func testASlowNotchIsAWholeWindowsNotch() {
+        var residual = CGPoint.zero
+        for delta in [0.0999908447265625, 0.0999908447265625, -0.0999908447265625, 0.5] as [CGFloat] {
+            let wheel = InputCapture.wheelUnits(deltaX: 0, deltaY: delta, precise: false,
+                                                residual: residual)
+            residual = wheel.residual
+            XCTAssertEqual(wheel.vertical, delta < 0 ? -120 : 120)
+            XCTAssertEqual(wheel.horizontal, 0)
+        }
+        // A trackpad's tenth of a point stays one.
+        let touch = InputCapture.wheelUnits(deltaX: 0, deltaY: 0.1, precise: true, residual: .zero)
+        XCTAssertEqual(touch.vertical, 0)
+    }
 }

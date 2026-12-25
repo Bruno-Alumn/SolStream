@@ -101,6 +101,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         capture.acceptsInput = { [weak self] in self?.session.acceptsInput ?? false }
         inputCapture = capture
         view.onMouseDown = { [weak capture] event in capture?.handleViewPress(event) }
+        view.onScroll = { [weak capture] event in capture?.handleViewScroll(event) }
         view.onInsertText = { [weak capture] text in capture?.sendText(text) }
         view.onEditCommand = { [weak capture] command in capture?.send(command) }
         view.takesEditCommands = { [weak capture] in capture?.takesEditCommands ?? false }

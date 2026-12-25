@@ -83,6 +83,7 @@
 #include "window_keys.h"
 #include "stranded.h"
 #include "follow.h"
+#include "media/buttons.h"
 #include "media/keys.h"
 #include "media/pointer_math.h"
 #include "mouse_fence.h"
@@ -5503,6 +5504,33 @@ void TestSystemIcons(const std::wstring& scratch) {
     }
 }
 
+void TestButtonMap() {
+    media::ButtonMap map;
+    // A PC set up for the right hand is given what the Mac said.
+    for (unsigned char button = 1; button <= 5; ++button) {
+        CHECK(map.Physical(button, true, false) == button);
+        CHECK(map.Physical(button, false, false) == button);
+    }
+    // One set up for the left: the clicking button is its right one. The
+    // middle and the thumb buttons are not swapped.
+    CHECK(map.Physical(1, true, true) == 3);
+    CHECK(map.Physical(3, true, true) == 1);
+    CHECK(map.Physical(1, false, true) == 3);
+    CHECK(map.Physical(3, false, true) == 1);
+    for (unsigned char button : {2, 4, 5}) {
+        CHECK(map.Physical(button, true, true) == button);
+        CHECK(map.Physical(button, false, true) == button);
+    }
+    // The setting changed under a held button: what went down comes up.
+    CHECK(map.Physical(1, true, false) == 1);
+    CHECK(map.Physical(1, false, true) == 1);
+    CHECK(map.Physical(1, true, true) == 3);
+    CHECK(map.Physical(1, false, false) == 3);
+    // And only that once.
+    CHECK(map.Physical(1, true, false) == 1);
+    CHECK(map.Physical(1, false, false) == 1);
+}
+
 void TestPointerMath() {
     using namespace media;
     // Every pixel the Mac aims at (pixel * 65535 / extent, rounded down) comes
@@ -7241,6 +7269,7 @@ int wmain(int argc, wchar_t** argv) {
     TestIconArtwork();
     TestSystemIcons(scratch);
     TestPointerMath();
+    TestButtonMap();
     TestMouseFence();
     TestDibAsBmp();
     TestBase64();

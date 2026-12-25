@@ -8,7 +8,9 @@ import SolStreamLogging
 /// Uses ONLY local NSView monitoring (`addLocalMonitorForEvents`), never a
 /// CGEventTap, which means no Accessibility permission is required and events
 /// are captured only while our window is key — local interaction can never leak
-/// to the remote host while you are using another app.
+/// to the remote host while you are using another app. The one exception is a
+/// scroll made over the picture itself, which macOS gives to the window under
+/// the pointer whichever has the keyboard: see `handleViewScroll`.
 public final class InputCapture {
     /// Receives ready-to-send packets built by `InputProtocol`.
     public var onInput: ((Data) -> Void)?
@@ -281,15 +283,18 @@ public final class InputCapture {
     /// the host presses as keypad keys. With ⌥, only ASCII punctuation: ⌥2 is
     /// the Spanish Mac's '@' and ⌥ç its '}', which are wanted, and '€'; but on a US Mac
     /// ⌥D is '∂' and ⌥Space a no-break space, where the PC wants Alt+D and
-    /// Alt+Space.
-    static func characterToSend(characters: String?, flags: NSEvent.ModifierFlags) -> String? {
+    /// Alt+Space. And a letter `isOptionLetter` says is the layout's own
+    /// language's: the Polish Mac's ⌥A is 'ą', which has no other key.
+    static func characterToSend(characters: String?, flags: NSEvent.ModifierFlags,
+                                isOptionLetter: (String) -> Bool = { _ in false }) -> String? {
         guard flags.isDisjoint(with: [.command, .control, .numericPad]),
               let characters, characters != " ", characters.count == 1, characters.utf16.count <= 2,
               let scalar = characters.unicodeScalars.first,
               !isControl(scalar), !(0xF700...0xF8FF).contains(scalar.value) else { return nil }
         if flags.contains(.option), scalar != "€",
            !(scalar.isASCII && CharacterSet.punctuationCharacters
-                .union(.symbols).contains(scalar)) { return nil }
+                .union(.symbols).contains(scalar)),
+           !isOptionLetter(characters) { return nil }
         return characters
     }
 
@@ -390,6 +395,8 @@ public final class InputCapture {
 
     /// The device bits of the two ⌘ keys.
     private static let commandBits = modifierFamilies[3].left | modifierFamilies[3].right
+    /// The device bits of the two ⌥ keys.
+    private static let optionBits = modifierFamilies[2].left | modifierFamilies[2].right
     /// Either key the PC has as Ctrl.
     private static let controlOrCommandBits = modifierFamilies[1].left | modifierFamilies[1].right
         | commandBits
@@ -681,7 +688,7 @@ public final class InputCapture {
             matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
                        .otherMouseDown, .otherMouseUp,
                        .mouseMoved, .leftMouseDragged, .rightMouseDragged,
-                       .otherMouseDragged, .scrollWheel, .magnify]
+                       .otherMouseDragged, .scrollWheel, .magnify, .swipe]
         ) { [weak self] event in
             self?.handleMonitoredEvent(event)
             return event
@@ -825,11 +832,18 @@ public final class InputCapture {
                 if event.type == .keyUp { swallowedDeadKeys.remove(event.keyCode) }
                 return true
             }
-            // Not with ⌥: on a US Mac ⌥E is a dead key, and the PC's Alt+E.
+            // With ⌥ only where that is how the layout types a symbol: a
+            // German Mac's ⌥N is '~', but on a US Mac ⌥E is the PC's Alt+E.
             if held == nil, event.type == .keyDown, typesMacCharacters,
-               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+               event.modifierFlags.isDisjoint(with: [.command, .control]),
                Self.isDeadKeyPress(characters: event.characters,
-                                   ignoringModifiers: event.charactersIgnoringModifiers) {
+                                   ignoringModifiers: event.charactersIgnoringModifiers),
+               !event.modifierFlags.contains(.option) || isOptionSymbolKey(event) {
+                if event.modifierFlags.contains(.option) {
+                    // The PC has Alt down and would see it come up alone.
+                    syncModifiers(to: event.modifierFlags)
+                    maskAltTap()
+                }
                 swallowedDeadKeys.insert(event.keyCode)
                 followsDeadKey = false
                 return true
@@ -864,7 +878,8 @@ public final class InputCapture {
                     letter = keyLetters[event.keyCode]
                 } else if typesMacCharacters {
                     character = Self.characterToSend(characters: event.characters,
-                                                     flags: event.modifierFlags)
+                                                     flags: event.modifierFlags,
+                                                     isOptionLetter: { isOptionLetter($0, event) })
                     if sendsShortcutLetters {
                         letter = Self.shortcutLetter(
                             characters: event.characters,
@@ -1052,33 +1067,26 @@ public final class InputCapture {
     /// Shift, Caps Lock and Option, dead keys given as their own character;
     /// nil when the layout has no table to ask.
     static func charactersOnLayout(keyCode: UInt16, event: NSEvent?) -> Set<String>? {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
-            return nil
-        }
-        let table = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()
-        guard let bytes = CFDataGetBytePtr(table) else { return nil }
-        let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
-        let keyboardType = UInt32(truncatingIfNeeded: Self.keyboardType(of: event))
-        var typed: Set<String> = []
-        for shift in [0, shiftKey] {
-            for caps in [0, alphaLock] {
-                for option in [0, optionKey] {
-                    var deadKeys: UInt32 = 0
-                    var length = 0
-                    var units = [UniChar](repeating: 0, count: 8)
-                    let status = UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown),
-                                                UInt32(((shift | caps | option) >> 8) & 0xFF),
-                                                keyboardType,
-                                                OptionBits(kUCKeyTranslateNoDeadKeysMask),
-                                                &deadKeys, units.count, &length, &units)
-                    if status == noErr, length > 0 {
-                        typed.insert(String(utf16CodeUnits: units, count: length))
-                    }
-                }
-            }
-        }
-        return typed
+        layout(for: event)?.characters(keyCode)
+    }
+
+    /// The layout in use, on the keyboard an event was typed on.
+    private static func layout(for event: NSEvent?) -> MacLayout? {
+        MacLayout.current(keyboardType: UInt32(truncatingIfNeeded: keyboardType(of: event)))
+    }
+
+    /// Whether a dead key pressed with ⌥ is the layout's only way to a symbol:
+    /// see `MacLayout.symbolOfOptionDeadKey`. Replaceable for the tests, as
+    /// `keyTypes` is.
+    var isOptionSymbolKey: (NSEvent) -> Bool = { event in
+        InputCapture.layout(for: event)?.symbolOfOptionDeadKey(
+            event.keyCode, shift: event.modifierFlags.contains(.shift)) != nil
+    }
+
+    /// Whether a character typed with ⌥ is a letter of the layout's language:
+    /// see `MacLayout.isOptionLetter`. Replaceable for the tests.
+    var isOptionLetter: (String, NSEvent) -> Bool = { character, event in
+        InputCapture.layout(for: event)?.isOptionLetter(character) ?? false
     }
 
     /// The Mac key that types a control character, for one no key typed.
@@ -1356,6 +1364,23 @@ public final class InputCapture {
         }
     }
 
+    /// A virtual key code Windows leaves unassigned: no program acts on it.
+    private static let maskKey: UInt16 = 0xE8
+
+    /// With Alt down on the PC, press and let go of a key that does nothing.
+    ///
+    /// Windows takes Alt going down and coming up with nothing between as a
+    /// tap of Alt, which puts the keyboard on the window's menu bar: the next
+    /// letters typed there pick menus. What came between may have been this
+    /// Mac's own -- ⌥Space for a launcher, ⌥⇥, a click on the menu bar -- or
+    /// a dead key kept back, and the PC saw nothing of it.
+    private func maskAltTap() {
+        guard lastDeviceFlags & Self.optionBits != 0 else { return }
+        for pressed in [true, false] {
+            emit(SMTInput.key(code: Self.maskKey, pressed: pressed, modifiers: .alt))
+        }
+    }
+
     /// Let go of anything pressed during a ⌘ chord, now that ⌘ itself is up.
     ///
     /// Belt and braces against the one macOS behaviour that would leave a key
@@ -1399,6 +1424,7 @@ public final class InputCapture {
         for button in heldButtons {
             emit(SMTInput.mouseButton(button, pressed: false))
         }
+        maskAltTap()
         // Deduplicated: Control and Command share a Windows key code, so a hand
         // holding both would otherwise send two ups for it.
         var released: Set<UInt16> = []
@@ -1547,7 +1573,7 @@ public final class InputCapture {
             return buttonsHeldBack.contains(event.buttonNumber)
         case .rightMouseUp, .otherMouseUp:
             return buttonsHeldBack.remove(event.buttonNumber) != nil
-        case .scrollWheel:
+        case .scrollWheel, .swipe:
             return isOverOwnUI?(event.locationInWindow) == true
         default:
             return false
@@ -1581,7 +1607,69 @@ public final class InputCapture {
         // held and sends nothing. Not while the mouse is captured, when the
         // point is where capture froze it and the click is the game's.
         if !isPointerCaptured, isOverOwnUI?(event.locationInWindow) == true { return }
+        // AppKit makes a window key for a left press alone. Any other goes to
+        // the view and leaves the keyboard where it was, so a right-click on
+        // a stream window behind another did nothing at all, however often.
+        // On the PC the menu it opens belongs to the window in front.
+        if !isCapturing, event.type != .leftMouseDown {
+            pressToBringForward = event
+            bringForward()
+            return
+        }
         handleMouseEvent(event, firstMouse: !monitored)
+    }
+
+    /// A press of another button than the left on a window that is not key,
+    /// kept until the window has been made key and the PC asked to focus its
+    /// own. At once, unless another app was in front.
+    private var pressToBringForward: NSEvent?
+
+    /// How long that press is worth making: later, the hand has moved on.
+    static let pressStaysGood: TimeInterval = 1
+
+    /// Make this window key, and this app the one in front. Replaceable
+    /// because a test's window cannot become key.
+    lazy var bringForward: () -> Void = { [weak self] in
+        guard let window = self?.targetView?.window, window.canBecomeKey else { return }
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Make the press that brought the window forward, now that it is.
+    private func makePressThatBroughtForward() {
+        guard let press = pressToBringForward else { return }
+        pressToBringForward = nil
+        guard isCapturing,
+              ProcessInfo.processInfo.systemUptime - press.timestamp < Self.pressStaysGood else {
+            return
+        }
+        handleMouseEvent(press, firstMouse: true)
+        // Let go of while the window was coming forward, with no monitor yet
+        // to see it.
+        if buttonsPressedNow() == 0 {
+            releaseStrandedButtons("the click was over before the window was key")
+        }
+    }
+
+    /// A scroll the stream view was handed. The monitor has sent those of the
+    /// window with the keyboard; this is for one without it, which on a Mac
+    /// scrolls under the pointer like any other.
+    ///
+    /// The PC turns the wheel over whatever its pointer is on, whichever
+    /// window has its keyboard too, and streamed windows never cover each
+    /// other there. Its keyboard is the other window's, so nothing is said
+    /// here of modifiers: with ⌃, ⌥ or ⌘ held the scroll is not sent, rather
+    /// than sent as a plain one. Nor while a button is down, which is a drag
+    /// in the other window that moving the PC's pointer would drag away, nor
+    /// while a game anywhere has the mouse.
+    public func handleViewScroll(_ event: NSEvent) {
+        guard !isCapturing, onInput != nil, !pointerHeldBack, acceptsInput(),
+              let view = targetView, Self.pointerHolder == nil, buttonsPressedNow() == 0,
+              event.modifierFlags.isDisjoint(with: [.control, .option, .command]),
+              isOverOwnUI?(event.locationInWindow) != true,
+              !view.inLiveResize, !(view.window?.inLiveResize ?? false),
+              sendPosition(for: event, in: view) else { return }
+        sendWheel(event, deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY)
     }
 
     // MARK: - The click that brings the window forward, and the PC's focus
@@ -1621,6 +1709,7 @@ public final class InputCapture {
             }
             self.focusSettled(request)
         }
+        makePressThatBroughtForward()
         return request
     }
 
@@ -1765,6 +1854,13 @@ public final class InputCapture {
             // the zoom goes to the window under the pointer.
             guard sendPosition(for: event, in: view) else { return }
             sendPinch(event)
+
+        case .swipe:
+            guard let button = Self.button(forSwipe: event.deltaX),
+                  sendPosition(for: event, in: view) else { return }
+            syncModifiers(to: event.modifierFlags)
+            emit(SMTInput.mouseButton(button, pressed: true))
+            emit(SMTInput.mouseButton(button, pressed: false))
 
         default:
             break
@@ -1911,6 +2007,10 @@ public final class InputCapture {
             deltaY = deltaX
             deltaX = 0
         }
+        sendWheel(event, deltaX: deltaX, deltaY: deltaY)
+    }
+
+    private func sendWheel(_ event: NSEvent, deltaX: CGFloat, deltaY: CGFloat) {
         let wheel = Self.wheelUnits(deltaX: deltaX,
                                     deltaY: deltaY,
                                     precise: event.hasPreciseScrollingDeltas,
@@ -2282,9 +2382,13 @@ public final class InputCapture {
               because: reason)
     }
 
+    /// The window whose game has the mouse, if any has.
+    private static weak var pointerHolder: InputCapture?
+
     private func capturePointer(_ reason: String) {
         guard !isPointerCaptured, !pointerHeldBack else { return }
         isPointerCaptured = true
+        Self.pointerHolder = self
         relativeResidual = .zero
         sensitivity = CGFloat(Self.gamingSensitivity)
         lockSystemPointer(true)
@@ -2296,6 +2400,7 @@ public final class InputCapture {
     public func releasePointer(_ reason: String? = nil) {
         guard isPointerCaptured else { return }
         isPointerCaptured = false
+        if Self.pointerHolder === self { Self.pointerHolder = nil }
         lockSystemPointer(false)
         Log.info("[input] mouse released" + (reason.map { " (\($0))" } ?? ""))
         onPointerCaptureChanged?(false)
@@ -2361,8 +2466,8 @@ public final class InputCapture {
     /// which is what macOS does. At 12 a point, as this was, content ran ten
     /// times further than the hand.
     ///
-    /// A wheel mouse reports lines, one per notch, and each is a whole Windows
-    /// notch of 120: a game counts notches -- Minecraft changes hotbar slot
+    /// A wheel mouse reports lines, one or more to a notch, and a notch is never
+    /// less than a whole Windows one of 120: a game counts notches -- Minecraft changes hotbar slot
     /// once per 120, and less than that does nothing -- and every Windows app
     /// expects a wheel to arrive that way.
     ///
@@ -2377,6 +2482,13 @@ public final class InputCapture {
     static func wheelUnits(deltaX: CGFloat, deltaY: CGFloat, precise: Bool,
                            residual: CGPoint)
         -> (horizontal: Int, vertical: Int, residual: CGPoint) {
+        // macOS slows a wheel turned slowly: the first notch, and each one
+        // after a pause, is a tenth of a line, and ten of them went by before
+        // the PC saw one.
+        func lines(_ delta: CGFloat) -> CGFloat {
+            precise || delta == 0 || abs(delta) >= 1 ? delta : (delta < 0 ? -1 : 1)
+        }
+        let deltaX = lines(deltaX), deltaY = lines(deltaY)
         let unit: CGFloat = precise ? unitsPerPoint : unitsPerLine
         // What is left over is carried only the way it was going. Carried
         // against a turn of the wheel, a leftover of 0.9 made the first notch
@@ -2524,6 +2636,16 @@ public final class InputCapture {
         let lastY = insetY > 0 ? safe.maxY : max(safe.minY, safe.maxY - 1)
         return CGPoint(x: min(max(source.minX + unit.x * source.width, safe.minX), lastX),
                        y: min(max(source.minY + unit.y * source.height, safe.minY), lastY))
+    }
+
+    /// The button a swipe between pages stands for: the mouse's back button
+    /// for one to the right, its forward button for one to the left, as in
+    /// Finder and Safari. AppKit's positive deltaX is the first of them.
+    ///
+    /// Only the swipe macOS makes with three fingers, when it is set to; with
+    /// two it is a scroll, and a page may want that itself.
+    static func button(forSwipe deltaX: CGFloat) -> SMTInput.MouseButton? {
+        deltaX == 0 ? nil : (deltaX > 0 ? .extra1 : .extra2)
     }
 
     private func button(for event: NSEvent) -> SMTInput.MouseButton? {

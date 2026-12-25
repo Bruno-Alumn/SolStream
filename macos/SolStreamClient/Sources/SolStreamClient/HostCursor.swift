@@ -22,8 +22,8 @@ enum HostCursor {
     /// The macOS cursor closest to a Windows one.
     ///
     /// Approximate by necessity: the two sets do not correspond. Windows has
-    /// diagonal resize cursors and a four-way move cursor that AppKit exposes no
-    /// public equivalent for before macOS 15, and macOS has no busy pointer an
+    /// diagonal resize cursors, which AppKit has only from macOS 15, and a
+    /// four-way move cursor it has not at all, and macOS has no busy pointer an
     /// application is allowed to set — the spinner belongs to the system and
     /// means *this* app is not responding, which would be a lie. Those fall back
     /// to the arrow rather than to something that looks deliberate and is wrong.
@@ -34,6 +34,8 @@ enum HostCursor {
         case "crosshair":  return .crosshair
         case "resizeWE":   return .resizeLeftRight
         case "resizeNS":   return .resizeUpDown
+        case "resizeNWSE": return diagonal(.topLeft)
+        case "resizeNESW": return diagonal(.topRight)
         case "no":         return .operationNotAllowed
         case "uparrow":    return .resizeUp
         case "help":       return .contextualMenu
@@ -41,10 +43,17 @@ enum HostCursor {
         // or with the mouse let go, the arrow is all there is to aim with.
         // While gaming mode holds the mouse the Mac's cursor is hidden anyway.
         case hidden:       return .arrow
-        // "wait", "appstarting", "move", "resizeNWSE", "resizeNESW" and anything
-        // an application drew itself all land here.
+        // "wait", "appstarting", "move" and anything an application drew
+        // itself all land here.
         default:           return .arrow
         }
+    }
+
+    private enum Corner { case topLeft, topRight }
+
+    private static func diagonal(_ corner: Corner) -> NSCursor {
+        guard #available(macOS 15.0, *) else { return .arrow }
+        return .frameResize(position: corner == .topLeft ? .topLeft : .topRight, directions: .all)
     }
 
 }

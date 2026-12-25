@@ -155,6 +155,15 @@ public final class MetalView: NSView {
         super.otherMouseDown(with: event)
     }
 
+    /// Told of every scroll over the view, whether or not its window has the
+    /// keyboard. See `InputCapture.handleViewScroll`.
+    public var onScroll: ((NSEvent) -> Void)?
+
+    public override func scrollWheel(with event: NSEvent) {
+        onScroll?(event)
+        super.scrollWheel(with: event)
+    }
+
     // MARK: - Text from outside the keyboard
 
     /// Told of text inserted into the view by the system rather than typed:
