@@ -605,13 +605,20 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
     private func installMonitor() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
             [weak self] event in
-            guard let self, let panel = self.panel else { return event }
-            // A click anywhere outside the list dismisses it without choosing.
-            if event.window !== panel {
-                self.closeList(commit: false)
-            }
+            self?.clicked(event)
             return event
         }
+    }
+
+    /// A click somewhere in the app while the list is open, before it goes to
+    /// where it was made. Outside the list it dismisses it without choosing.
+    /// Not on this control, whose own `mouseDown` closes it: closed here
+    /// first, the list was opened again by the same click.
+    func clicked(_ event: NSEvent) {
+        guard let panel, event.window !== panel else { return }
+        let isOwn = event.type == .leftMouseDown && event.window === window
+            && bounds.contains(convert(event.locationInWindow, from: nil))
+        if !isOwn { closeList(commit: false) }
     }
 
     private func removeMonitor() {
