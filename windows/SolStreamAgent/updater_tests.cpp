@@ -2432,6 +2432,14 @@ void TestAgentRules() {
     CHECK(!ForegroundIsMacsOwnDoing(true, 0, 5000));
     CHECK(!ForegroundIsMacsOwnDoing(false, 5200, 5000));
 
+    // A Store application's window is not held back for a match by process
+    // that cannot come; one whose process is known, and any shortcut, waits.
+    using solstream::LaunchSettleMs;
+    CHECK(LaunchSettleMs(true, 0) == 500);
+    CHECK(LaunchSettleMs(true, 4711) == 3000);
+    CHECK(LaunchSettleMs(false, 0) == 3000);
+    CHECK(LaunchSettleMs(false, 4711) == 3000);
+
     // Asked again for an application whose administrator prompt is still up:
     // answered at once, not started again behind it. Any other application,
     // one whose prompt was answered, and one waited on too long start anew.

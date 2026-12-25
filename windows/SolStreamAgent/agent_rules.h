@@ -61,6 +61,19 @@ inline bool ForegroundIsMacsOwnDoing(bool held, uint64_t mac_press_at, uint64_t 
     return held && mac_press_at != 0 && mac_press_at >= asked_at;
 }
 
+/// How long the first new window after a launch waits for a better match, one
+/// of the very process that was started, before it is the answer.
+///
+/// Three seconds for a shortcut: it may start a stub that opens the real
+/// application, or an application that shows a splash screen first. A Store
+/// application is started by Windows, which names no process (`started_pid`
+/// zero), so no better match can come, and it has its one window from the
+/// start: Calculator was held back three seconds with its window open. Half a
+/// second there, for a window that is still being put up.
+constexpr uint64_t LaunchSettleMs(bool store_app, DWORD started_pid) {
+    return store_app && started_pid == 0 ? 500 : 3000;
+}
+
 /// How long a launch left waiting on an administrator prompt is remembered.
 /// One whose ShellExecuteEx never returns at all -- a hung shell extension --
 /// must not answer "waiting for approval" for that application for ever.
