@@ -1661,10 +1661,12 @@ public final class InputCapture {
     /// here of modifiers: with ⌃, ⌥ or ⌘ held the scroll is not sent, rather
     /// than sent as a plain one. Nor while a button is down, which is a drag
     /// in the other window that moving the PC's pointer would drag away, nor
-    /// while a game anywhere has the mouse.
+    /// while a game anywhere has the mouse, or would take the pointer's move
+    /// for the player turning round: see `handleUncapturedOverGame`.
     public func handleViewScroll(_ event: NSEvent) {
         guard !isCapturing, onInput != nil, !pointerHeldBack, acceptsInput(),
               let view = targetView, Self.pointerHolder == nil, buttonsPressedNow() == 0,
+              Self.pointerMode != .gaming || !gameReadsMotion,
               event.modifierFlags.isDisjoint(with: [.control, .option, .command]),
               isOverOwnUI?(event.locationInWindow) != true,
               !view.inLiveResize, !(view.window?.inLiveResize ?? false),

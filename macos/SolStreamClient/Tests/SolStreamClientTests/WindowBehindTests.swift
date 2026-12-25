@@ -121,13 +121,22 @@ final class WindowBehindTests: XCTestCase {
         game.pointerStandIn = { CGPoint(x: 0.5, y: 0.5) }
         game.buttonsPressedNow = { 0 }
         game.enableCapture()
+        game.hostCursorVisibilityChanged(hidden: false)
         game.hostCursorVisibilityChanged(hidden: true)
-        try XCTSkipUnless(game.isPointerCaptured)
+        XCTAssertTrue(game.isPointerCaptured)
         capture.handleViewScroll(try scroll())
         XCTAssertEqual(packets, [])
         game.disableCapture()
         capture.handleViewScroll(try scroll())
         XCTAssertEqual(kinds, [position, wheel])
+
+        // Let go of with ⌃⌥ and still reading the mouse's motion, in this
+        // window: the pointer's move would turn the player round.
+        packets = []
+        capture.hostCursorVisibilityChanged(hidden: false)
+        capture.hostCursorVisibilityChanged(hidden: true)
+        capture.handleViewScroll(try scroll())
+        XCTAssertEqual(packets, [])
         withExtendedLifetime(gameWindow) {}
     }
 
