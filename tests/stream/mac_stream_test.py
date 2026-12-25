@@ -18,10 +18,9 @@ neither shows is the two real ends together: a real PC's encoder and its
 timing, a real network, or a person's own screen.
 
 Needs `cryptography` and `av`, and a logged-in Mac. The app keeps its token in
-a folder of the test's, leaves the keychain alone and looks for no update, but
-reads this account's SolStream settings and shares its clipboard with the
-stand-in, so run it on a machine kept for tests, with nothing else on the
-host's ports.
+a folder of the test's, leaves the keychain alone, looks for no update and,
+without --clipboard, leaves the clipboard alone. It does read this account's
+SolStream settings, and it needs the host's ports to itself.
 """
 
 import argparse
@@ -59,16 +58,17 @@ def near(pixels, colour, tolerance):
     return (abs(pixels - colour) <= tolerance).all(axis=-1)
 
 
-def check_screenshot(path, turn):
+def check_screenshot(path, turn, tolerance):
     """The stream's four areas fill the window under its title bar, each in its place."""
     shot = window_in(path)
     height, width, _ = shot.shape
-    tolerance = 24
     wanted = [AREAS[(area + turn) % 4] for area in range(4)]
     found = [near(shot, colour, tolerance) for colour in wanted]
     streamed = found[0] | found[1] | found[2] | found[3]
-    rows, columns = streamed.any(axis=1).nonzero()[0], streamed.any(axis=0).nonzero()[0]
-    if not len(rows):
+    # Most of a row, or it is a button in the title bar that has the colour.
+    rows = (streamed.mean(axis=1) > 0.5).nonzero()[0]
+    columns = (streamed.mean(axis=0) > 0.5).nonzero()[0]
+    if not len(rows) or not len(columns):
         raise Failed(f"none of the stream's colours is in the app's {width}x{height} window; its "
                      f"middle is {tuple(shot[height // 2, width // 4])}")
     top, bottom, left, right = rows[0], rows[-1] + 1, columns[0], columns[-1] + 1
@@ -112,7 +112,7 @@ def app_log():
     return pathlib.Path(temporary) / "SolStreamTests" / "SolStream.log"
 
 
-def test(host, app, screenshot):
+def test(host, app, screenshot, tolerance):
     began = time.monotonic()
     alive = lambda: app.poll() is None
     step = lambda name: print(f"{name} ({time.monotonic() - began:.0f} s)", flush=True)
@@ -227,13 +227,17 @@ def test(host, app, screenshot):
 
     step("The screenshot")
     check(screenshot.exists(), "it is there")
-    check_screenshot(screenshot, stream.turn)
+    check_screenshot(screenshot, stream.turn, tolerance)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", required=True, type=pathlib.Path)
     parser.add_argument("--artifacts", default="mac-stream-test", type=pathlib.Path)
+    parser.add_argument("--clipboard", action="store_true",
+                        help="share this Mac's clipboard with the stand-in, as the app does")
+    parser.add_argument("--tolerance", type=int, default=24,
+                        help="how far off a colour may be; 48 on a wide-gamut screen")
     options = parser.parse_args()
     artifacts = options.artifacts.resolve()
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -252,13 +256,15 @@ def main():
          "--host", "127.0.0.1", "--agent-token", token.hex(), "--launch", APP_NAME,
          "--fps", "30", "--bitrate", "4000", "--test-input",
          "--screenshot-after", str(SCREENSHOT_AFTER), "--screenshot-path", str(screenshot),
+         # As a property list: "NO" is a string, which is no answer to the app.
+         "-SolStream.syncsClipboard", "<true/>" if options.clipboard else "<false/>",
          # No last PC, as the UI tests start it: read before its own settings.
          "-SolStream.lastHost", "", "-SolStream.recentHosts", "()", "-SolStream.lastApp", ""],
         env=dict(os.environ, SOLSTREAM_TOKEN_DIR=tokens.name),
         stdout=open(artifacts / "output.txt", "wb"), stderr=subprocess.STDOUT)
     began, failure = time.monotonic(), None
     try:
-        test(host, app, screenshot)
+        test(host, app, screenshot, options.tolerance)
     except Failed as error:
         failure = str(error)
     except Exception as error:    # a line of what the app sent that makes no sense

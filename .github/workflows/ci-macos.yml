@@ -87,7 +87,7 @@ jobs:
         id: stream
         if: github.event_name != 'pull_request' || steps.packaging.outputs.changed == 'true'
         run: |
-          "$RUNNER_TEMP/venv/bin/python" tests/stream/mac_stream_test.py --app macos/SolStreamClient/.build/release/SolStream.app --artifacts mac-stream-test
+          "$RUNNER_TEMP/venv/bin/python" tests/stream/mac_stream_test.py --app macos/SolStreamClient/.build/release/SolStream.app --artifacts mac-stream-test --clipboard
       - name: Keep the app's log and screenshot
         # A failure, or a run by hand, which is made to look at them.
         if: steps.stream.outcome != 'skipped' && (failure() || github.event_name == 'workflow_dispatch')

@@ -55,7 +55,7 @@ public enum TokenStore {
         defer { lock.unlock() }
         if stored(host) != nil { return true }
         if legacyChecked.contains(host) { return false }
-        if UserDefaults.standard.string(forKey: legacyPrefix + host) != nil { return true }
+        if legacyDefault(host) != nil { return true }
         // Attributes only: whether an old keychain item exists is answerable
         // without its contents, so this never puts up a prompt.
         var query = keychainQuery(host)
@@ -84,7 +84,7 @@ public enum TokenStore {
         defer { lock.unlock() }
         if !loaded().isEmpty { return true }
         if legacyAnyChecked { return false }
-        if UserDefaults.standard.dictionaryRepresentation().keys
+        if legacyDefaultsAreOurs, UserDefaults.standard.dictionaryRepresentation().keys
             .contains(where: { $0.hasPrefix(legacyPrefix) }) { return true }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
@@ -216,7 +216,7 @@ public enum TokenStore {
         var current = loaded()
         for key in current.keys where sameHost(key, host) { current[key] = nil }
         save(current)
-        UserDefaults.standard.removeObject(forKey: legacyPrefix + host)
+        if legacyDefaultsAreOurs { UserDefaults.standard.removeObject(forKey: legacyPrefix + host) }
         if !runningTests { SecItemDelete(keychainQuery(host) as CFDictionary) }
     }
 
@@ -228,7 +228,7 @@ public enum TokenStore {
         save([:])
         // The test runner's own preferences, under a test: safe to clear.
         for key in UserDefaults.standard.dictionaryRepresentation().keys
-        where key.hasPrefix(legacyPrefix) {
+        where legacyDefaultsAreOurs && key.hasPrefix(legacyPrefix) {
             UserDefaults.standard.removeObject(forKey: key)
         }
         guard !runningTests else { return }
@@ -269,7 +269,8 @@ public enum TokenStore {
     /// A folder for the token file given in the environment, as the UI tests
     /// give the app they launch: that app is the real binary, without XCTest
     /// loaded, and otherwise read the person's tokens and moved -- deleting --
-    /// the old keychain items. Set, the keychain is left alone too.
+    /// the old keychain items. Set, the keychain is left alone too, and what
+    /// an old build kept in preferences.
     public static let environmentDirectory: URL? = ProcessInfo.processInfo
         .environment["SOLSTREAM_TOKEN_DIR"].flatMap { $0.isEmpty ? nil : $0 }
         .map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -320,7 +321,7 @@ public enum TokenStore {
         // in two stores that could disagree -- and only then: a write that
         // failed leaves the old copy the only one that outlives this run.
         guard save(current) else { return false }
-        UserDefaults.standard.removeObject(forKey: legacyPrefix + host)
+        if legacyDefaultsAreOurs { UserDefaults.standard.removeObject(forKey: legacyPrefix + host) }
         if !runningTests { SecItemDelete(keychainQuery(host) as CFDictionary) }
         return true
     }
@@ -371,8 +372,13 @@ public enum TokenStore {
     }
 
     private static func legacyDefault(_ host: String) -> String? {
-        UserDefaults.standard.string(forKey: legacyPrefix + host)
+        legacyDefaultsAreOurs ? UserDefaults.standard.string(forKey: legacyPrefix + host) : nil
     }
+
+    /// Not when a test has given the real app a folder for its tokens: its
+    /// preferences are still the person's, and a token found there was moved
+    /// into the test's folder and gone with it.
+    private static var legacyDefaultsAreOurs: Bool { environmentDirectory == nil }
 
     private static func keychainQuery(_ host: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
