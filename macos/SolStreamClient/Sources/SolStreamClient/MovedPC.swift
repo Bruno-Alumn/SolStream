@@ -23,6 +23,9 @@ final class MovedPC {
     /// far, and returns how to stop.
     typealias Discover = (@escaping ([DiscoveredHost]) -> Void) -> () -> Void
 
+    /// Runs the closure on the main thread once that many seconds have passed.
+    typealias After = (TimeInterval, @escaping () -> Void) -> Void
+
     /// What to do when it was not found, if the kept address has failed by then.
     var onNotFound: (() -> Void)?
 
@@ -37,11 +40,13 @@ final class MovedPC {
     ///   - host: the address it was kept with.
     ///   - name: the PC's own name, as it gave it when paired; nil for none.
     ///   - others: the other addresses it is paired at.
+    ///   - after: the clock; a test's own, so that it does not race the machine.
     ///   - isNamesake: whether an address is another PC by the same name.
     ///   - onFound: told the address it answers at, on the main thread, once
     ///     at most, and not after `stop`.
     init(host: String, name: String?, others: [String],
          headStart: TimeInterval = MovedPC.headStart, patience: TimeInterval = MovedPC.patience,
+         after: After = { DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1) },
          discover: Discover = MovedPC.onTheNetwork,
          isNamesake: @escaping (String) -> Bool = { _ in false },
          reach: @escaping (String) -> Bool = {
@@ -61,12 +66,12 @@ final class MovedPC {
                 DispatchQueue.main.async { self?.found(other) }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + headStart) { [weak self] in
+        after(headStart) { [weak self] in
             guard let self else { return }
             self.headStartOver = true
             self.tellIfFound()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
+        after(patience) { [weak self] in
             guard let self, self.isRunning else { return }
             let notFound = self.onNotFound
             self.stop()
