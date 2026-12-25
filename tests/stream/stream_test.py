@@ -9,7 +9,8 @@ picture (decoded, and the right colour in
 the right place), the keys and the click that go back, the clipboard, a file
 sent over, that the PC is kept awake, that quitting a web app leaves the
 browser, that a second stream opens after the first, in packets that fit a Tailscale-sized link, that what is lost on the way
-is sent again to a client that asks and to no other, and that the host says it
+is sent again to a client that asks and to no other, that the picture keeps
+coming while every core is busy with something else, and that the host says it
 encodes in software and has no sound device, which is so of CI's runner and not
 of most PCs. Written from docs/transport-smt1.md and the host's README rather than
 from either program's code, so a change that breaks the wire breaks this.
@@ -523,6 +524,47 @@ def picker_icons(control, window):
     check(sum(took) < 10, "and soon enough")
 
 
+def busy_pc(control, address, display, target):
+    """The picture keeps coming while every core has more than it can do.
+
+    This client and the window being streamed are put ahead of that work, so
+    that it is the host's own share of the PC that is measured.
+    """
+    print("A busy PC", flush=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    normal, high = 0x20, 0x80
+    window = kernel.OpenProcess(0x0200, False, target.pid)
+    busy, seconds = [], 6
+    try:
+        check(kernel.SetPriorityClass(window, high)
+              and kernel.SetPriorityClass(kernel.GetCurrentProcess(), high),
+              "the test itself is ahead of the work")
+        stream = Stream(control, address, display["name"], fps=30, bitrate=8000000, audio=0)
+        stream.run(lambda: stream.decoded >= 30, 40, "30 pictures never arrived")
+        for _ in range(2 * os.cpu_count()):
+            busy.append(subprocess.Popen([sys.executable, "-c", "while True: pass"],
+                                         creationflags=normal))
+        settled = time.monotonic() + 2
+        stream.run(lambda: time.monotonic() > settled, 30, "the stream stopped")
+        seen, end = stream.pictures, time.monotonic() + seconds
+        stream.run(lambda: time.monotonic() > end, 30, "the stream stopped")
+        rate = (stream.pictures - seen) / seconds
+        # 30 here with the host's picture threads ahead of the work, 1 to 9
+        # with them level with it.
+        check(rate >= 20, f"with {len(busy)} busy processes on {os.cpu_count()} cores the "
+                          f"picture keeps up: {rate:.1f} of 30 fps")
+    finally:
+        for process in busy:
+            process.kill()
+        kernel.SetPriorityClass(window, normal)
+        kernel.SetPriorityClass(kernel.GetCurrentProcess(), normal)
+        kernel.CloseHandle(window)
+        control.ask({"cmd": "media", "op": "stop"}, "media")
+
+
 def minimised(control, window):
     """A streamed window minimised on the PC is covered by nothing."""
     print("Minimised", flush=True)
@@ -663,7 +705,7 @@ def displays_change(address, token):
         time.sleep(4)
 
 
-def test(host_exe, address, token, artifacts):
+def test(host_exe, address, token, artifacts, target):
     print("Pairing", flush=True)
     stranger = Control(address, token)
     check(stranger.hello.get("needsAuth") is True, "the host asks for the token")
@@ -807,6 +849,8 @@ def test(host_exe, address, token, artifacts):
     finally:
         control.ask({"cmd": "media", "op": "stop"}, "media")
 
+    busy_pc(control, address, display, target)
+
     print("Again", flush=True)
     requests = awake_requests()
     if requests is not None:
@@ -864,7 +908,7 @@ def main():
                     raise Failed(f"the host is not listening (exit code {host.poll()})")
                 time.sleep(0.5)
         time.sleep(1)
-        test(options.host_exe, "127.0.0.1", token, options.artifacts)
+        test(options.host_exe, "127.0.0.1", token, options.artifacts, target)
         check(host.poll() is None, "the host is still running")
         # How bursty the pacer was on this machine: how far behind its slot a
         # datagram left at worst, in each five seconds.

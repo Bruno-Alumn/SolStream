@@ -1635,9 +1635,25 @@ bool MediaSession::Start(const unsigned char* okm, const MediaConfig& config,
     }
 
     s.running.store(true);
-    s.receiveThread = std::thread([&s] { s.ReceiveLoop(); });
-    s.senderThread = std::thread([&s] { s.SenderLoop(); });
-    s.captureThread = std::thread([&s] { s.CaptureLoop(); });
+    // Ahead of the ordinary threads of whatever else the PC is running. Level
+    // with them, each waited its turn behind a game or a build on every core,
+    // and the picture stood still while the application ran on: with one busy
+    // process a core, 30 fps became 8, and with three, 1 to 2; ahead of them
+    // it stays 30. Measured with the software encoder, as busy_pc in
+    // tests/stream/stream_test.py does. The multimedia scheduler, which the
+    // sound's thread uses, was tried and helped little: 13 and 2 fps.
+    const auto ahead = [](auto loop) {
+        return std::thread([loop] {
+            if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST)) {
+                Log("[media] a picture thread stays at normal priority (%lu)",
+                    (unsigned long) GetLastError());
+            }
+            loop();
+        });
+    };
+    s.receiveThread = ahead([&s] { s.ReceiveLoop(); });
+    s.senderThread = ahead([&s] { s.SenderLoop(); });
+    s.captureThread = ahead([&s] { s.CaptureLoop(); });
     if (config.audio) {
         s.audioThread = std::thread([&s] {
             s.audio.Run(s.config.audioEncoding, s.config.audioProcesses,
