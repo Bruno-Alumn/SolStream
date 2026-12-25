@@ -142,7 +142,8 @@ final class EditMenuTests: XCTestCase {
 
     /// ⌥ would make it Ctrl+Alt+V: let go of on the PC before the letter
     /// -- and after Ctrl, or it would open the application's menu bar -- whether the
-    /// menu swallowed its release or VoiceOver's keys are still held.
+    /// menu swallowed its release or VoiceOver's keys are still held. The
+    /// key that does nothing (e8) is there against the menu bar as well.
     func testOptionIsNotPartOfTheShortcut() {
         let option = NSEvent.ModifierFlags.option.rawValue | 0x20
         for now in [0, option] {
@@ -152,7 +153,7 @@ final class EditMenuTests: XCTestCase {
             capture.modifierFlagsNow = { NSEvent.ModifierFlags(rawValue: now) }
             XCTAssertEqual(record(capture) { _ = capture.handleKeyEvent(flagsChanged(0x3A, option)) }, ["s38+"])
             XCTAssertEqual(record(capture) { capture.send(.paste) },
-                           ["s1d+", "s38-", "v56+", "v56-", "s1d-"])
+                           ["s1d+", "ve8+", "ve8-", "s38-", "v56+", "v56-", "s1d-"])
         }
     }
 

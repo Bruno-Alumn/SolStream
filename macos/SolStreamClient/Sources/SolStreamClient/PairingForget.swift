@@ -29,6 +29,7 @@ enum PairingForget {
         for host in hosts {
             TokenStore.remove(for: host)
             WakeOnLAN.setTargets([], for: host, in: defaults)
+            StreamPlaces.forget(host: host, in: defaults)
         }
         // Kept, the next launch would reconnect to the PC just forgotten, by
         // itself, and ask for its token at once.

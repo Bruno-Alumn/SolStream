@@ -15,8 +15,14 @@ import Foundation
 /// long as it stays off -- the channel tries for ever, by design -- and that
 /// kept the display lit and the Mac awake all night. The picture coming back
 /// holds again.
+///
+/// And for a picture somebody can see: with every stream window minimised,
+/// covered or on another Space, the Mac is as idle as it would be without
+/// them, and a stream left open behind everything kept the screen lit all
+/// night just the same. The same `grace`, so stepping over to another Space
+/// changes nothing.
 final class StayAwake {
-    /// How long a lost picture still holds: longer than a Wi-Fi blip, a PC's
+    /// How long a lost or hidden picture still holds: longer than a Wi-Fi blip, a PC's
     /// restart of the stream or a change of settings, so a film does not go
     /// dark over a short outage.
     static let grace: TimeInterval = 120
@@ -27,8 +33,12 @@ final class StayAwake {
     /// it returns is called first.
     private let after: (TimeInterval, @escaping () -> Void) -> () -> Void
     private var activity: NSObjectProtocol?
-    /// Calls off the release a lost picture is waiting for.
+    /// Calls off the release a lost or hidden picture is waiting for.
     private var cancelRelease: (() -> Void)?
+    /// There is a picture, and a window it can be seen in. Both, or the hold
+    /// goes after `grace`.
+    private var hasPicture = false
+    private var isSeen = true
 
     init(begin: @escaping (String) -> NSObjectProtocol = {
              ProcessInfo.processInfo.beginActivity(
@@ -47,14 +57,40 @@ final class StayAwake {
 
     var isHeld: Bool { activity != nil }
 
-    /// Held once however often it is asked: Switch App and Retry start a
-    /// stream over one already held.
+    /// A stream is opening, in a window that is about to be seen. Held once
+    /// however often it is asked: Switch App and Retry start a stream over
+    /// one already held.
     func hold() {
-        guard activity == nil else { return }
-        activity = begin("Streaming from the PC")
+        hasPicture = true
+        isSeen = true
+        settle()
     }
 
+    /// The stream is over.
     func release() {
+        hasPicture = false
+        letGo()
+    }
+
+    /// Hold, or start counting towards letting go. Counted from the first
+    /// time either is missing: the watchdog says "stalled" every second or
+    /// so, and a count started again by each would never end.
+    private func settle() {
+        if hasPicture, isSeen {
+            cancelRelease?()
+            cancelRelease = nil
+            guard activity == nil else { return }
+            activity = begin("Streaming from the PC")
+        } else if activity != nil, cancelRelease == nil {
+            cancelRelease = after(Self.grace) { [weak self] in
+                guard let self, self.cancelRelease != nil else { return }
+                self.cancelRelease = nil
+                self.letGo()
+            }
+        }
+    }
+
+    private func letGo() {
         cancelRelease?()
         cancelRelease = nil
         guard let activity else { return }
@@ -62,23 +98,23 @@ final class StayAwake {
         self.activity = nil
     }
 
-    /// The picture has stopped, or is being fetched again. Counted from the
-    /// first report: the watchdog says "stalled" every second or so, and a
-    /// count started again by each would never end.
+    /// The picture has stopped, or is being fetched again.
     func pictureLost() {
-        guard activity != nil, cancelRelease == nil else { return }
-        cancelRelease = after(Self.grace) { [weak self] in
-            guard let self, self.cancelRelease != nil else { return }
-            self.cancelRelease = nil
-            self.release()
-        }
+        hasPicture = false
+        settle()
     }
 
-    /// A picture is on screen: held, and held again if it had been let go.
+    /// Pictures are coming: held, and held again if it had been let go --
+    /// once a window can be seen.
     func pictureBack() {
-        cancelRelease?()
-        cancelRelease = nil
-        hold()
+        hasPicture = true
+        settle()
+    }
+
+    /// Whether any stream window can be seen, whenever that may have changed.
+    func seen(_ seen: Bool) {
+        isSeen = seen
+        settle()
     }
 
     deinit { release() }

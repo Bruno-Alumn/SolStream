@@ -829,8 +829,11 @@ public final class InputCapture {
             // itself. Sent by position, the PC would have composed with the
             // accent at that place on its own layout -- or typed a quote.
             if swallowedDeadKeys.contains(event.keyCode) {
-                if event.type == .keyUp { swallowedDeadKeys.remove(event.keyCode) }
-                return true
+                if event.isARepeat { return true }
+                swallowedDeadKeys.remove(event.keyCode)
+                // A press anew is one of its own: under ⌘ macOS may never
+                // deliver the release, and it would be swallowed too.
+                if event.type == .keyUp { return true }
             }
             // With ⌥ only where that is how the layout types a symbol: a
             // German Mac's ⌥N is '~', but on a US Mac ⌥E is the PC's Alt+E.
@@ -857,11 +860,19 @@ public final class InputCapture {
                                                      ignoringModifiers: event.charactersIgnoringModifiers)
             }
             var keyCode = event.keyCode
+            // Space typed while ⌥ is still down from the dead key before it:
+            // the accent, and the no-break space ⌥Space is. Only the first of
+            // them was meant, and goes as a key does, with Alt lifted for it.
+            var characters = event.characters
+            if event.modifierFlags.contains(.option), characters?.count == 2,
+               characters?.last == "\u{A0}" {
+                characters?.removeLast()
+            }
             // An accent that did not combine with the key after it -- ´ then k
             // -- is two characters, which no one key types: they go as text.
             if held == nil, event.type == .keyDown, typesMacCharacters,
                event.modifierFlags.isDisjoint(with: [.command, .control]),
-               let typed = event.characters, typed.count > 1,
+               let typed = characters, typed.count > 1,
                typed.unicodeScalars.allSatisfy({ !Self.isControl($0)
                                                  && !(0xF700...0xF8FF).contains($0.value) }) {
                 sendText(typed)
@@ -877,7 +888,7 @@ public final class InputCapture {
                     character = keyCharacters[event.keyCode]
                     letter = keyLetters[event.keyCode]
                 } else if typesMacCharacters {
-                    character = Self.characterToSend(characters: event.characters,
+                    character = Self.characterToSend(characters: characters,
                                                      flags: event.modifierFlags,
                                                      isOptionLetter: { isOptionLetter($0, event) })
                     if sendsShortcutLetters {
@@ -956,7 +967,7 @@ public final class InputCapture {
                 apply(policy.wantsCapture(after: .releaseChord, moment(pointerInside: true)),
                       because: "⌃⌥")
             }
-            syncModifiers(to: flags)
+            syncModifiers(to: flags, optionsOwnEvent: event.keyCode == 0x3A || event.keyCode == 0x3D)
             // Never swallowed: AppKit tracks modifier state from these, and a
             // window that stops seeing them is one that thinks ⌘ is still down
             // long after it was let go.
@@ -1347,8 +1358,12 @@ public final class InputCapture {
     /// held, or without the Shift the letter was typed with, until that key
     /// was pressed again. Every event says what is really held, so the next
     /// one puts it right.
-    private func syncModifiers(to flags: NSEvent.ModifierFlags) {
+    /// - Parameter optionsOwnEvent: the event is a ⌥ key's own. ⌥ found up by
+    ///   any other was let go of somewhere else, with who knows what pressed
+    ///   under it there: no tap of Alt.
+    private func syncModifiers(to flags: NSEvent.ModifierFlags, optionsOwnEvent: Bool = false) {
         let held = Self.heldModifierBits(flags.rawValue, last: lastDeviceFlags)
+        if !optionsOwnEvent, held & Self.optionBits == 0 { maskAltTap() }
         if held != lastDeviceFlags {
             let modifiers = Self.modifiers(from: flags)
             for change in Self.modifierChanges(from: lastDeviceFlags, to: held,
@@ -1643,10 +1658,12 @@ public final class InputCapture {
               ProcessInfo.processInfo.systemUptime - press.timestamp < Self.pressStaysGood else {
             return
         }
+        // The left button has been pressed since: that is the click wanted.
+        guard buttonsPressedNow() & Self.pressedMask(of: .left) == 0 else { return }
         handleMouseEvent(press, firstMouse: true)
         // Let go of while the window was coming forward, with no monitor yet
         // to see it.
-        if buttonsPressedNow() == 0 {
+        if let button = button(for: press), buttonsPressedNow() & Self.pressedMask(of: button) == 0 {
             releaseStrandedButtons("the click was over before the window was key")
         }
     }
@@ -1656,8 +1673,9 @@ public final class InputCapture {
     /// scrolls under the pointer like any other.
     ///
     /// The PC turns the wheel over whatever its pointer is on, whichever
-    /// window has its keyboard too, and streamed windows never cover each
-    /// other there. Its keyboard is the other window's, so nothing is said
+    /// window has its keyboard too -- as Windows is set unless somebody
+    /// changed it -- and the streamed windows of the capture display do not
+    /// overlap there. Its keyboard is the other window's, so nothing is said
     /// here of modifiers: with ⌃, ⌥ or ⌘ held the scroll is not sent, rather
     /// than sent as a plain one. Nor while a button is down, which is a drag
     /// in the other window that moving the PC's pointer would drag away, nor
@@ -1666,7 +1684,7 @@ public final class InputCapture {
     public func handleViewScroll(_ event: NSEvent) {
         guard !isCapturing, onInput != nil, !pointerHeldBack, acceptsInput(),
               let view = targetView, Self.pointerHolder == nil, buttonsPressedNow() == 0,
-              Self.pointerMode != .gaming || !gameReadsMotion,
+              Self.pointerMode != .gaming || !(gameReadsMotion || ownerReadsMotion()),
               event.modifierFlags.isDisjoint(with: [.control, .option, .command]),
               isOverOwnUI?(event.locationInWindow) != true,
               !view.inLiveResize, !(view.window?.inLiveResize ?? false),
@@ -2202,9 +2220,13 @@ public final class InputCapture {
     /// is not captured: ⌃⌥ let it go, or the pointer is over something
     /// covering the picture. Only asked once a captured mouse has been ruled
     /// out.
-    private var gameReadsMotion: Bool {
+    public var gameReadsMotion: Bool {
         policy.isFollowing(followsCursor) && policy.hostCursorHidden
     }
+
+    /// The same of the window a dialog is shown over, for a dialog's capture:
+    /// it is never told of the PC's cursor itself.
+    public var ownerReadsMotion: () -> Bool = { false }
 
     /// Pointer events while `gameReadsMotion`, which mostly go nowhere.
     ///
@@ -2640,9 +2662,9 @@ public final class InputCapture {
                        y: min(max(source.minY + unit.y * source.height, safe.minY), lastY))
     }
 
-    /// The button a swipe between pages stands for: the mouse's back button
-    /// for one to the right, its forward button for one to the left, as in
-    /// Finder and Safari. AppKit's positive deltaX is the first of them.
+    /// The button a swipe between pages stands for: back for a positive
+    /// deltaX and forward for a negative one, as the browsers on a Mac take
+    /// it, so the PC goes the way the page would go here.
     ///
     /// Only the swipe macOS makes with three fingers, when it is set to; with
     /// two it is a scroll, and a page may want that itself.

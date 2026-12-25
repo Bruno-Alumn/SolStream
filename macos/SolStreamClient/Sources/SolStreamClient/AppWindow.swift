@@ -436,13 +436,18 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// - Parameter quietly: a window the PC opened by itself. With another
     ///   Mac app in front it is only put in front of SolStream's own windows:
     ///   not made key, and SolStream is not brought forward.
-    func show(after previous: NSWindow? = nil, whenPlaced: Bool = false, quietly: Bool = false) {
+    /// - Parameter others: the stream windows already open, for a window
+    ///   going back to its own place to keep off.
+    func show(after previous: NSWindow? = nil, whenPlaced: Bool = false, quietly: Bool = false,
+              others: [NSWindow] = []) {
         if whenPlaced, !firstPlacementDone {
             revealWhenPlaced = true
             window?.alphaValue = 0
         }
         if let window {
-            if let previous, previous.isVisible, !previous.isMiniaturized,
+            if restorePlace(of: window, others: others) {
+                // Where it was last put.
+            } else if let previous, previous.isVisible, !previous.isMiniaturized,
                !previous.styleMask.contains(.fullScreen) {
                 window.setFrameTopLeftPoint(NSPoint(x: previous.frame.minX, y: previous.frame.maxY))
                 // From zero the window stays put and the step is returned.
@@ -456,6 +461,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 // bottom-left corner, half of it below the edge of the display.
                 window.center()
             }
+            ownFrame = window.frame
         }
         guard Follow.showActivates(quietly: quietly, appActive: NSApp.isActive) else {
             window?.orderFront(nil)
@@ -463,6 +469,57 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - Its place on the Mac
+
+    /// What this window's place is kept under between runs; nil for one whose
+    /// place is nobody's choice. See `StreamPlaces`.
+    var placeKey: String?
+    /// Its frame as this app last set it, for as long as nobody else has.
+    private var ownFrame: NSRect?
+    /// Somebody moved or resized it, now or when its place was kept.
+    private var isArranged = false
+
+    private func restorePlace(of window: NSWindow, others: [NSWindow]) -> Bool {
+        guard let placeKey, let kept = StreamPlaces.place(for: placeKey) else { return false }
+        let content = window.contentView?.bounds.size ?? .zero
+        guard let place = StreamPlaces.opening(
+            kept, chrome: CGSize(width: window.frame.width - content.width,
+                                 height: window.frame.height - content.height),
+            others: others.map { CGPoint(x: $0.frame.minX, y: $0.frame.maxY) }) else { return false }
+        isArranged = true
+        // Not a resize to tell the PC of: its window is placed to fit this
+        // one right after. Beside other windows it opens at the size there is
+        // room for on the capture display, as it was built.
+        if neighbours().isEmpty {
+            isMatchingHostSize = true
+            window.setContentSize(place.size)
+            DispatchQueue.main.async { [weak self] in self?.isMatchingHostSize = false }
+        }
+        window.setFrameTopLeftPoint(place.corner)
+        return true
+    }
+
+    /// Whether the window is where somebody put it, not where it opened or
+    /// was fitted to the PC's window.
+    private func noteArranged() {
+        guard !isArranged, let window, let ownFrame,
+              !window.styleMask.contains(.fullScreen), !fullScreenTransition else { return }
+        isArranged = [window.frame.minX - ownFrame.minX, window.frame.maxY - ownFrame.maxY,
+                      window.frame.width - ownFrame.width,
+                      window.frame.height - ownFrame.height].contains { abs($0) > 2 }
+    }
+
+    /// Keep where the window is for the next time its app is opened, if
+    /// somebody put it there. Full screen is not a place: what it was before
+    /// is, kept as it went.
+    func rememberPlace() {
+        noteArranged()
+        guard let placeKey, isArranged, let window, let content = window.contentView,
+              !window.styleMask.contains(.fullScreen), !fullScreenTransition else { return }
+        StreamPlaces.keep(.init(corner: CGPoint(x: window.frame.minX, y: window.frame.maxY),
+                                size: content.bounds.size), for: placeKey)
     }
 
     /// Take the title bar's height as the host measures it now. Only once the
@@ -1468,8 +1525,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
         guard abs(target.width - current.width) > 1 || abs(target.height - current.height) > 1 else {
             return
         }
+        noteArranged()
         isMatchingHostSize = true
         window.setContentSize(target)
+        ownFrame = window.frame
         let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
         keptScale = scale < full
             ? KeptScale(scale: scale, full: full, size: window.contentView?.bounds.size ?? target,
@@ -1561,7 +1620,34 @@ final class AppWindow: NSObject, NSWindowDelegate {
                  + (sent ? "" : " — REFUSED: no crop or canvas set"))
     }
 
+    /// See `InputCapture.gameReadsMotion`.
+    var gameReadsMotion: Bool { inputCapture?.gameReadsMotion ?? false }
+
+    /// What to ask before closing the window files are being sent from.
+    static func sendingAlert(verb: String, pc: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Files are still being sent to \(pc.isEmpty ? "the PC" : pc)"
+        alert.informativeText = "\(verb) now and the rest won't be sent. "
+            + "Files already there stay on the PC."
+        alert.addButton(withTitle: "Keep Sending")
+        alert.addButton(withTitle: verb)
+        alert.buttons.first?.keyEquivalent = "\r"
+        return alert
+    }
+
+    /// The red button and ⌃⌘W; closing from the app itself does not ask.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard isSendingHere else { return true }
+        // Asked already, and waiting for the answer.
+        guard sender.attachedSheet == nil else { return false }
+        Self.sendingAlert(verb: "Close", pc: "").beginSheetModal(for: sender) { [weak self] answer in
+            if answer == .alertSecondButtonReturn { self?.close() }
+        }
+        return false
+    }
+
     func windowWillClose(_ notification: Notification) {
+        rememberPlace()
         isClosing = true
         // Its dialogs go with it, before it lets go of the PC's window: they
         // are a picture of what lies over it there.
@@ -2179,6 +2265,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
+        rememberPlace()
         fullScreenTransition = true
         // Again here: a placement answered since the toggle pinned it again.
         liftPinForHostFullScreen()

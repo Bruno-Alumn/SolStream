@@ -135,4 +135,58 @@ final class StayAwakeTests: XCTestCase {
         XCTAssertTrue(awake.isHeld)
         XCTAssertEqual(ended(), 1)
     }
+
+    /// Every stream window minimised, covered or on another Space: nobody is
+    /// watching, pictures or not.
+    func testAStreamNobodyCanSeeLetsGo() {
+        let later = Later()
+        let (awake, begun, ended) = make(later)
+        awake.hold()
+        awake.seen(false)
+        awake.pictureBack()
+        XCTAssertEqual(later.delays, [StayAwake.grace])
+        later.fire()
+        XCTAssertFalse(awake.isHeld)
+        XCTAssertEqual(ended(), 1)
+        awake.pictureBack()
+        XCTAssertFalse(awake.isHeld, "pictures held the display with every window hidden")
+        awake.seen(true)
+        XCTAssertTrue(awake.isHeld)
+        XCTAssertEqual(begun(), 2)
+    }
+
+    /// Over to another Space and back again.
+    func testAShortLookElsewhereChangesNothing() {
+        let later = Later()
+        let (awake, begun, ended) = make(later)
+        awake.hold()
+        awake.seen(false)
+        awake.seen(true)
+        XCTAssertEqual(later.waiting, 0)
+        XCTAssertEqual(begun(), 1)
+        XCTAssertEqual(ended(), 0)
+    }
+
+    /// Seen again, over a picture that has not come back: still nothing to
+    /// stay on for. And a stream that is over is not held by its windows.
+    func testAWindowWithNoPictureHoldsNothing() {
+        let later = Later()
+        let (awake, _, _) = make(later)
+        awake.hold()
+        awake.pictureLost()
+        awake.seen(false)
+        awake.seen(true)
+        later.fire()
+        XCTAssertFalse(awake.isHeld)
+        awake.seen(true)
+        XCTAssertFalse(awake.isHeld)
+        awake.hold()
+        awake.release()
+        awake.seen(true)
+        XCTAssertFalse(awake.isHeld)
+        // The next stream opens in a window of its own.
+        awake.seen(false)
+        awake.hold()
+        XCTAssertTrue(awake.isHeld)
+    }
 }

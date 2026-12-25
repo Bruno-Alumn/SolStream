@@ -18,6 +18,13 @@ public final class AudioRenderer {
     private let state = OSAllocatedUnfairLock(initialState: (running: false, stopped: false))
     private var isRunning: Bool { state.withLock { $0.running } }
 
+    /// Whether the output is resting, there being nothing to play; see
+    /// `OutputRest`. Set on `retryQueue`, ended on the receive thread.
+    private let rest = OSAllocatedUnfairLock(initialState: OutputRest())
+    private var restTimer: DispatchSourceTimer?
+    /// Each is said in the log once: a quiet PC does this all day.
+    private var saidResting = false
+
     /// Why the sound could not be started, while it cannot: the step that
     /// failed and its status. Nil while playing, and before the first try.
     public var failure: String? { failureLock.withLock { $0 } }
@@ -107,8 +114,58 @@ public final class AudioRenderer {
     }
 
     public init() {
+        retryQueue.setSpecific(key: Self.onRetryQueue, value: true)
         setupAudio()
+        let timer = DispatchSource.makeTimerSource(queue: retryQueue)
+        timer.schedule(deadline: .now() + 5, repeating: 5, leeway: .seconds(1))
+        timer.setEventHandler { [weak self] in self?.restIfQuiet() }
+        timer.resume()
+        restTimer = timer
     }
+
+    private static let onRetryQueue = DispatchSpecificKey<Bool>()
+
+    /// Stop the output once it has had nothing but silence for a while. On
+    /// `retryQueue`, as the start that ends the rest is, so they never cross.
+    private func restIfQuiet() {
+        guard isRunning, let audioUnit,
+              rest.withLock({ $0.rests(at: DispatchTime.now().uptimeNanoseconds) }) else { return }
+        AudioOutputUnitStop(audioUnit)
+        if !saidResting {
+            saidResting = true
+            Log.info("[audio] nothing to play; the output rests until there is")
+        }
+    }
+
+    /// Whether these samples are to be played: not silence arriving while the
+    /// output rests, which would only fill the buffer. The first sound after
+    /// a rest starts the output again, and waits for it in the buffer.
+    /// Receive thread.
+    private func wakesOrPlays(_ samples: UnsafeBufferPointer<Int16>) -> Bool {
+        let sound = samples.contains { $0 > Self.silence || $0 < -Self.silence }
+        switch rest.withLock({ $0.packet(isSound: sound, at: DispatchTime.now().uptimeNanoseconds) }) {
+        case .play: return true
+        case .drop: return false
+        case .wake: break
+        }
+        // What was read before the rest says nothing of a stall after it.
+        ringBuffer.forgetPlayed()
+        stallSince = 0
+        retryQueue.async { [weak self] in
+            guard let self, self.isRunning, let audioUnit = self.audioUnit else { return }
+            let status = AudioOutputUnitStart(audioUnit)
+            guard status != noErr else { return }
+            // Built again by the next packet, as after any failed start.
+            self.fail("starting the output again", status)
+            self.state.withLock { $0.running = false }
+        }
+        return true
+    }
+
+    /// At or below this a sample is digital silence, give or take the last
+    /// bits a dither or a codec leaves in it: -72 dBFS. Well under
+    /// `audibleThreshold`, so no quiet passage is ever cut.
+    static let silence: Int16 = 8
 
     deinit {
         stop()
@@ -137,6 +194,7 @@ public final class AudioRenderer {
             guard usable > 0 else { return }
             let samples = UnsafeBufferPointer(start: base.assumingMemoryBound(to: Int16.self),
                                               count: usable)
+            guard wakesOrPlays(samples) else { return }
             noteLevel(samples)
             lastPacketSamples = usable
             ringBuffer.write(samples)
@@ -155,6 +213,7 @@ public final class AudioRenderer {
             let usable = samples.count - (samples.count % 2)
             guard usable > 0 else { return }
             let whole = UnsafeBufferPointer(rebasing: samples[0..<usable])
+            guard wakesOrPlays(whole) else { return }
             noteLevel(whole)
             lastPacketSamples = usable
             ringBuffer.write(whole)
@@ -166,7 +225,8 @@ public final class AudioRenderer {
     /// up over the hole: the sound jumped, and the next underrun came sooner.
     /// Receive thread only, as playAudio is.
     public func fillGap(packets: Int) {
-        guard packets > 0, lastPacketSamples > 0, isRunning else { return }
+        guard packets > 0, lastPacketSamples > 0, isRunning,
+              !rest.withLock({ $0.isResting }) else { return }
         let cap = Int(sampleRate) * Int(channelCount) * 60 / 1000
         let count = min(packets * lastPacketSamples, cap)
         let silence = [Int16](repeating: 0, count: count - count % 2)
@@ -213,6 +273,8 @@ public final class AudioRenderer {
     private func isRunningOrRetried() -> Bool {
         let now = state.withLock { $0 }
         if now.running {
+            // Nothing is read out while it rests, and nothing is wrong.
+            guard !rest.withLock({ $0.isResting }) else { return true }
             guard Self.stalled(playedLately: ringBuffer.wasPlayed(within: 1.5),
                                hasPlayed: ringBuffer.hasPlayed,
                                since: &stallSince, lastPacket: &lastPacketAt,
@@ -278,11 +340,18 @@ public final class AudioRenderer {
     /// Stop audio playback.
     public func stop() {
         state.withLock { $0 = (running: false, stopped: true) }
-        // After any retry under way, which is what may be changing the unit.
-        retryQueue.sync {
+        restTimer?.cancel()
+        let stopUnit = { [self] in
             if let audioUnit {
                 AudioOutputUnitStop(audioUnit)
             }
+        }
+        // After any retry under way, which is what may be changing the unit.
+        // Already there when the last reference goes in the queue's own work.
+        if DispatchQueue.getSpecific(key: Self.onRetryQueue) == true {
+            stopUnit()
+        } else {
+            retryQueue.sync(execute: stopUnit)
         }
     }
 
@@ -393,6 +462,7 @@ public final class AudioRenderer {
 
         // Only now: `playAudio` gates on this, and everything it lets through
         // goes to a buffer the render callback is the sole reader of.
+        rest.withLock { $0 = OutputRest(startedAt: DispatchTime.now().uptimeNanoseconds) }
         state.withLock { if !$0.stopped { $0.running = true } }
         failureLock.withLock { $0 = nil }
         Log.info("[audio] output unit running at 48 kHz, 16-bit stereo")

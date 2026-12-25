@@ -182,6 +182,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.restartStreamAfterWake() }
         }
         NSApp.setActivationPolicy(.regular)
+        // Never tabs, whatever the Mac prefers: two stream windows made tabs
+        // of one hid one app behind the other, and the tab bar took its
+        // height out of a picture sized to the PC's window.
+        NSWindow.allowsAutomaticWindowTabbing = false
         buildMenu()
         observeSettings()
         // The bundle's version, which packaging stamps from the repository's
@@ -427,7 +431,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.appsOnScreen(windowLinks: appWindows.map(\.link), streamLink: streamLink)
     }
 
+    /// ⌘Q in the middle of sending files dropped the rest of them without a
+    /// word. Asked about, but never in the way of the Mac shutting down,
+    /// restarting or logging out, nor of an update that has already started
+    /// the new copy.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if testMode || MainActor.assumeIsolated({ Updater.shared.isRelaunching })
+            || Self.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent) {
+            return .terminateNow
+        }
+        return mayDropSends("Quit") ? .terminateNow : .terminateCancel
+    }
+
+    /// Whether a quit comes from the Mac shutting down, restarting or logging
+    /// out, which says so in the event that asks for it.
+    static func isSystemQuit(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventClass == AEEventClass(kCoreEventClass),
+              event.eventID == AEEventID(kAEQuitApplication) else { return false }
+        return event.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
+    }
+
+    /// Whether to go on with something that closes the stream windows: at
+    /// once, unless files are on their way to the PC from one of them, and
+    /// then as the person says. `verb` is the button that goes on.
+    private func mayDropSends(_ verb: String) -> Bool {
+        guard appWindows.contains(where: { $0.isSendingHere }) else { return true }
+        let alert = AppWindow.sendingAlert(verb: verb, pc: pcLabel(streamHost ?? ""))
+        let goes = alert.runModal() == .alertSecondButtonReturn
+        Log.info("[transfer] \(verb) during a send: \(goes ? "goes on" : "called off")")
+        return goes
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        appWindows.forEach { $0.rememberPlace() }
         if !commandLineSession, !testMode, !forgotPairings {
             AppLink.setLast(Self.linkToRemember(streaming: appsOnScreen.first,
                                                 waitingToOpen: pendingOpen))
@@ -2214,7 +2250,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let shape = agent.lastCursorShape {
             appWindow.hostCursorChanged(shape, reportsHidden: agent.cursorReportsHidden)
         }
-        appWindow.show(after: previous, whenPlaced: whenPlaced, quietly: quietly)
+        // Where the app was last put, for a window somebody asked for: one
+        // the PC opened by itself goes beside the window it came from.
+        if let link, !quietly, !testMode {
+            appWindow.placeKey = StreamPlaces.key(for: link)
+        }
+        appWindow.show(after: previous, whenPlaced: whenPlaced, quietly: quietly,
+                       others: appWindows.compactMap { $0 === appWindow ? nil : $0.window })
         appWindow.setInputBlocked(inputBlockedShort)
         appWindow.setKeyboardElsewhere(keyboardElsewhereNow)
         if let note = inputBlockedNow {
@@ -3407,8 +3449,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshHiddenRate() {
         hiddenRateCheck?.cancel()
         hiddenRateCheck = nil
-        guard let session, session.hostTakesRateCap, let agent, !appWindows.isEmpty else { return }
+        guard !appWindows.isEmpty else { return }
         let anyShown = appWindows.contains { $0.isShown }
+        // Whatever the PC takes, and with or without a session just now.
+        stayAwake.seen(anyShown)
+        guard let session, session.hostTakesRateCap, let agent else { return }
         let action = hiddenRate.update(anyShown: anyShown,
                                        launching: addingLaunch != nil || agent.isLaunching,
                                        now: ProcessInfo.processInfo.systemUptime)
@@ -3745,12 +3790,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// application window already routes there, so this is that path taken
     /// deliberately rather than a second one.
     @objc private func switchApp() {
-        guard !appWindows.isEmpty else { return }
+        guard !appWindows.isEmpty, mayDropSends("Switch App") else { return }
         closeAddPicker()
         appWindows.forEach { $0.close() }
     }
 
     @objc private func disconnectHost() {
+        guard mayDropSends("Disconnect") else { return }
         leaveHost()
         showConnectWindow()
     }
@@ -4327,6 +4373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // And the list of PCs used before, which otherwise still offered the
         // ones just forgotten, the window opening on the last of them.
         ConnectWindow.forgetRecents()
+        StreamPlaces.forget()
         forgotPairings = true
         Log.info("[agent] every stored pairing token forgotten")
     }

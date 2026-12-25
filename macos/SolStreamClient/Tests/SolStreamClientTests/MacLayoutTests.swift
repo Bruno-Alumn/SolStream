@@ -158,6 +158,48 @@ final class OptionKeyTests: XCTestCase {
                        + [[8, 6, 0x00, 0x39, 1, 0, 0x00, 0x7E]])
     }
 
+    /// Typed fast, with ⌥ still down for the space: the layout types the
+    /// accent and ⌥Space's no-break space, and the PC wants the accent.
+    func testATildeTypedWithOptionStillDown() {
+        let (capture, packets) = makeCapture()
+        defer { capture.disableCapture() }
+        capture.isOptionSymbolKey = { $0.keyCode == 0x2D }
+        capture.handleKeyEvent(key(.flagsChanged, 0x3A, "", flags: option))
+        capture.handleKeyEvent(key(.keyDown, 0x2D, "", ignoring: "~", flags: option))
+        capture.handleKeyEvent(key(.keyDown, 0x31, "~\u{A0}", ignoring: "\u{A0}", flags: option))
+        XCTAssertEqual(packets(), [altDown] + mask + [[8, 6, 0x00, 0x39, 1, 0x04, 0x00, 0x7E]])
+    }
+
+    /// ⌘ pressed before the dead key came up, and its release never seen: the
+    /// next N is an N.
+    func testAKeyIsNotSwallowedAfterItsReleaseWasLost() {
+        let (capture, packets) = makeCapture()
+        defer { capture.disableCapture() }
+        capture.isOptionSymbolKey = { $0.keyCode == 0x2D }
+        capture.handleKeyEvent(key(.keyDown, 0x2D, "", ignoring: "~", flags: option))
+        capture.handleKeyEvent(key(.flagsChanged, 0x3A, ""))
+        let before = packets().count
+        capture.handleKeyEvent(key(.keyDown, 0x2D, "n"))
+        XCTAssertEqual(Array(packets()[before...]), [[8, 6, 0x00, 0x31, 1, 0, 0x00, 0x6E]])
+    }
+
+    /// ⌥ let go of in a launcher that never took the window's keyboard: the
+    /// next key says so, and Alt does not come up alone. Its own release,
+    /// with nothing else pressed, is a tap of Alt as on a PC.
+    func testOptionLetGoElsewhereIsNoTapOfAlt() {
+        let (capture, packets) = makeCapture()
+        defer { capture.disableCapture() }
+        capture.handleKeyEvent(key(.flagsChanged, 0x3A, "", flags: option))
+        capture.handleKeyEvent(key(.keyDown, 0x00, "a"))
+        XCTAssertEqual(Array(packets().prefix(4)), [altDown] + mask + [altUp])
+
+        let (tapped, taps) = makeCapture()
+        defer { tapped.disableCapture() }
+        tapped.handleKeyEvent(key(.flagsChanged, 0x3A, "", flags: option))
+        tapped.handleKeyEvent(key(.flagsChanged, 0x3A, ""))
+        XCTAssertEqual(taps(), [altDown, altUp])
+    }
+
     /// A Polish Mac's ⌥A goes with its letter; a US Mac's as Alt+A.
     func testAPolishLetterIsTyped() {
         for (polish, wanted) in [(true, [8, 6, 0x00, 0x1E, 1, 0x04, 0x01, 0x05]),

@@ -137,6 +137,12 @@ final class WindowBehindTests: XCTestCase {
         capture.hostCursorVisibilityChanged(hidden: true)
         capture.handleViewScroll(try scroll())
         XCTAssertEqual(packets, [])
+
+        // Nor over a dialog of it, whose capture only its owner can tell.
+        capture.hostCursorVisibilityChanged(hidden: false)
+        capture.ownerReadsMotion = { true }
+        capture.handleViewScroll(try scroll())
+        XCTAssertEqual(packets, [])
         withExtendedLifetime(gameWindow) {}
     }
 
@@ -175,6 +181,16 @@ final class WindowBehindTests: XCTestCase {
     func testAnOldPressIsForgotten() {
         capture.bringForward = {}
         capture.handleViewPress(press(.rightMouseDown, age: 5))
+        becomeKey()
+        XCTAssertEqual(packets, [])
+    }
+
+    /// Not brought forward by the right button, and then by the left: the
+    /// left one's click alone, and nothing left down under it.
+    func testALeftClickAfterItIsTheOneMeant() {
+        capture.bringForward = {}
+        capture.handleViewPress(press(.rightMouseDown))
+        buttons = 1
         becomeKey()
         XCTAssertEqual(packets, [])
     }

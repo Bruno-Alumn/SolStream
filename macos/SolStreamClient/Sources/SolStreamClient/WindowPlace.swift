@@ -50,3 +50,96 @@ enum WindowPlace {
 
     private static let titleBar: CGFloat = 28
 }
+
+/// Where the window of each streamed app was last put, and how big, kept
+/// between runs.
+///
+/// An app moved to the second display and sized to fit there opened in the
+/// middle of the main one, at the size it has on the PC, after every quit,
+/// Switch App and Try Again. Only a place somebody chose is kept: a window
+/// that was left as it opened opens the same way again.
+enum StreamPlaces {
+    struct Place: Codable, Equatable {
+        /// The window's top-left corner on the Mac's displays.
+        var corner: CGPoint
+        /// The picture's size in points.
+        var size: CGSize
+    }
+
+    private struct Entry: Codable {
+        var key: String
+        var place: Place
+    }
+
+    private static let defaultsKey = "SolStream.streamPlaces"
+    /// The last this many apps, the oldest forgotten first.
+    static let limit = 60
+
+    /// The app on its PC: by its shortcut, or its name when it has none.
+    static func key(for link: AppLink) -> String {
+        prefix(link.host) + (link.path ?? link.name).lowercased()
+    }
+
+    private static func prefix(_ host: String) -> String { AppLink.hostKey(host) + "\n" }
+
+    private static func entries(in defaults: UserDefaults) -> [Entry] {
+        defaults.data(forKey: defaultsKey)
+            .flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+    }
+
+    private static func save(_ entries: [Entry], in defaults: UserDefaults) {
+        guard !entries.isEmpty, let data = try? JSONEncoder().encode(entries) else {
+            return defaults.removeObject(forKey: defaultsKey)
+        }
+        defaults.set(data, forKey: defaultsKey)
+    }
+
+    static func keep(_ place: Place, for key: String, in defaults: UserDefaults = .standard) {
+        let others = entries(in: defaults).filter { $0.key != key }
+        save(others.suffix(limit - 1) + [Entry(key: key, place: place)], in: defaults)
+    }
+
+    static func place(for key: String, in defaults: UserDefaults = .standard) -> Place? {
+        entries(in: defaults).last { $0.key == key }?.place
+    }
+
+    /// Forget one PC's, or every one.
+    static func forget(host: String? = nil, in defaults: UserDefaults = .standard) {
+        save(host.map { host in
+            entries(in: defaults).filter { !$0.key.hasPrefix(prefix(host)) }
+        } ?? [], in: defaults)
+    }
+
+    /// Where to open a window kept at `place`, or nil when it could not be
+    /// taken hold of there: that display is not connected, say.
+    ///
+    /// No bigger than the display it is on now, and stepped off the corner of
+    /// any window already there, which it would hide or be hidden by.
+    /// - Parameter chrome: what the window has beside its picture.
+    static func opening(_ place: Place, chrome: CGSize, others: [CGPoint],
+                        screens: [NSRect] = NSScreen.screens.map(\.visibleFrame)) -> Place? {
+        guard place.size.width >= 1, place.size.height >= 1,
+              WindowPlace.reachable(place.corner, width: place.size.width, on: screens) else {
+            return nil
+        }
+        func shown(_ screen: NSRect) -> CGFloat {
+            let part = screen.intersection(NSRect(x: place.corner.x,
+                                                  y: place.corner.y - place.size.height,
+                                                  width: place.size.width, height: place.size.height))
+            return part.isNull ? 0 : part.width * part.height
+        }
+        var opening = place
+        if let screen = screens.max(by: { shown($0) < shown($1) }) {
+            opening.size.width = min(place.size.width, screen.width - chrome.width)
+            opening.size.height = min(place.size.height, screen.height - chrome.height)
+        }
+        let step: CGFloat = 22
+        while others.contains(where: { abs($0.x - opening.corner.x) < step
+                                       && abs($0.y - opening.corner.y) < step }) {
+            opening.corner.x += step
+            opening.corner.y -= step
+        }
+        return WindowPlace.reachable(opening.corner, width: opening.size.width, on: screens)
+            ? opening : nil
+    }
+}

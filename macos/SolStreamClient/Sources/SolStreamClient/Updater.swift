@@ -835,8 +835,12 @@ final class Updater {
             state = .installed(version)
             return
         }
+        isRelaunching = true
         terminate()
     }
+
+    /// The new copy has been started, and this one is going to make way.
+    private(set) var isRelaunching = false
 
     /// For a copy that cannot replace itself: put the download in Downloads,
     /// where somebody installing by hand would look for it, and show it.

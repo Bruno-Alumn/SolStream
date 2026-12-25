@@ -93,6 +93,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         capture.attach(to: view)
         // A dialog's pointer is always the Mac's, whatever the mouse mode.
         capture.allowsPointerCapture = false
+        capture.ownerReadsMotion = { [weak self] in self?.parent?.gameReadsMotion ?? false }
         capture.sendsScanCodes = session.hostTakesScanCodes
         capture.sendsKeyCharacters = session.hostTakesKeyCharacters
         capture.sendsShortcutLetters = session.hostTakesShortcutLetters

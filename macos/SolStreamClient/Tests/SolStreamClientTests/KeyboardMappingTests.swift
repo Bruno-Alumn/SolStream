@@ -398,14 +398,15 @@ final class KeyboardMappingTests: XCTestCase {
     }
 
     /// ⌥ let go of while a menu was tracking never reached the monitor. The
-    /// next key says ⌥ is up, and the host hears so before the key.
+    /// next key says ⌥ is up, and the host hears so before the key -- with a
+    /// key that does nothing in between, so it is no tap of Alt.
     func testAMissedReleaseIsPutRightByTheNextKey() {
         let wire = Wire()
         wire.send(.flagsChanged, keyCode: 0x3A, deviceFlags: optionFlag | leftOptionBit)
         // No .flagsChanged for ⌥ coming up.
         wire.send(.keyDown, keyCode: 0x00, deviceFlags: 0)
-        XCTAssertEqual(wire.packets.map(\.code), [0xA4, 0xA4, 0x41])
-        XCTAssertEqual(wire.packets.map(\.pressed), [true, false, true])
+        XCTAssertEqual(wire.packets.map(\.code), [0xA4, 0xE8, 0xE8, 0xA4, 0x41])
+        XCTAssertEqual(wire.packets.map(\.pressed), [true, true, false, false, true])
     }
 
     /// ⇧ held as the window took the keyboard sent nothing; the letter typed
