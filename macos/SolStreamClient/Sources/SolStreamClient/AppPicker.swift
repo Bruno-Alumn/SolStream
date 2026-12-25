@@ -354,10 +354,23 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                 + " · \(apps.count) app\(apps.count == 1 ? "" : "s")"
             statusLabel.textColor = DS.textMuted
         }
+        // Where somebody had scrolled to, they still are: the PC's windows
+        // coming, going and changing their titles refresh the list every few
+        // seconds, and it jumped back to the selected row each time.
+        let clip = tableView.enclosingScrollView?.contentView
+        let origin = clip?.bounds.origin
+        let sawSelection = tableView.selectedRow < 0
+            || tableView.rows(in: tableView.visibleRect).contains(tableView.selectedRow)
         applyFilter()
         if let keepKey, let again = rows.firstIndex(where: { $0.key == keepKey }) {
             tableView.selectRowIndexes(IndexSet(integer: again), byExtendingSelection: false)
-            tableView.scrollRowToVisible(again)
+            if sawSelection { tableView.scrollRowToVisible(again) }
+        }
+        if !sawSelection, let clip, let origin {
+            tableView.tile()    // to the height of the new list, or its end is not known
+            clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: origin, size: clip.bounds.size)).origin)
+            tableView.enclosingScrollView?.reflectScrolledClipView(clip)
+            refreshHover()
         }
     }
 
@@ -834,9 +847,14 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                 fetch = { connection?.icon(path: app.path, completion: $0) }
             }
             fetch { [weak self] image in
-                guard let image else { return }
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    guard let image else {
+                        // No icon is an answer; a connection that went is not,
+                        // and the row asks again the next time it is drawn.
+                        if connection?.isSessionUp != true { self.requestedIcons.remove(key) }
+                        return
+                    }
                     self.iconCache[key] = image
                     // Only the rows currently showing this key need redrawing.
                     for (index, row) in self.rows.enumerated() where row.key == key {
