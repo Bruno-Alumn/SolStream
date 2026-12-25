@@ -928,6 +928,13 @@ public final class AgentConnection {
         let text = (message["message"] as? String)
             .flatMap { HostBrowser.cleanText($0, characters: 200, bytes: 600) }
             ?? "\(shownName) is already streaming to another Mac."
+        // Another PC has the lost one's address, and is in use: that ends
+        // nothing, and it is given no proof either.
+        if sessionLostAt != nil, movedFrom == nil, stranger?.host == host {
+            sayStranger()
+            dropConnection(AgentError.hostBusy, after: Self.strangerDelay)
+            return
+        }
         // A host that can tell its sessions apart offers to hand back one this
         // Mac left there. A host that predates the offer never makes it.
         if !takeoverAsked, (message["takeover"] as? NSNumber)?.intValue == 1,
@@ -938,12 +945,22 @@ public final class AgentConnection {
                 return
             }
         }
+        let holder = BusyHolder(field: message["holder"])
+        // The answer to a takeover names no holder only when its proof was
+        // wrong: this PC holds another token, so it is not the one lost -- or
+        // that one was paired again since, and asks for the new token as soon
+        // as it is free to greet.
+        let refusedProof = takeoverInFlight && holder == .unknown
         takeoverInFlight = false
+        if refusedProof, sessionLostAt != nil {
+            if wasNotThere("it is in use, and does not hold the token") { return }
+            // It has not greeted: the name known is of whoever did last.
+            return leaveStranger(named: nil)
+        }
 
         let now = Date()
         if busySince == nil { busySince = now }
         let waited = now.timeIntervalSince(sessionLostAt ?? busySince ?? now)
-        let holder = BusyHolder(field: message["holder"])
         switch Self.busyAction(holder: holder, reconnecting: sessionLostAt != nil,
                                waited: waited, retries: busyRetries, timing: busyTiming) {
         case .retry(let delay):
@@ -964,13 +981,6 @@ public final class AgentConnection {
             let shown = holder == .thisMac && token?.isEmpty == false
                 ? Self.heldByThisMacMessage(host: shownName) : text
             if wasNotThere("in use by another Mac", inUse: true) { return }
-            // Nor is it the lost PC that is in use, when another has its
-            // address: that one's session with somebody else ends nothing.
-            if sessionLostAt != nil, stranger?.host == host {
-                sayStranger()
-                dropConnection(AgentError.hostBusy, after: Self.strangerDelay)
-                return
-            }
             Log.error("[agent] \(text)")
             // Before the report, so whoever hears it already finds
             // `willReconnect` false.
@@ -1214,8 +1224,8 @@ public final class AgentConnection {
     /// not looked for here as it is on a first connection: the stream, the
     /// clipboard and the windows on screen would all have gone on with the
     /// wrong PC, and the right one's pairing would have been written over.
-    private func leaveStranger() {
-        stranger = (host, greetedName ?? "Another PC")
+    private func leaveStranger(named name: String?) {
+        stranger = (host, name ?? "Another PC")
         pendingEphemeral = nil
         sayStranger()
         dropConnection(AgentError.disconnected, after: Self.strangerDelay)
@@ -1241,18 +1251,6 @@ public final class AgentConnection {
         guard isAnotherPC, sessionLostAt != nil, movedFrom == nil, token?.isEmpty == false
         else { return false }
         return stranger?.host == host || !Self.couldBe(pairedAs: nil, greetedAs: nil, hello: hello)
-    }
-    /// The lost PC is at `host`, where this Mac knew the very PC that has its
-    /// old address now: the two have swapped, and so do their pairings. What is
-    /// written for `host` next would otherwise be the end of the other's.
-    private func keepPairingOfSwappedPC() {
-        guard let from = movedFrom, let stranger, stranger.host == from,
-              let theirs = TokenStore.token(for: host), theirs != token,
-              let name = TokenStore.name(for: host),
-              name.caseInsensitiveCompare(stranger.name) == .orderedSame else { return }
-        Log.info("[agent] \(name) has swapped addresses with it; keeping its pairing for \(from)")
-        TokenStore.set(theirs, for: from)
-        TokenStore.setName(name, for: from)
     }
     /// Not at the pace of a PC about to be back: each knock is a refusal, or
     /// a place taken, on somebody else's PC.
@@ -3441,7 +3439,7 @@ public final class AgentConnection {
             pendingEphemeral = nil
             Log.info("[agent] host \(host), protocol v\(version)")
             report(.connected(host: host))
-            if isStranger(message) { return leaveStranger() }
+            if isStranger(message) { return leaveStranger(named: greetedName) }
             // The greeting says whether a token is wanted. Answering it here,
             // before anything else is sent, keeps authentication out of every
             // other call site — and the agent withholds even the display list
@@ -3492,7 +3490,7 @@ public final class AgentConnection {
                 // token would hand it to whichever of the two it was.
                 guard authenticate(with: token) else {
                     if wasNotThere("its greeting has no challenge to answer") { return }
-                    if isAnotherPC, sessionLostAt != nil { return leaveStranger() }
+                    if isAnotherPC, sessionLostAt != nil { return leaveStranger(named: greetedName) }
                     Log.error("[agent] \(host) did not offer an auth challenge")
                     wantsConnection = false
                     report(.failed("\(host) is running an older version of SolStream, "
@@ -3643,7 +3641,11 @@ public final class AgentConnection {
                 // "ok" to anything used to have the typed token stored under its
                 // address, and be shown as paired, and chosen automatically.
                 if let token {
-                    keepPairingOfSwappedPC()
+                    // Without anybody typing it, so nobody meant it to
+                    // replace the pairing of the PC known here before.
+                    if movedFrom != nil || nameToken != nil {
+                        TokenStore.keepPairing(at: host, replacedBy: token, named: greetedName)
+                    }
                     Self.rememberToken(token, for: host)
                     if let greetedName { TokenStore.setName(greetedName, for: host) }
                 }
@@ -3690,7 +3692,7 @@ public final class AgentConnection {
                 awaitingToken = true
                 report(.needsToken(host: askedName, rejected: false))
             } else if isAnotherPC, sessionLostAt != nil, token?.isEmpty == false {
-                leaveStranger()
+                leaveStranger(named: greetedName)
                 return
             } else if isAnotherPC, let refused = token, refused != refusedStoredToken,
                       refused == TokenStore.token(for: host) {

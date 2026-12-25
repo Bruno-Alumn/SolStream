@@ -2433,8 +2433,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// something started there meanwhile has come forward, and would be typed
     /// into. With another Mac app in use, its window does it on becoming key.
     private func focusWindowInUse() {
-        guard let inUse = appWindows.first(where: { $0.window?.isKeyWindow == true }) else { return }
-        agent?.focus(windowID: inUse.remoteWindowID)
+        guard let inUse = appWindows.compactMap(\.windowWithKeyboard).first else { return }
+        agent?.focus(windowID: inUse)
     }
 
     /// The session's own reports, routed to the windows — and, when the picture
@@ -3773,7 +3773,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let link = left.link ?? AppLink.of(choice, host: host, apps: apps)
                     Log.info("[app] bringing \"\(link.name)\" back beside the rest")
                     self.add(choice, host: host, agent: agent, link: link, beside: true, report: AddReport(
-                        busy: { _ in },
+                        busy: { _ in
+                            // Once the launch has gone out: held until it is
+                            // answered, and then ahead of all else, since the
+                            // app has come forward by then.
+                            DispatchQueue.main.async { self.focusWindowInUse() }
+                        },
                         failed: { text in
                             // Started or not, it may have come forward there.
                             self.focusWindowInUse()

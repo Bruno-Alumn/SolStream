@@ -121,6 +121,30 @@ public enum TokenStore {
         store(token, for: host)
     }
 
+    /// `host` is about to be recorded with `token`, for the PC called `name`.
+    /// When it holds the only pairing with another PC, one by another name,
+    /// that is kept under the address a PC has by its name, `NAME.local`: a
+    /// router handing one PC's address to the other was the end of it, and it
+    /// had to be paired again at its own keyboard. Not under the address the
+    /// two may have swapped: what was opened there by a launcher is looked
+    /// for elsewhere only while that address is known to be this PC's.
+    static func keepPairing(at host: String, replacedBy token: String, named name: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        var names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
+        guard let theirs = stored(host), theirs != token, let name,
+              let their = names.first(where: { sameHost($0.key, host) })?.value,
+              their.caseInsensitiveCompare(name) != .orderedSame,
+              !loaded().contains(where: { $0.value == theirs && !sameHost($0.key, host) })
+        else { return }
+        let byName = their + ".local"
+        guard !sameHost(byName, host), stored(byName) == nil else { return }
+        Log.info("[agent] \(host) was \(their)'s; keeping its pairing for \(byName)")
+        store(theirs, for: byName)
+        names[byName] = their
+        defaults.set(names, forKey: namesKey)
+    }
+
     // MARK: Which PC each token is for
 
     /// address -> the PC's name, as its greeting gave it when the token was

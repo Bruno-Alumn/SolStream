@@ -28,6 +28,34 @@ final class TokenStoreTests: XCTestCase {
         super.tearDown()
     }
 
+    // MARK: An address that becomes another PC's
+
+    func testAPairingWrittenOverUnaskedIsKeptUnderThePCsName() {
+        let ours = String(repeating: "ab", count: 32), theirs = String(repeating: "cd", count: 32)
+        TokenStore.set(theirs, for: "10.0.0.5")
+        TokenStore.setName("OFFICE", for: "10.0.0.5")
+        TokenStore.keepPairing(at: "10.0.0.5", replacedBy: ours, named: "office")
+        XCTAssertNil(TokenStore.token(for: "OFFICE.local"), "the same PC, paired again")
+        TokenStore.keepPairing(at: "10.0.0.5", replacedBy: ours, named: "STUDIO")
+        TokenStore.set(ours, for: "10.0.0.5")
+        TokenStore.setName("STUDIO", for: "10.0.0.5")
+        XCTAssertEqual(TokenStore.token(for: "office.local"), theirs)
+        XCTAssertEqual(TokenStore.token(forPCNamed: "OFFICE"), theirs)
+        XCTAssertEqual(TokenStore.token(forPCNamed: "STUDIO"), ours)
+    }
+
+    func testAPairingHeldElsewhereTooIsNotKeptTwice() {
+        let ours = String(repeating: "ab", count: 32), theirs = String(repeating: "cd", count: 32)
+        for address in ["10.0.0.5", "100.64.0.5"] {
+            TokenStore.set(theirs, for: address)
+            TokenStore.setName("OFFICE", for: address)
+        }
+        TokenStore.keepPairing(at: "10.0.0.5", replacedBy: ours, named: "STUDIO")
+        XCTAssertNil(TokenStore.token(for: "OFFICE.local"))
+    }
+
+    // MARK: Old stores
+
     /// The real app run by a test, with a folder for its tokens: what an old
     /// build kept in the person's preferences is neither read, moved nor
     /// deleted.

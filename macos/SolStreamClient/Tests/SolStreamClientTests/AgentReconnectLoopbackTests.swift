@@ -1787,7 +1787,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
     /// The router gave the lost PC's address to another this Mac is paired
     /// with too, there at `10.9.9.9` or at `otherAt`. `stranger` is what that
     /// one does with each connection to `::1`.
-    private func loseToAnother(otherAt: String = "10.9.9.9",
+    private func loseToAnother(otherAt: String = "10.9.9.9", saying said: String = "OTHER-PC",
                                stranger: @escaping (Int, ScriptedConnection) -> Void,
                                body: (AgentConnection, ScriptedHost, StateRecord, UInt16) throws -> Void) throws {
         let lose = DispatchSemaphore(value: 0)
@@ -1810,7 +1810,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         let new = ScriptedHost(script: stranger)
         _ = try new.start(port: port)
         defer { new.stop() }
-        waitUntil("it is said who answers") { states.failures.contains { $0.contains("OTHER-PC") } }
+        waitUntil("it is said who answers") { states.failures.contains { $0.contains(said) } }
         try body(agent, new, states, port)
     }
     private static let strangersToken = String(repeating: "cd", count: 32)
@@ -1827,9 +1827,10 @@ final class AgentReconnectLoopbackTests: XCTestCase {
     }
 
     /// The stream must not go on with it, nor end for it.
-    private func leftAlone(_ agent: AgentConnection, _ host: ScriptedHost, _ states: StateRecord) {
+    private func leftAlone(_ agent: AgentConnection, _ host: ScriptedHost, _ states: StateRecord,
+                           saying said: String = "OTHER-PC") {
         waitUntil("the address is tried again") { host.connections >= 2 }
-        waitUntil("and left again") { states.failures.filter { $0.contains("OTHER-PC") }.count >= 2 }
+        waitUntil("and left again") { states.failures.filter { $0.contains(said) }.count >= 2 }
         XCTAssertTrue(agent.willReconnect)
         XCTAssertFalse(states.states.contains { if case .needsToken = $0 { return true } else { return false } })
         XCTAssertEqual(TokenStore.token(for: "::1"), Self.token)
@@ -1855,6 +1856,23 @@ final class AgentReconnectLoopbackTests: XCTestCase {
             connection.send(#"{"type":"busy","holder":"other","message":"in use"}"#)
             _ = connection.readLine(timeout: 5)
         }) { agent, host, states, _ in leftAlone(agent, host, states) }
+    }
+
+    /// In use from the first knock on, so it never says its name: told by
+    /// what it answers to the proof, which it is given once.
+    func testAnotherPCInUseAllAlongDoesNotEndTheWait() throws {
+        let requests = Observations()
+        try loseToAnother(saying: "Another PC", stranger: { _, connection in
+            connection.send(ScriptedHost.busy(offering: ScriptedHost.randomHex(32),
+                                              namingConnections: true))
+            guard connection.readLine(timeout: 5) != nil else { return }
+            requests.append("takeovers", "one")
+            connection.send(ScriptedHost.busy())
+            _ = connection.readLine(timeout: 5)
+        }) { agent, host, states, _ in
+            leftAlone(agent, host, states, saying: "Another PC")
+            XCTAssertEqual((requests.get("takeovers") as? [String])?.count, 1)
+        }
     }
 
     func testAnotherPCThatDoesNotSealAtTheOldAddressDoesNotEndTheWait() throws {
@@ -1886,8 +1904,10 @@ final class AgentReconnectLoopbackTests: XCTestCase {
             XCTAssertEqual(right.connections, 1)
             XCTAssertEqual(TokenStore.token(for: "127.0.0.1"), Self.token)
             XCTAssertEqual(TokenStore.name(for: "127.0.0.1"), "TEST-PC")
-            XCTAssertEqual(TokenStore.token(for: "::1"), Self.strangersToken)
-            XCTAssertEqual(TokenStore.name(for: "::1"), "OTHER-PC")
+            // What a launcher made for the old address goes by.
+            XCTAssertEqual(TokenStore.token(for: "::1"), Self.token)
+            XCTAssertEqual(TokenStore.name(for: "::1"), "TEST-PC")
+            XCTAssertEqual(TokenStore.token(forPCNamed: "OTHER-PC"), Self.strangersToken)
         }
     }
 

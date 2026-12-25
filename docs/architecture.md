@@ -124,6 +124,9 @@ things deal with that, each working without the other:
   paired at. What answers there has to go by that name, ask for a token over an
   encrypted channel and prove it holds the same one, as at a first connection;
   otherwise the Mac goes back to the old address without a question.
+  Another PC that has the old address meanwhile is given one proof at most and
+  then left alone, even when this Mac is paired with it as well: a lost stream
+  goes on with its own PC or not at all.
 
 ## The media path — UDP 47631
 

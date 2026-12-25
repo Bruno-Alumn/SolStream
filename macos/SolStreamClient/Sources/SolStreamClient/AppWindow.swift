@@ -634,7 +634,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// This window, or a dialog over it, has the keyboard: what the clipboard
     /// and the notes mean by the stream having it.
     var hasKeyboard: Bool {
-        window?.isKeyWindow == true || ownedWindows.contains { $0.isKey }
+        windowWithKeyboard != nil
+    }
+
+    /// The PC's window that is typed into: this one's, or a dialog's over it.
+    var windowWithKeyboard: UInt64? {
+        window?.isKeyWindow == true ? remoteWindowID
+            : ownedWindows.first { $0.isKey }?.remoteWindowID
     }
 
     /// On its way out: a dialog closing with it gives nothing back to it.
