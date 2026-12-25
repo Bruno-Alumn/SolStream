@@ -693,6 +693,21 @@ final class AudioRingBuffer {
         return frames * channels
     }
 
+    /// Building the cushion back up, from half of it until it is whole. Under
+    /// `lock`.
+    ///
+    /// The PC's sound clock and this Mac's are never quite the same. With the
+    /// Mac's the faster, by a few parts in a hundred thousand, sound that never
+    /// stops -- per-app sound arrives as silence between sounds -- drained the
+    /// cushion a little at a time, until an ordinary late packet was a gap, and
+    /// again a few minutes later: some sixteen an hour at 50 ppm. One frame
+    /// more in each packet, where the sound is flattest, makes two milliseconds
+    /// a second, forty times what such a clock takes, and nothing else in the
+    /// packet is touched. The other way round, `trimming` has always done.
+    private var refilling = false
+    /// Frames added so, for diagnostics.
+    private(set) var framesAdded: UInt64 = 0
+
     /// Trimming back towards the target, from crossing the ceiling until it
     /// is reached. Under `lock`.
     private var trimming = false
@@ -820,13 +835,29 @@ final class AudioRingBuffer {
             discardOldest(filled + count - capacity)
         }
 
-        let first = min(count, capacity - head)
-        storage.advanced(by: head).update(from: source.advanced(by: offset), count: first)
-        if count > first {
-            storage.update(from: source.advanced(by: offset + first), count: count - first)
+        let packet = source.advanced(by: offset)
+        // Running low while it plays: one frame more than arrived, until the
+        // cushion is back. See `refilling`.
+        if priming || filled >= prefill {
+            refilling = false
+        } else if filled < prefill / 2 {
+            refilling = true
         }
-        head = (head + count) % capacity
-        filled += count
+        if refilling, channels == 2, filled + count + 2 <= capacity,
+           let at = Self.flattestFrame(packet, frames: count / 2) {
+            append(packet, count: (at + 1) * 2)
+            withUnsafeTemporaryAllocation(of: Int16.self, capacity: 2) { between in
+                for channel in 0..<2 {
+                    between[channel] = Int16((Int(packet[at * 2 + channel])
+                                              + Int(packet[(at + 1) * 2 + channel])) / 2)
+                }
+                append(between.baseAddress!, count: 2)
+            }
+            append(packet.advanced(by: (at + 1) * 2), count: count - (at + 1) * 2)
+            framesAdded &+= 1
+        } else {
+            append(packet, count: count)
+        }
 
         // Correct drift continuously rather than only at saturation, and
         // gently: a couple of milliseconds per packet until back at target --
@@ -845,6 +876,36 @@ final class AudioRingBuffer {
             }
             if filled <= target { trimming = false }
         }
+    }
+
+    /// Copy in what is known to fit. Call with the lock held.
+    private func append(_ source: UnsafePointer<Int16>, count: Int) {
+        let first = min(count, capacity - head)
+        storage.advanced(by: head).update(from: source, count: first)
+        if count > first {
+            storage.update(from: source.advanced(by: first), count: count - first)
+        }
+        head = (head + count) % capacity
+        filled += count
+    }
+
+    /// The frame of a stereo packet after which one more is heard least: where
+    /// both channels change least to the next. Nil for a packet too short to
+    /// have a next.
+    static func flattestFrame(_ packet: UnsafePointer<Int16>, frames: Int) -> Int? {
+        guard frames >= 2 else { return nil }
+        var best = 0
+        var least = Int.max
+        for frame in 0..<(frames - 1) {
+            let step = max(abs(Int(packet[frame * 2 + 2]) - Int(packet[frame * 2])),
+                           abs(Int(packet[frame * 2 + 3]) - Int(packet[frame * 2 + 1])))
+            if step < least {
+                least = step
+                best = frame
+                if step == 0 { break }
+            }
+        }
+        return best
     }
 
     /// How much has to have arrived before playback starts, for a device that

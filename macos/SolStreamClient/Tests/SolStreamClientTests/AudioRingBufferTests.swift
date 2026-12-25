@@ -344,6 +344,67 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertGreaterThan(backlog.min()!, 0)
     }
 
+    /// Sound that never stops, played by a clock `fasterBy` parts in a million
+    /// faster than the one that made it, each packet up to 8 ms late. Returns
+    /// how many reads came up short after the sound had started.
+    private func gaps(_ ring: AudioRingBuffer, seconds: Double, fasterBy ppm: Double) -> Int {
+        let packet = [Int16](repeating: 1000, count: 480)
+        let readEvery = 0.010 * (1 - ppm / 1_000_000)
+        var gaps = 0
+        var sent = 0
+        var arrives = 0.0
+        for tick in 1...Int(seconds / readEvery) {
+            let now = Double(tick) * readEvery
+            while arrives <= now {
+                write(packet, to: ring)
+                sent += 1
+                // In order, as they are played: a late one holds up the next.
+                arrives = max(arrives, Double(sent) * 0.005 + Double(sent * 7 % 9) * 0.001)
+            }
+            let heard = read(960, from: ring)
+            if now > 1, heard.contains(0) { gaps += 1 }
+        }
+        return gaps
+    }
+
+    /// The Mac's clock the faster one: the cushion is kept up rather than run
+    /// down to a gap every few minutes. Ten times a real clock's error, so that
+    /// five minutes are fifty.
+    func testAFasterClockDoesNotRunTheCushionDown() {
+        for buffering in AudioRenderer.Buffering.allCases {
+            let ring = AudioRingBuffer(latency: buffering.latency)
+            XCTAssertEqual(gaps(ring, seconds: 300, fasterBy: 500), 0, "\(buffering)")
+            XCTAssertGreaterThan(ring.framesAdded, 0)
+            // What the clock takes, 24 frames a second, and little more.
+            XCTAssertLessThan(ring.framesAdded, 300 * 24 + 48 * 50)
+            XCTAssertEqual(ring.framesDropped, 0)
+        }
+    }
+
+    /// Equal clocks and an even arrival: nothing is added.
+    func testNothingIsAddedToSoundThatKeepsUp() {
+        for buffering in AudioRenderer.Buffering.allCases {
+            let ring = AudioRingBuffer(latency: buffering.latency)
+            _ = play(ring, seconds: 20)
+            XCTAssertEqual(ring.framesAdded, 0)
+        }
+    }
+
+    /// The added frame lies between its neighbours, where they differ least,
+    /// and everything else is as it arrived, left on the left.
+    func testTheAddedFrameIsHeardLeast() {
+        let ring = AudioRingBuffer(targetMilliseconds: 50, prefillMilliseconds: 10)
+        write(stereo(frames: 480), to: ring)
+        _ = read(480 * 2, from: ring)
+        XCTAssertEqual(ring.available, 0)
+        // Flattest between the third frame and the fourth.
+        let packet: [Int16] = [0, 0, 900, -900, 2000, -2000, 2010, -2006, 3000, -3000]
+        write(packet, to: ring)
+        XCTAssertEqual(ring.framesAdded, 1)
+        XCTAssertEqual(read(12, from: ring),
+                       [0, 0, 900, -900, 2000, -2000, 2005, -2003, 2010, -2006, 3000, -3000])
+    }
+
     /// Back to low latency on a live stream: the backlog comes down a couple of
     /// milliseconds per packet, not as one audible jump.
     func testSwitchingToLowLatencyTrimsGently() {
