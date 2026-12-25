@@ -19,6 +19,43 @@ final class StreamRecoveryTests: XCTestCase {
         XCTAssertFalse(AppDelegate.restartsExhausted(&restarts, now: start + 121))
     }
 
+    /// While the PC stays away the card says why, in the channel's words -- not
+    /// for a drop that is over in a few seconds.
+    func testAReconnectThatKeepsFailingSaysWhy() {
+        var trouble = ReconnectTrouble()
+        func detail(_ what: AppDelegate.StreamTrouble) -> AppDelegate.StreamNotice {
+            AppDelegate.notice(for: what, channel: .returning, host: "DESKTOP-PC",
+                               canRestart: true, finalErrorShown: false,
+                               channelTrouble: trouble.message)
+        }
+        let waiting = AppDelegate.StreamNotice.status(
+            title: "Reconnecting…", detail: "Waiting for DESKTOP-PC to answer")
+        XCTAssertFalse(trouble.failed("The connection dropped."))
+        XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."))
+        XCTAssertEqual(detail(.lost), waiting)
+        XCTAssertTrue(trouble.failed("No answer from DESKTOP-PC."))
+        let why = AppDelegate.StreamNotice.status(title: "Reconnecting…",
+                                                  detail: "No answer from DESKTOP-PC.")
+        // The watchdog, speaking later, does not put the old words back.
+        XCTAssertEqual(detail(.lost), why)
+        XCTAssertEqual(detail(.stalled(seconds: 60)), why)
+        XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."), "said once")
+        XCTAssertTrue(trouble.failed("SolStream isn't running there."), "the PC woke up")
+        trouble.cameBack()
+        XCTAssertEqual(detail(.lost), waiting)
+        XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."), "counted afresh")
+    }
+
+    /// Once the channel is up, or gone for good, its earlier trouble is not news.
+    func testTheReasonIsOnlySaidWhileReconnecting() {
+        XCTAssertEqual(AppDelegate.notice(for: .lost, channel: .up, host: "x", canRestart: true,
+                                          finalErrorShown: false, channelTrouble: "No answer."),
+                       .restart)
+        XCTAssertEqual(AppDelegate.notice(for: .lost, channel: .gone, host: "x", canRestart: true,
+                                          finalErrorShown: true, channelTrouble: "No answer."),
+                       .keep)
+    }
+
     /// Each reason the stream could not be opened says what to do about it.
     func testEachStartFailureSaysWhatToDo() {
         let unresolved = StreamSession.startFailureText(.unresolved, host: "DESKTOP-PC")

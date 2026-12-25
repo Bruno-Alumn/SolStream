@@ -70,6 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The agent channel's final failure is on the stream windows, and the
     /// picture's own troubles must not paint over it. See `notice(for:)`.
     private var connectionLostShown = false
+    /// Why the channel has not come back, while the windows wait for it.
+    private var reconnectTrouble = ReconnectTrouble()
     /// Try Again was pressed, and the windows are closing for it: the picker
     /// that follows connects again if the connection has ended for good.
     private var retryAsked = false
@@ -1843,6 +1845,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // token the host stops accepting is asked for over the windows, and a
         // refusal no retry can fix is said rather than waited on.
         connectionLostShown = false
+        reconnectTrouble.cameBack()
         agent.onState = { [weak self, weak agent] state in
             guard let self else { return }
             switch state {
@@ -1857,6 +1860,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .failed(let message) where agent?.willReconnect == false:
                 self.connectionLostShown = true
                 self.showEnded("Lost the connection", detail: message)
+            case .failed(let message):
+                // Coming back by itself, but not yet. The channel's own words
+                // for why, once it has kept failing.
+                if self.reconnectTrouble.failed(message), !self.streamEnded {
+                    self.appWindows.forEach { $0.setStatus("Reconnecting…", detail: message) }
+                }
             case .waiting(let message):
                 // The host is still holding the connection this Mac lost; the
                 // channel knocks again by itself and says when it gives up.
@@ -1882,6 +1891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             }
+            self.reconnectTrouble.cameBack()
             self.appWindows.forEach { $0.reassertOnHost() }
             // The host ends the media session whenever the agent channel drops
             // — a Wi-Fi blip, a missed heartbeat, a host restart — so the
@@ -2188,7 +2198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } ?? .gone
         return Self.notice(for: trouble, channel: channel, host: pcLabel(host),
                            canRestart: canRestart ?? (mediaRecoveryAttempts < 3),
-                           finalErrorShown: connectionLostShown)
+                           finalErrorShown: connectionLostShown,
+                           channelTrouble: reconnectTrouble.message)
     }
 
     /// Put a notice on every stream window. `.restart` is for the caller to act

@@ -1,5 +1,29 @@
 import Foundation
 
+/// Why the channel is not back yet, for the card that says "Reconnecting…".
+///
+/// The channel knows -- SolStream isn't running on the PC, nothing answers,
+/// this Mac has no way there -- and the picker says it, but over a stream it
+/// went nowhere: the card said "Waiting for the PC to answer" for as long as
+/// the PC was asleep. Not from the first failure, which most drops have on
+/// the way back: a few seconds of Wi-Fi are not a PC that needs looking at.
+struct ReconnectTrouble {
+    static let saidFrom = 3
+    private var failures = 0
+    /// What to say, once there is something to.
+    private(set) var message: String?
+
+    /// - Returns: whether what to say has changed.
+    mutating func failed(_ message: String) -> Bool {
+        failures += 1
+        guard failures >= Self.saidFrom, message != self.message else { return false }
+        self.message = message
+        return true
+    }
+
+    mutating func cameBack() { self = ReconnectTrouble() }
+}
+
 /// What the stream windows say when the picture is in trouble, decided in one
 /// place from the trouble and from what the agent channel is doing.
 ///
@@ -58,14 +82,19 @@ extension AppDelegate {
     ///   recovery's attempts are not used up.
     /// - Parameter finalErrorShown: whether the channel's own final failure is
     ///   already on the windows.
+    /// - Parameter channelTrouble: why the channel has not come back yet, once it
+    ///   has tried and failed; see `ReconnectTrouble`.
     static func notice(for trouble: StreamTrouble, channel: ChannelOutlook, host: String,
-                       canRestart: Bool, finalErrorShown: Bool) -> StreamNotice {
+                       canRestart: Bool, finalErrorShown: Bool,
+                       channelTrouble: String? = nil) -> StreamNotice {
         switch (channel, trouble) {
         case (.gone, _):
             if finalErrorShown { return .keep }
             return .error(title: "Lost the connection",
                           detail: "The connection to \(host) has ended. Try Again connects "
                               + "to it again.")
+        case (.returning, _) where channelTrouble != nil:
+            return .status(title: "Reconnecting…", detail: channelTrouble ?? "")
         case (_, .stalled(let seconds)):
             return .status(title: "Reconnecting…",
                            detail: "No picture for \(seconds)s — asking \(host) for a new frame")
