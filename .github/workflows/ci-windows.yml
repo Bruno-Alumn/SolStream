@@ -115,6 +115,12 @@ jobs:
           $version = Get-Content VERSION -TotalCount 1
           ./tests/windows/setup_test.ps1 -Setup "dist\SolStreamSetup-$version.exe"
 
+      # The same with the display driver, which changes this machine's displays.
+      - name: Set the virtual display up
+        run: |
+          $version = Get-Content VERSION -TotalCount 1
+          ./tests/windows/display_test.ps1 -Setup "dist\SolStreamSetup-$version.exe"
+
   windows-cross:
     name: Windows host (mingw syntax check)
     runs-on: ubuntu-latest

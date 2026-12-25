@@ -14,26 +14,41 @@ namespace solstream {
 
 std::string PickLanAddress(const std::vector<LanAdapter>& adapters, const std::string& routed) {
     const LanAdapter* best = nullptr;
+    std::string best_address;
     for (const LanAdapter& adapter : adapters) {
-        if (!adapter.up || !adapter.wired_or_wifi || !adapter.gateway || adapter.address.empty()
-            || adapter.address.rfind("169.254.", 0) == 0  // DHCP did not answer
+        if (!adapter.up || !adapter.wired_or_wifi || !adapter.gateway
             || !(adapter.hardware || adapter.hyper_v_switch)) {
             continue;
         }
-        const auto better = [&routed](const LanAdapter& a, const LanAdapter& b) {
-            if (a.hardware != b.hardware) {
-                return a.hardware;
+        // Of a card with several, the one Windows itself uses.
+        std::string address;
+        for (const std::string& one : adapter.addresses) {
+            if (one == routed) {
+                address = one;
+                break;
             }
-            if ((a.address == routed) != (b.address == routed)) {
-                return a.address == routed;
+            if (address.empty() && one.rfind("169.254.", 0) != 0) {  // DHCP did not answer
+                address = one;
             }
-            return a.metric < b.metric;
+        }
+        if (address.empty()) {
+            continue;
+        }
+        const auto better = [&] {
+            if (adapter.hardware != best->hardware) {
+                return adapter.hardware;
+            }
+            if ((address == routed) != (best_address == routed)) {
+                return address == routed;
+            }
+            return adapter.metric < best->metric;
         };
-        if (!best || better(adapter, *best)) {
+        if (!best || better()) {
             best = &adapter;
+            best_address = address;
         }
     }
-    return best ? best->address : routed;
+    return best ? best_address : routed;
 }
 
 std::string LanAddress(const std::string& routed) {
@@ -73,14 +88,14 @@ std::string LanAddress(const std::string& routed) {
             adapter->Description
             && FoldCase(adapter->Description).find(L"hyper-v virtual ethernet")
                    != std::wstring::npos;
-        for (auto* unicast = adapter->FirstUnicastAddress; unicast && facts.address.empty();
-             unicast = unicast->Next) {
+        for (auto* unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
             const sockaddr* address = unicast->Address.lpSockaddr;
             char text[INET_ADDRSTRLEN] = {0};
             if (address && address->sa_family == AF_INET
+                && unicast->DadState == IpDadStatePreferred
                 && inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(address)->sin_addr,
                              text, sizeof(text)) != nullptr) {
-                facts.address = text;
+                facts.addresses.push_back(text);
             }
         }
         adapters.push_back(std::move(facts));

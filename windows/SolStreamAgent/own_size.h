@@ -40,6 +40,8 @@ struct OwnSizeWatch {
     bool fixed = false;
     /// The size last seen that is not the one held; zero for none.
     SIZE seen{};
+    /// The scaling of the monitor it was on when placed; 0 when not known.
+    unsigned dpi = 0;
 };
 
 inline SIZE SizeOf(const RECT& rect) {
@@ -47,12 +49,16 @@ inline SIZE SizeOf(const RECT& rect) {
 }
 
 /// Whether the window, now `now`, has a size of its own that is not `held`.
-/// Off by a pixel or two is rounding between scalings, and is put back.
-inline OwnSize NextOwnSize(OwnSizeWatch& watch, const RECT& now, const RECT& held) {
+/// Off by a pixel or two is rounding between scalings, and is put back. So is
+/// a window that got onto a monitor at another scaling, `dpi`: Windows gave it
+/// that size, half or twice its own, and held to it back where it belongs it
+/// would show a corner of itself for good.
+inline OwnSize NextOwnSize(OwnSizeWatch& watch, const RECT& now, const RECT& held,
+                           unsigned dpi) {
     const SIZE size = SizeOf(now), was = SizeOf(held);
     const LONG wider = size.cx > was.cx ? size.cx - was.cx : was.cx - size.cx;
     const LONG taller = size.cy > was.cy ? size.cy - was.cy : was.cy - size.cy;
-    if (!watch.fixed || size.cx <= 0 || size.cy <= 0 || (wider <= 2 && taller <= 2)) {
+    if (!watch.fixed || dpi != watch.dpi || size.cx <= 0 || size.cy <= 0 || (wider <= 2 && taller <= 2)) {
         watch.seen = {};
         return OwnSize::None;
     }

@@ -346,6 +346,55 @@ RecordedDevice FindRecordedDevice(const std::wstring& instance, const std::wstri
     return found;
 }
 
+/// Hand `visit` the device SolStream made, if it is on this PC and still that
+/// one.
+template <typename Visit>
+void WithOwnDevice(Visit visit) {
+    const std::wstring instance = ReadState(kDeviceValue);
+    if (instance.empty()) {
+        return;
+    }
+    HDEVINFO set = SetupDiCreateDeviceInfoList(&GUID_DEVCLASS_DISPLAY, nullptr);
+    if (set == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    SP_DEVINFO_DATA device{};
+    device.cbSize = sizeof(device);
+    if (JudgeRecordedDevice(AskAboutDevice(set, device, instance, ReadState(kDeviceMarkValue)))
+        == RecordedDevice::Ours) {
+        visit(set, device);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+}
+
+/// Turn SolStream's own device on, or restart it, as Device Manager does. Not
+/// through pnputil, which learned both only in Windows 10 2004.
+void StartOwnDevice(DriverState state) {
+    WithOwnDevice([state](HDEVINFO set, SP_DEVINFO_DATA& device) {
+        const auto change = [&](DWORD what, DWORD scope) {
+            SP_PROPCHANGE_PARAMS params{};
+            params.ClassInstallHeader.cbSize = sizeof(params.ClassInstallHeader);
+            params.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+            params.StateChange = what;
+            params.Scope = scope;
+            const bool changed =
+                SetupDiSetClassInstallParamsW(set, &device, &params.ClassInstallHeader,
+                                              sizeof(params))
+                && SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, &device);
+            LogDetail(std::string("SolStream's virtual display ")
+                      + (what == DICS_ENABLE ? "turned on" : "restarted") + ": "
+                      + (changed ? "ok" : "error " + std::to_string(GetLastError())));
+        };
+        if (state == DriverState::Off) {
+            // It can be off in either place, and is on only when in neither.
+            change(DICS_ENABLE, DICS_FLAG_GLOBAL);
+            change(DICS_ENABLE, DICS_FLAG_CONFIGSPECIFIC);
+        } else {
+            change(DICS_PROPCHANGE, DICS_FLAG_CONFIGSPECIFIC);
+        }
+    });
+}
+
 /// Remove one device by its instance ID, and only while it carries the mark
 /// recorded beside it. Nothing else with the same hardware ID is touched.
 /// `code` is Windows' reason when it fails.
@@ -550,10 +599,19 @@ DriverState CurrentDriverState() {
     return off ? DriverState::Off : DriverState::Failing;
 }
 
-bool OwnDriverHere() {
-    const std::wstring instance = ReadState(kDeviceValue);
-    return !instance.empty()
-        && FindRecordedDevice(instance, ReadState(kDeviceMarkValue)) == RecordedDevice::Ours;
+DriverState OwnDriverState() {
+    DriverState state = DriverState::Missing;
+    WithOwnDevice([&state](HDEVINFO, SP_DEVINFO_DATA& device) {
+        ULONG status = 0, problem = 0;
+        if (CM_Get_DevNode_Status(&status, &problem, device.DevInst, 0) != CR_SUCCESS) {
+            return;  // not present
+        }
+        state = WaitsForRestart(status, problem) ? DriverState::RestartPending
+              : IsSwitchedOff(problem)           ? DriverState::Off
+              : (status & DN_STARTED) != 0       ? DriverState::Ready
+                                                 : DriverState::Failing;
+    });
+    return state;
 }
 
 bool CanInstallDisplayDriver() {
@@ -641,17 +699,14 @@ bool InstallDisplayDriver(const std::function<void(DriverStep)>& progress, HWND 
     } release{one_at_a_time};
     ForgetGoneDevice();
     DriverState state = CurrentDriverState();
-    if ((state == DriverState::Off || state == DriverState::Failing) && OwnDriverHere()) {
+    const DriverState own = state == DriverState::Off || state == DriverState::Failing
+                                ? OwnDriverState() : DriverState::Missing;
+    if (own == DriverState::Off || own == DriverState::Failing) {
         // SolStream's own, so there is nobody else's choice to respect, and
         // whoever pressed Set up wants it running. This used to call it "this
         // PC's own" driver and leave it, with no way back but Device Manager.
         progress(DriverStep::Configuring);
-        const DWORD code = RunHidden((state == DriverState::Off
-                                          ? L"pnputil.exe /enable-device \""
-                                          : L"pnputil.exe /restart-device \"")
-                                         + ReadState(kDeviceValue) + L"\"",
-                                     120000);
-        LogDetail("starting SolStream's stopped virtual display: pnputil " + RunOutcome(code));
+        StartOwnDevice(own);
         for (int attempt = 0; attempt < 20 && !HasVirtualDisplay(); ++attempt) {
             Sleep(500);
         }

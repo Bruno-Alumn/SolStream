@@ -60,9 +60,10 @@ enum class DriverState {
 };
 DriverState CurrentDriverState();
 
-/// Whether the device SolStream made is on this PC. Off or Failing, that one
-/// is Set up's to turn on or restart; anybody else's is left alone.
-bool OwnDriverHere();
+/// Where the device SolStream made stands, whatever others of the driver's are
+/// here; Missing when it is not on this PC. Off or Failing, that one is Set
+/// up's to turn on or restart; anybody else's is left alone.
+DriverState OwnDriverState();
 
 /// False on an ARM PC: the driver SolStream fetches is the amd64 build.
 bool CanInstallDisplayDriver();

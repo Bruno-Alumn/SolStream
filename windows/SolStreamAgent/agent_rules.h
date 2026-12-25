@@ -38,9 +38,11 @@ inline std::string ListenAddress(bool installed, bool bind_given, const std::str
 /// How many tries, a second apart, a host that finds its port taken gives the
 /// one before it to let go: after a crash, when that was this program; started
 /// for the tray, as setup starts the copy it has just put in place, when it
-/// probably was; and none when a person started it, who is told instead.
+/// probably was; and none when a person started it, who is told instead. The
+/// tray's is shorter than a second copy, from a press of the shortcut, waits
+/// for this one's window (20 s, main.cpp), or that press did nothing.
 inline int PortPatience(bool after_crash, bool start_hidden) {
-    return after_crash ? 150 : start_hidden ? 30 : 0;
+    return after_crash ? 150 : start_hidden ? 15 : 0;
 }
 
 /// Whether the host answers a discovery question, given the address it

@@ -4522,6 +4522,8 @@ bool WatchFullScreen(int i, HWND window, uint64_t generation) {
     return true;
 }
 
+UINT MonitorDpi(HMONITOR monitor);
+
 /// Take over the size a fixed-size window in slot `i` gave itself, and tell the
 /// Mac, whose window follows. True while the window is to be left alone. Only
 /// for a Mac that understands: for any other it is put back, as it always was.
@@ -4529,12 +4531,13 @@ bool WatchOwnSize(int i, HWND window, uint64_t generation, const RECT& now) {
     if ((InterlockedCompareExchange(&g_push_features, 0, 0) & solstream::kPushResized) == 0) {
         return false;
     }
+    const UINT dpi = MonitorDpi(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
     solstream::OwnSize change = solstream::OwnSize::None;
     EnterCriticalSection(&g_lock_cs);
     WindowLock& lock = g_locks[i];
     if (lock.active && lock.window == window && lock.generation == generation
         && lock.geometry_locked && !lock.placing) {
-        change = solstream::NextOwnSize(lock.own_size, now, lock.desired);
+        change = solstream::NextOwnSize(lock.own_size, now, lock.desired, dpi);
         if (change == solstream::OwnSize::Taken) {
             // Where the Mac put it, at its new size; moved back there, should
             // it have moved as well, at the next look.
@@ -6475,7 +6478,7 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // each measure its border from where the other left it.
         EnterCriticalSection(&g_lock_cs);
         g_locks[slot].placing = true;
-        g_locks[slot].own_size = {fixed_size, {}};
+        g_locks[slot].own_size = {};
         LeaveCriticalSection(&g_lock_cs);
         struct DonePlacing {
             int slot;
@@ -6534,6 +6537,12 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         if (!IsZoomed(window)) {
             SetLockedGeometry(window, client);
         }
+        const UINT settled_dpi = MonitorDpi(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
+        EnterCriticalSection(&g_lock_cs);
+        if (g_locks[slot].window == window) {
+            g_locks[slot].own_size = {fixed_size, {}, settled_dpi};
+        }
+        LeaveCriticalSection(&g_lock_cs);
         char buffer[384];
         const ClientLimits limits = ClientSizeLimits(window);
         std::snprintf(buffer, sizeof(buffer),
@@ -9432,7 +9441,18 @@ int wmain(int argc, wchar_t** argv) {
                 const solstream::DriverState state = solstream::CurrentDriverState();
                 off = state == solstream::DriverState::Off;
                 failing = state == solstream::DriverState::Failing;
-                stopped_ours = (off || failing) && solstream::OwnDriverHere();
+                if (off || failing) {
+                    const solstream::DriverState own = solstream::OwnDriverState();
+                    stopped_ours = own == solstream::DriverState::Off
+                                || own == solstream::DriverState::Failing;
+                    if (stopped_ours) {
+                        // Not another's beside it.
+                        off = own == solstream::DriverState::Off;
+                        failing = !off;
+                    }
+                } else {
+                    stopped_ours = false;
+                }
                 restart_pending = state == solstream::DriverState::RestartPending;
                 off_checked = GetTickCount64();
             }

@@ -14,7 +14,7 @@ namespace solstream {
 
 /// One network adapter, as much of it as the choice takes.
 struct LanAdapter {
-    std::string address;      ///< its first IPv4 address, as text
+    std::vector<std::string> addresses;  ///< its IPv4 addresses, as text
     bool up = false;
     bool wired_or_wifi = false;  ///< says it is one; some VPNs' say so too
     bool hardware = false;    ///< Windows says a real card is behind it
@@ -25,7 +25,7 @@ struct LanAdapter {
 };
 
 /// The address to show: `routed`, the one Windows leaves the PC by, when that
-/// is a real card's; else a real card's with a gateway; else one of Hyper-V's
+/// is a real card's with a gateway; else such a card's first; else one of Hyper-V's
 /// switches' with a gateway; else `routed`, whatever it is.
 std::string PickLanAddress(const std::vector<LanAdapter>& adapters, const std::string& routed);
 

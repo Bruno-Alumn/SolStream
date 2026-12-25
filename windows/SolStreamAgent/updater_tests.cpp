@@ -1998,27 +1998,34 @@ void TestOwnSize() {
     const RECT held{100, 50, 500, 350};
     const RECT grown{100, 50, 500, 600};
     const RECT moved{140, 90, 540, 390};
-    solstream::OwnSizeWatch watch{true, {}};
-    CHECK(NextOwnSize(watch, held, held) == OwnSize::None);
-    CHECK(NextOwnSize(watch, moved, held) == OwnSize::None);  // moved only: put back
-    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Changing);
-    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Taken);
-    CHECK(NextOwnSize(watch, grown, grown) == OwnSize::None);  // held to it from here
+    solstream::OwnSizeWatch watch{true, {}, 192};
+    CHECK(NextOwnSize(watch, held, held, 192) == OwnSize::None);
+    CHECK(NextOwnSize(watch, moved, held, 192) == OwnSize::None);  // moved only: put back
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::Taken);
+    CHECK(NextOwnSize(watch, grown, grown, 192) == OwnSize::None);  // held to it from here
     // Growing in steps: not before it stops.
-    CHECK(NextOwnSize(watch, RECT{100, 50, 500, 400}, held) == OwnSize::Changing);
-    CHECK(NextOwnSize(watch, RECT{100, 50, 500, 500}, held) == OwnSize::Changing);
-    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Changing);
-    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Taken);
+    CHECK(NextOwnSize(watch, RECT{100, 50, 500, 400}, held, 192) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, RECT{100, 50, 500, 500}, held, 192) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::Taken);
     // Seen once, then back as it was: the next change is seen from the start.
-    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Changing);
-    CHECK(NextOwnSize(watch, held, held) == OwnSize::None);
-    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, held, held, 192) == OwnSize::None);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::Changing);
+    // Got onto a monitor at 100%, where Windows halves it: put back, however
+    // long it is there, and its own again once it is back at 200%.
+    const RECT halved{2000, 50, 2200, 200};
+    CHECK(NextOwnSize(watch, halved, held, 96) == OwnSize::None);
+    CHECK(NextOwnSize(watch, halved, held, 96) == OwnSize::None);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::Taken);
     // Rounding, a window with nothing in it, and one that can be resized.
-    CHECK(NextOwnSize(watch, RECT{100, 50, 502, 349}, held) == OwnSize::None);
-    CHECK(NextOwnSize(watch, RECT{100, 50, 100, 50}, held) == OwnSize::None);
+    CHECK(NextOwnSize(watch, RECT{100, 50, 502, 349}, held, 192) == OwnSize::None);
+    CHECK(NextOwnSize(watch, RECT{100, 50, 100, 50}, held, 192) == OwnSize::None);
     watch.fixed = false;
-    CHECK(NextOwnSize(watch, grown, held) == OwnSize::None);
-    CHECK(NextOwnSize(watch, grown, held) == OwnSize::None);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::None);
+    CHECK(NextOwnSize(watch, grown, held, 192) == OwnSize::None);
 }
 
 /// The pushes a Mac lists when it proves the token, as bits: names it
@@ -2464,7 +2471,7 @@ void TestAgentRules() {
     // Its port taken: worth a wait, unless somebody is there to be told.
     CHECK(solstream::PortPatience(true, false) == 150);
     CHECK(solstream::PortPatience(true, true) == 150);
-    CHECK(solstream::PortPatience(false, true) == 30);
+    CHECK(solstream::PortPatience(false, true) == 15);
     CHECK(solstream::PortPatience(false, false) == 0);
 
     // Discovery is answered only where the control socket can be reached.
@@ -2659,12 +2666,12 @@ void TestTailscaleAdapter() {
 /// The address in the window is the home network's while a VPN carries
 /// everything, not the VPN's, which no Mac at home can reach.
 void TestPickLanAddress() {
-    const LanAdapter ethernet{"192.168.1.20", true, true, true, false, true, 25};
-    const LanAdapter wifi{"192.168.1.30", true, true, true, false, true, 45};
+    const LanAdapter ethernet{{"192.168.1.20"}, true, true, true, false, true, 25};
+    const LanAdapter wifi{{"192.168.1.30"}, true, true, true, false, true, 45};
     // WireGuard's tunnel, and OpenVPN's, which says it is Ethernet.
-    const LanAdapter wireguard{"10.8.0.2", true, false, false, false, true, 5};
-    const LanAdapter tap{"10.9.0.6", true, true, false, false, true, 5};
-    const LanAdapter wsl{"172.28.0.1", true, true, false, true, false, 15};
+    const LanAdapter wireguard{{"10.8.0.2"}, true, false, false, false, true, 5};
+    const LanAdapter tap{{"10.9.0.6"}, true, true, false, false, true, 5};
+    const LanAdapter wsl{{"172.28.0.1"}, true, true, false, true, false, 15};
 
     CHECK(PickLanAddress({wireguard, ethernet}, "10.8.0.2") == "192.168.1.20");
     CHECK(PickLanAddress({tap, ethernet}, "10.9.0.6") == "192.168.1.20");
@@ -2673,7 +2680,7 @@ void TestPickLanAddress() {
     CHECK(PickLanAddress({ethernet, wifi, wsl}, "192.168.1.30") == "192.168.1.30");
     // Hyper-V's switch over the card has the address then; one with no way
     // out is WSL's or Docker's.
-    const LanAdapter over_card{"192.168.1.40", true, true, false, true, true, 25};
+    const LanAdapter over_card{{"192.168.1.40"}, true, true, false, true, true, 25};
     CHECK(PickLanAddress({wsl, over_card, tap}, "10.9.0.6") == "192.168.1.40");
     CHECK(PickLanAddress({over_card, ethernet}, "192.168.1.40") == "192.168.1.20");
     // Unplugged, no gateway, or DHCP silent: not the network a Mac is on.
@@ -2682,8 +2689,14 @@ void TestPickLanAddress() {
     LanAdapter alone = ethernet;
     alone.gateway = false;
     LanAdapter silent = ethernet;
-    silent.address = "169.254.10.2";
+    silent.addresses = {"169.254.10.2"};
     CHECK(PickLanAddress({off, alone, silent, wifi}, "10.8.0.2") == "192.168.1.30");
+    // A card with two addresses: the one Windows uses, or past a VPN the
+    // first that is one.
+    LanAdapter two = ethernet;
+    two.addresses = {"169.254.10.2", "10.0.0.5", "192.168.1.20"};
+    CHECK(PickLanAddress({two}, "192.168.1.20") == "192.168.1.20");
+    CHECK(PickLanAddress({wireguard, two}, "10.8.0.2") == "10.0.0.5");
     // Nothing better: what Windows said.
     CHECK(PickLanAddress({off, wireguard}, "10.8.0.2") == "10.8.0.2");
     CHECK(PickLanAddress({}, "").empty());

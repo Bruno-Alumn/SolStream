@@ -252,8 +252,10 @@ bool DisplayOffersSetUp() {
 /// still needs.
 void ReadDriverLeft() {
     g_ready_offers_set_up = g_driver_state == DriverState::Ready && DisplayOffersSetUp();
-    g_stopped_ours = (g_driver_state == DriverState::Off || g_driver_state == DriverState::Failing)
-                  && OwnDriverHere();
+    const DriverState own =
+        g_driver_state == DriverState::Off || g_driver_state == DriverState::Failing
+            ? OwnDriverState() : DriverState::Missing;
+    g_stopped_ours = own == DriverState::Off || own == DriverState::Failing;
 }
 
 /// What was ticked when Install was pressed, for the summary afterwards.
