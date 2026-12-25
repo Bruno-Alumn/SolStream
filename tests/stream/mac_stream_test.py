@@ -146,15 +146,26 @@ def test(host, app, screenshot, tolerance):
 
     step("Lost pieces, from a PC that sends them again")
     check(stream.resends, "the app says it will ask for them")
+    behind = lambda: app_log().read_text(errors="replace").count("frames behind")
     for lose in ("middle", "end", "whole"):
-        damaged, repaired, stream.lost, stream.asked_again = \
-            stream.damaged, stream.repaired, None, False
-        stream.lose_next = lose
-        host.run(lambda: stream.lost and stream.shown > stream.lost + 5, 10,
-                 f"pictures after the loss of one's {lose}", alive)
+        name = "a whole picture" if lose == "whole" else f"the {lose} of a picture"
+        # A shared machine's decoder can stand still for half a second, and
+        # the app then rightly asks for a keyframe, lost pieces or not: that
+        # says nothing of the loss, which is tried again.
+        for attempt in range(5):
+            slow = behind()
+            damaged, repaired, stream.lost, stream.asked_again = \
+                stream.damaged, stream.repaired, None, False
+            stream.lose_next = lose
+            host.run(lambda: stream.lost and stream.shown > stream.lost + 5, 10,
+                     f"pictures after the loss of one's {lose}", alive)
+            if not stream.asked_again or behind() == slow:
+                break
+            print("  this Mac's decoder fell behind meanwhile; again", flush=True)
+            rest = time.monotonic() + 3
+            host.run(lambda: time.monotonic() > rest, 5, "a rest", alive)
         asked = [(start, end) for picture, start, end in stream.asked_for
                  if picture == stream.lost]
-        name = "a whole picture" if lose == "whole" else f"the {lose} of a picture"
         check(asked, f"{name} lost is asked for: {asked}")
         check(stream.repaired > repaired and stream.damaged == damaged
               and not stream.asked_again, "and mended, with no keyframe asked for")
