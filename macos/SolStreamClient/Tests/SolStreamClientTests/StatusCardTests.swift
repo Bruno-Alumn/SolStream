@@ -81,4 +81,65 @@ final class StatusCardTests: XCTestCase {
         XCTAssertEqual(visibleButtons(in: view), [])
     }
 
+    private func labels(in view: NSView) -> [NSTextField] {
+        view.subviews.flatMap { labels(in: $0) + [$0 as? NSTextField].compactMap { $0 } }
+            .filter { !$0.isHiddenOrHasHiddenAncestor && !$0.stringValue.isEmpty }
+    }
+
+    /// The longest thing the card says, but for a PC with a longer name.
+    private let longest = "The stream from LIVING-ROOM-DESKTOP stopped 5 times in two minutes. Check the "
+        + "PC isn't locked or short of memory, and that no other Mac is connecting to it, then "
+        + "choose Try Again."
+
+    /// Centred and wider than the window, the card lost both ends of every
+    /// line in a narrow one. All of it is inside, whatever the size, and the
+    /// window keeps its size: the application on the PC follows it.
+    func testTheCardStaysInsideTheWindow() throws {
+        _ = NSApplication.shared
+        for size in [CGSize(width: 320, height: 172), CGSize(width: 320, height: 240),
+                     CGSize(width: 480, height: 320), CGSize(width: 1200, height: 800)] {
+            for busy in [false, true] {
+                let view = MetalView(frame: CGRect(origin: .zero, size: size))
+                let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .resizable],
+                                      backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                window.contentView = view
+                view.onRetry = {}
+                if busy {
+                    view.setStatus("Connecting to LIVING-ROOM-DESKTOP", detail: longest)
+                    view.offerWayOut()
+                } else {
+                    view.setError("Lost the connection to LIVING-ROOM-DESKTOP", detail: longest)
+                }
+                window.layoutIfNeeded()
+                XCTAssertEqual(view.frame.size, size, "the card resized the window")
+                let words = labels(in: view)
+                XCTAssertGreaterThanOrEqual(words.count, 2)
+                for label in words {
+                    let frame = label.convert(label.bounds, to: view)
+                    XCTAssertTrue(view.bounds.insetBy(dx: 8, dy: 8).contains(frame),
+                                  "\(label.stringValue) at \(frame) in \(size)")
+                }
+            }
+        }
+    }
+
+    /// What to do is the last sentence, so all of it shows, and follows the
+    /// window as it is made narrower and wider again.
+    func testTheWholeExplanationShows() throws {
+        let view = MetalView(frame: CGRect(x: 0, y: 0, width: 900, height: 600))
+        view.onRetry = {}
+        view.setError("The stream keeps stopping", detail: longest)
+        for size in [CGSize(width: 900, height: 600), CGSize(width: 320, height: 240),
+                     CGSize(width: 900, height: 600)] {
+            view.setFrameSize(size)
+            view.layoutSubtreeIfNeeded()
+            let detail = try XCTUnwrap(labels(in: view).first { $0.stringValue == longest })
+            let cell = try XCTUnwrap(detail.cell?.copy() as? NSTextFieldCell)
+            cell.truncatesLastVisibleLine = false
+            let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: detail.frame.width,
+                                                         height: .greatestFiniteMagnitude)).height
+            XCTAssertGreaterThanOrEqual(detail.frame.height, needed - 0.5, "cut short in \(size)")
+        }
+    }
 }

@@ -502,12 +502,19 @@ private final class StatusOverlay: NSView {
         titleLabel.font = DS.headline
         titleLabel.textColor = DS.text
         titleLabel.alignment = .center
-        titleLabel.lineBreakMode = .byTruncatingTail
+        // Onto a second line in a narrow window: the PC's name is the end of it.
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.cell?.truncatesLastVisibleLine = true
 
         detailLabel.font = DS.body
         detailLabel.textColor = DS.textSecondary
         detailLabel.alignment = .center
-        detailLabel.maximumNumberOfLines = 3
+        // Sentences, and what to do is the last of them. Cut only where the
+        // window has no room for them, and then with an ellipsis.
+        detailLabel.maximumNumberOfLines = 0
+        detailLabel.cell?.truncatesLastVisibleLine = true
+        detailLabel.setContentCompressionResistancePriority(.defaultHigh - 50, for: .vertical)
 
         retryButton.target = self
         retryButton.action = #selector(retryTapped)
@@ -528,24 +535,61 @@ private final class StatusOverlay: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
 
-        NSLayoutConstraint.activate([
+        // Never past the window's edges: it is centred, so what did not fit was
+        // cut from both ends of every line. Plain numbers, set in `fitWords`,
+        // and not tied to this view's own size: tied, the words pushed the
+        // window wider, and the application on the PC with it.
+        let mostWidth = card.widthAnchor.constraint(lessThanOrEqualToConstant: Self.widest)
+        let mostHeight = card.heightAnchor.constraint(lessThanOrEqualToConstant: Self.widest)
+        [mostWidth, mostHeight].forEach { $0.priority = .required - 1 }
+        (self.mostWidth, self.mostHeight) = (mostWidth, mostHeight)
+        let leastWidth = card.widthAnchor.constraint(greaterThanOrEqualToConstant: 280)
+        leastWidth.priority = .defaultHigh
+        // And no wider than its words need.
+        let snug = card.widthAnchor.constraint(equalToConstant: 280)
+        snug.priority = .init(100)
+        padding = [
+            stack.topAnchor.constraint(equalTo: card.topAnchor),
+            card.bottomAnchor.constraint(equalTo: stack.bottomAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor),
+            card.trailingAnchor.constraint(greaterThanOrEqualTo: stack.trailingAnchor),
+        ]
+        NSLayoutConstraint.activate(padding + [
             card.centerXAnchor.constraint(equalTo: centerXAnchor),
             card.centerYAnchor.constraint(equalTo: centerYAnchor),
-            card.widthAnchor.constraint(greaterThanOrEqualTo: stack.widthAnchor,
-                                        constant: DS.Space.x6 * 2),
-            card.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
-            card.widthAnchor.constraint(greaterThanOrEqualToConstant: 280),
+            mostWidth, mostHeight, leastWidth, snug,
 
             stack.centerXAnchor.constraint(equalTo: card.centerXAnchor),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: DS.Space.x6),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -DS.Space.x6),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor,
-                                           constant: DS.Space.x6),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor,
-                                            constant: -DS.Space.x6),
-            titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
-            detailLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
         ])
+        fitWords()
+    }
+
+    /// The card's distance from the window's edges, at the least.
+    private static let margin = DS.Space.x2
+    private static let widest: CGFloat = 460
+    private var mostWidth: NSLayoutConstraint?
+    private var mostHeight: NSLayoutConstraint?
+    /// Between the card's edge and what is in it; see `fitWords`.
+    private var padding: [NSLayoutConstraint] = []
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        fitWords()
+    }
+
+    /// The words wrap at the width this window leaves them. A small window
+    /// gives up the card's padding before it gives up words.
+    private func fitWords() {
+        guard bounds.width > 0 else { return }
+        let small = bounds.width < 440 || bounds.height < 260
+        let pad = small ? DS.Space.x3 : DS.Space.x6
+        padding.forEach { $0.constant = pad }
+        mostWidth?.constant = max(80, min(Self.widest, bounds.width - 2 * Self.margin))
+        mostHeight?.constant = max(80, bounds.height - 2 * Self.margin)
+        let room = max(80, min(380, bounds.width - 2 * Self.margin - 2 * pad))
+        detailLabel.preferredMaxLayoutWidth = room
+        // The dot beside the title, whether or not it is up.
+        titleLabel.preferredMaxLayoutWidth = room - failedDot.intrinsicContentSize.width - DS.Space.x2
     }
 
     required init?(coder: NSCoder) {
