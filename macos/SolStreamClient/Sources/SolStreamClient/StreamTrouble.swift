@@ -8,7 +8,7 @@ import Foundation
 /// the PC was asleep. Not from the first failure, which most drops have on
 /// the way back: a few seconds of Wi-Fi are not a PC that needs looking at.
 struct ReconnectTrouble {
-    static let saidFrom = 3
+    static let saidFrom = 4
     private var failures = 0
     /// What to say, once there is something to.
     private(set) var message: String?

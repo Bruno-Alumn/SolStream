@@ -7,6 +7,7 @@ arguments main.swift keeps for tests, and checks what the app says on the wire
 and shows on the screen: the token's proof and the sealed channel, the app
 launched and its window placed, the picture (its own screenshot, the right
 colour in the right place), its connection dropped once and taken back by name,
+the network gone for four seconds and for eight,
 lost pieces of pictures asked for again (and, from
 an older PC, a keyframe instead), its pointer sent and repeated until it
 is acknowledged, its pings, polls and reports, and that it says goodbye and
@@ -39,8 +40,8 @@ from smt1 import Failed, check
 from stand_in_host import APP_NAME, AREAS, DESKTOP, VIRTUAL, StandInHost
 
 # From the app's start to its screenshot, after which it quits. The steps before
-# it take about twenty; each waits for what it needs and not for the clock.
-SCREENSHOT_AFTER = 35
+# it take about forty; each waits for what it needs and not for the clock.
+SCREENSHOT_AFTER = 52
 POINTER = 0.75          # where --test-input puts it, across the picture and down it
 
 
@@ -172,6 +173,26 @@ def test(host, app, screenshot):
              and second.commands["topmost"], 10, "the window placed and held again", alive)
     check(second.commands["launch"] == 0, "the stream is back, the app not launched twice")
 
+    step("The network gone for four seconds")
+    host.go_away(4)
+    back, shown = time.monotonic(), stream.shown
+    host.run(lambda: stream.shown >= shown + 10, 2, "pictures again", alive)
+    print(f"  after {time.monotonic() - back:.1f} s", flush=True)
+    check(host.stream is stream and host.channel is second,
+          "the same stream goes on, over the same connection")
+
+    step("The network gone for eight seconds")
+    host.go_away(8)
+    back = time.monotonic()
+    host.run(lambda: host.stream not in (None, stream) and host.stream.shown >= 10, 5,
+             "pictures again", alive)
+    print(f"  after {time.monotonic() - back:.1f} s", flush=True)
+    stream = host.stream
+    check(len(host.channels) == 3 and len(host.streams) == 3,
+          "one new connection, already waiting, and one new stream")
+    host.run(lambda: host.channel.commands["place"] and host.channel.commands["lock"], 10,
+             "the window placed and held again", alive)
+
     step("A lost piece, from a PC that does not send it again")
     check(not stream.resends and not stream.asked_for, "nothing is asked for that was not offered")
     damaged = stream.damaged
@@ -251,7 +272,7 @@ def main():
     (artifacts / "app-log.txt").write_text(said)
     if not failure:
         try:
-            check(said.count("the host sends Opus") == 2, "its log has the sound of both streams")
+            check(said.count("the host sends Opus") == 3, "its log has the sound of all three streams")
         except Failed as error:
             failure = str(error)
     print(f"  {time.monotonic() - began:.0f} s; {host.summary()}", flush=True)

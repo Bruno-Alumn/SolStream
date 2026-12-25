@@ -135,6 +135,14 @@ final class StreamSession {
     /// Whether anything from the host has arrived on that port this session.
     var hasHeardHost: Bool { media.hasHeardHost }
 
+    /// Whether nothing at all has come from the host for a while; see
+    /// `LivenessWatch.silence`.
+    var isSilent: Bool { media.silentFor >= LivenessWatch.silence }
+
+    /// Whether the session ended because the host, heard until then, said
+    /// nothing more. Main thread only.
+    private(set) var wentSilent = false
+
     /// Whether the PC's sound has been above silence in the last two seconds:
     /// what "Playing from the PC" means.
     var soundIsAudible: Bool {
@@ -347,6 +355,7 @@ final class StreamSession {
                 // Said as what happened: the PC ending the stream is not the
                 // same as it going quiet, and the second is the network's.
                 guard let self else { return }
+                self.wentSilent = reason == .silent
                 self.onPhase?(.failed(StreamSession.endedMessage(reason,
                                                                  reopens: self.retryReopensApp,
                                                                  port: self.mediaPort)))
@@ -495,7 +504,9 @@ final class StreamSession {
         frameCountLock.unlock()
 
         let what = delivered == 0 ? "no picture yet" : "no frames"
-        switch liveness.check(delivered: delivered, now: Date()) {
+        let silentFor = media.silentFor
+        switch liveness.check(delivered: delivered, silent: silentFor >= LivenessWatch.silence,
+                              now: Date()) {
         case .quiet:
             break
         case .resumed:
@@ -504,6 +515,14 @@ final class StreamSession {
         case .stalled(let stalled, let request):
             Log.info("[watchdog] \(what) for \(String(format: "%.1f", stalled))s; "
                      + "asking for a keyframe (\(request)/\(LivenessWatch.maxKeyframeRequests))")
+            media.requestKeyframe()
+            report(.stalled(seconds: Int(stalled)))
+        case .unheard(let stalled, let first):
+            if first {
+                Log.info("[watchdog] nothing at all from the PC for "
+                         + "\(String(format: "%.1f", silentFor))s; waiting for it")
+            }
+            // For when it is back: goes out with every report until answered.
             media.requestKeyframe()
             report(.stalled(seconds: Int(stalled)))
         case .lost(let stalled):
@@ -717,6 +736,10 @@ struct LivenessWatch {
     /// request from here, no "Lost the stream" and no Try Again. A first
     /// picture normally takes a round trip and a keyframe, well inside this.
     static let firstPictureGrace: TimeInterval = 3.0
+    /// The host says something ten times a second, pictures or not. This long
+    /// without any of it, and it is not a picture that is missing but the
+    /// network, or the PC.
+    static let silence: TimeInterval = 1.0
 
     enum Action: Equatable {
         /// Nothing to say.
@@ -725,6 +748,11 @@ struct LivenessWatch {
         case resumed
         /// No pictures for `seconds`; ask for keyframe number `request`.
         case stalled(seconds: TimeInterval, request: Int)
+        /// No pictures, and nothing else from the host either. Nothing asked
+        /// of it arrives, and a new session would be asked for in vain: the
+        /// one there is goes on by itself if the network is back within the
+        /// five seconds MediaClient gives it. `first` of them in a row.
+        case unheard(seconds: TimeInterval, first: Bool)
         /// Still nothing after every request. Only a new session will help.
         case lost(seconds: TimeInterval)
     }
@@ -734,14 +762,16 @@ struct LivenessWatch {
     private var stalledSince: Date?
     private var keyframeRequests = 0
     private var reportedLost = false
+    private var wasUnheard = false
 
     init(startedAt: Date) {
         self.startedAt = startedAt
     }
 
-    mutating func check(delivered: UInt64, now: Date) -> Action {
+    mutating func check(delivered: UInt64, silent: Bool = false, now: Date) -> Action {
         if delivered != lastSeenFrameCount {
             lastSeenFrameCount = delivered
+            wasUnheard = false
             guard stalledSince != nil else { return .quiet }
             stalledSince = nil
             keyframeRequests = 0
@@ -763,6 +793,15 @@ struct LivenessWatch {
         }
         let stalled = now.timeIntervalSince(stalledSince ?? now)
         guard stalled >= Self.stallThreshold else { return .quiet }
+
+        if silent {
+            // The requests start again once it is heard, so that it has time
+            // to answer them.
+            keyframeRequests = 0
+            defer { wasUnheard = true }
+            return reportedLost ? .quiet : .unheard(seconds: stalled, first: !wasUnheard)
+        }
+        wasUnheard = false
 
         if keyframeRequests < Self.maxKeyframeRequests {
             keyframeRequests += 1

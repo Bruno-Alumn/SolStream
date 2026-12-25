@@ -18,6 +18,7 @@ import collections
 import fractions
 import json
 import os
+import select
 import selectors
 import socket
 import struct
@@ -246,6 +247,25 @@ class StandInHost:
         """What a network change does: the socket dies, and the session stands."""
         self._close_channel()
         self.left_behind, self.stream = True, None
+
+    def go_away(self, seconds):
+        """What a network that is gone for a while does: nothing gets through.
+
+        A datagram sent meanwhile is lost. What went over TCP is not, and is
+        read when the network is back, as TCP would have sent it again.
+        """
+        time.sleep(seconds)
+        while True:
+            try:
+                self.media.recvfrom(4096)
+            except (BlockingIOError, ConnectionError):
+                break
+        if self.stream:
+            self.stream.last_heard = self.stream.last_ping = None
+        # The old connection first: to its end, if the app has given it up,
+        # before the one it opened in its place.
+        while self.channel and select.select([self.channel.socket], [], [], 0)[0]:
+            self._receive_channel()
 
     def _close_channel(self):
         if self.channel:

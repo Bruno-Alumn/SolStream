@@ -32,6 +32,7 @@ final class StreamRecoveryTests: XCTestCase {
             title: "Reconnecting…", detail: "Waiting for DESKTOP-PC to answer")
         XCTAssertFalse(trouble.failed("The connection dropped."))
         XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."))
+        XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."))
         XCTAssertEqual(detail(.lost), waiting)
         XCTAssertTrue(trouble.failed("No answer from DESKTOP-PC."))
         let why = AppDelegate.StreamNotice.status(title: "Reconnecting…",

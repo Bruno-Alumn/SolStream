@@ -72,6 +72,16 @@ public final class MediaClient {
         return stats.datagramsReceived > 0
     }
 
+    /// How long the host has been silent, in seconds: it says something ten
+    /// times a second, whether or not there is a picture to send. Zero when
+    /// not running, and before it has ever been heard. Any thread.
+    public var silentFor: TimeInterval {
+        stateLock.lock()
+        let heard = stats.datagramsReceived > 0 && running ? lastHeardAt : nil
+        stateLock.unlock()
+        return heard.map { Self.millis(since: $0) / 1000 } ?? 0
+    }
+
     /// Why `start()` returned false, for words that say what to do: a name
     /// that does not resolve is not an address with no IPv4, and neither is
     /// "quit and reopen SolStream".

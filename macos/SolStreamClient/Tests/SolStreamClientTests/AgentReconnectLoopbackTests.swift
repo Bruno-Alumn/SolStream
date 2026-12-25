@@ -1332,6 +1332,74 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertNil(agent.lastFailureMessage)
     }
 
+    // MARK: - A network that went away under the socket
+
+    private func isDropped(_ agent: AgentConnection, after seconds: TimeInterval) -> Bool {
+        let said = expectation(description: "answered")
+        var dropped = false
+        agent.dropIfUnanswered(for: seconds) {
+            dropped = $0
+            said.fulfill()
+        }
+        wait(for: [said], timeout: 5)
+        return dropped
+    }
+
+    /// The socket is up and nothing comes back on it. Given up once a question
+    /// has gone unanswered, and the host knocked at in the same moment, not
+    /// after the question's ten seconds and a backoff.
+    func testASocketThatAnswersNothingIsGivenUpForANewOne() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetAndAuthenticate(token: Self.token)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        Thread.sleep(forTimeInterval: 1.1)
+        XCTAssertFalse(isDropped(agent, after: 1), "nothing was asked, so nothing is missing")
+
+        agent.probe()
+        XCTAssertFalse(isDropped(agent, after: 1), "asked only now")
+        Thread.sleep(forTimeInterval: 1.1)
+        let back = expectation(description: "reconnected")
+        agent.onReconnected = { back.fulfill() }
+        XCTAssertTrue(isDropped(agent, after: 1))
+        wait(for: [back], timeout: 1.5)
+        XCTAssertEqual(host.connections, 2)
+    }
+
+    /// The host may take its time over work it was given, and a drop would
+    /// cost it.
+    func testAHostAtWorkIsNotGivenUp() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetAndAuthenticate(token: Self.token)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        agent.apps { _ in }
+        agent.probe()
+        Thread.sleep(forTimeInterval: 1.1)
+        XCTAssertFalse(isDropped(agent, after: 1))
+        XCTAssertEqual(host.connections, 1)
+    }
+
+    func testAHostThatIsGoneIsTriedOftenAtFirst() {
+        func waits(lately: Bool, answered: Bool) -> [TimeInterval] {
+            (1...6).map {
+                AgentConnection.backoff(attempt: $0, lostLately: lately, answered: answered)
+            }
+        }
+        XCTAssertEqual(waits(lately: true, answered: false), [2, 2, 2, 2, 2, 2])
+        XCTAssertEqual(waits(lately: false, answered: false), [2, 4, 8, 16, 30, 30])
+        XCTAssertEqual(waits(lately: true, answered: true), [2, 4, 8, 16, 30, 30],
+                       "one that takes the connection and closes it is not fed")
+    }
+
     // MARK: - Trying again for a PC that may have woken
 
     /// A session is lost, the first try back gets a socket that then fails as

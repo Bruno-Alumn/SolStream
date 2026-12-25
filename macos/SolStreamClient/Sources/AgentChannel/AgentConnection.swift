@@ -275,6 +275,8 @@ public final class AgentConnection {
         /// host answers one at a time and in order, so a quick question behind
         /// a slow launch is not late until the launch is done.
         let timeout: TimeInterval
+        /// When it went out, by system uptime.
+        let sentAt = ProcessInfo.processInfo.systemUptime
         let completion: (Result<[String: Any], Error>) -> Void
     }
 
@@ -292,9 +294,13 @@ public final class AgentConnection {
         // over one; the host encodes a large picture before its first chunk.
         case "upload", "clipboardImage", "download": return 60
         case "media" where request["op"] as? String == "open": return 15
-        default: return 10
+        default: return quickTimeout
         }
     }
+
+    /// For what the host answers at once. Anything given longer is work, or a
+    /// transfer.
+    private static let quickTimeout: TimeInterval = 10
 
     /// The auth reply gets the same bound: everything sent meanwhile is held
     /// behind it.
@@ -440,6 +446,8 @@ public final class AgentConnection {
     /// host reads exactly one line before its verdict -- is never a ping, and
     /// a takeover is never refused for one sitting in the queue.
     private var heardFromHost = false
+    /// When this socket's last bytes from the host came, by system uptime.
+    private var lastHeardAt: TimeInterval = 0
     /// When this socket's path stopped being viable (system uptime), while
     /// it still is not.
     private var unviableSince: TimeInterval?
@@ -1090,6 +1098,60 @@ public final class AgentConnection {
         }
     }
 
+    /// Ask the host something now, so that `dropIfUnanswered` has a question
+    /// to go by. For a stream that has gone silent.
+    public func probe() {
+        queue.async { [weak self] in
+            guard let self, self.sessionUp, self.pending.isEmpty else { return }
+            self.enqueue(["cmd": "ping"]) { _ in }
+        }
+    }
+
+    /// Give up a socket the host has not answered on for `seconds`, and knock
+    /// at once. For the caller that knows the stream is as silent: the two
+    /// together are a network that went away, and this socket is then the
+    /// slowest way to find out that it is back. TCP tries again after twice as
+    /// long each time, so one that was away for eight seconds may be found
+    /// eight later, and the request at the head had to time out first.
+    ///
+    /// Not while the host is at work on something or a file is on its way,
+    /// which the drop would cost and TCP may yet carry through. And only with a
+    /// token, which taking the session back needs; see `openConnection`.
+    /// - Parameter completion: on main, whether it was dropped.
+    public func dropIfUnanswered(for seconds: TimeInterval,
+                                 completion: @escaping (Bool) -> Void) {
+        queue.async { [weak self] in
+            let now = ProcessInfo.processInfo.systemUptime
+            guard let self, self.sessionUp, self.connection != nil,
+                  self.token?.isEmpty == false,
+                  let head = self.pending.first, head.timeout <= Self.quickTimeout,
+                  now - max(head.sentAt, self.lastHeardAt) >= seconds else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            Log.error("[agent] \(self.host) has answered nothing for "
+                      + "\(Int(now - max(head.sentAt, self.lastHeardAt))) s, and the stream is "
+                      + "silent; connecting again")
+            self.dropConnection(AgentError.timedOut, after: 0)
+            DispatchQueue.main.async { completion(true) }
+        }
+    }
+
+    /// How long after a lost session the host is tried every two seconds, as
+    /// long as nothing has taken the connection.
+    static let quickRetryPeriod: TimeInterval = 60
+
+    private var lostLately: Bool {
+        sessionLostAt.map { Date().timeIntervalSince($0) < Self.quickRetryPeriod } ?? false
+    }
+
+    /// - Parameter answered: whether the last try got a socket. A host that
+    ///   takes the connection and closes it is only fed by knocking faster.
+    static func backoff(attempt: Int, lostLately: Bool, answered: Bool) -> TimeInterval {
+        if lostLately, !answered { return 2 }
+        return min(pow(2.0, Double(min(attempt, 5))), 30.0)
+    }
+
     private func openConnection() {
         guard connection == nil else { return }
         wantsConnection = true
@@ -1143,7 +1205,10 @@ public final class AgentConnection {
         // and short enough to be a wait rather than a hang — and the reconnect
         // backoff then does the waiting instead, where it belongs.
         let options = NWProtocolTCP.Options()
-        options.connectionTimeout = 10
+        // Half that for a session lost a moment ago. The kernel knocks every
+        // second at first and then less and less often, so a new try finds
+        // the network back sooner than the rest of an old one.
+        options.connectionTimeout = lostLately ? 5 : 10
         let parameters = NWParameters(tls: nil, tcp: options)
         let connection = NWConnection(to: endpoint, using: parameters)
         self.connection = connection
@@ -1317,9 +1382,11 @@ public final class AgentConnection {
 
     /// Come back after a socket we did not close.
     ///
-    /// Backed off, because the usual causes — the host asleep, the agent
-    /// restarting, the network gone — are not fixed by asking faster. Capped so
-    /// a machine that comes back after an hour is still picked up.
+    /// Every two seconds for the first minute, when a network or a host that
+    /// restarted is the likeliest to be back and somebody is most likely to be
+    /// waiting. Then backed off, because what is left — the host asleep or
+    /// switched off — is not fixed by asking faster. Capped so a machine that
+    /// comes back after an hour is still picked up.
     /// - Parameter fixedDelay: when to try, in place of the backoff -- for a
     ///   host that is known to be about to let go, where doubling the wait
     ///   only delays the moment it has.
@@ -1357,7 +1424,8 @@ public final class AgentConnection {
         guard wantsConnection, connection == nil, !reconnectPending else { return }
         reconnectPending = true
         reconnectAttempt += 1
-        let delay = fixedDelay ?? min(pow(2.0, Double(min(reconnectAttempt, 5))), 30.0)
+        let delay = fixedDelay ?? Self.backoff(attempt: reconnectAttempt, lostLately: lostLately,
+                                               answered: socketWasReady)
         Log.info("[agent] reconnecting to \(host) in \(Int(delay))s (attempt \(reconnectAttempt))")
         let generation = reconnectGeneration
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -2945,6 +3013,7 @@ public final class AgentConnection {
 
             if let data, !data.isEmpty {
                 self.heardFromHost = true
+                self.lastHeardAt = ProcessInfo.processInfo.systemUptime
                 self.buffer.append(data)
                 self.drainLines()
             }

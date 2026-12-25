@@ -2134,6 +2134,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .stalled(let seconds):
                 self.pictureLive = false
                 self.stayAwake.pictureLost()
+                // Whether the other channel is as silent is what decides, if
+                // it comes to `.failed`, which of the two to go by.
+                if session?.isSilent == true { agent?.probe() }
                 self.show(self.notice(for: .stalled(seconds: seconds), agent: agent, host: host))
             case .lost:
                 self.pictureLive = false
@@ -2168,7 +2171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hostConditionsChanged([])
         session.onHostConditions = { [weak self] in self?.hostConditionsChanged($0) }
 
-        session.onPhase = { [weak self, weak agent] phase in
+        session.onPhase = { [weak self, weak agent, weak session] phase in
             guard let self else { return }
             switch phase {
             case .streaming:
@@ -2189,20 +2192,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .failed(let message):
                 self.pictureLive = false
                 self.stayAwake.pictureLost()
-                let notice = self.notice(for: .failed(message), agent: agent, host: host)
-                if case .restart = notice, let agent {
-                    Log.info("[app] stream failed (\(message)); restarting it")
-                    // On the next turn: `start()` reports a socket that will not
-                    // open synchronously, from inside itself, and tearing the
-                    // session down from in there would run `stop()` mid-`start()`.
-                    DispatchQueue.main.async { [weak self] in
-                        self?.recoverMedia(host: host, agent: agent, countsTowardLimit: true)
+                guard session?.wentSilent == true, let agent else {
+                    self.streamFailed(message, agent: agent, host: host)
+                    return
+                }
+                // Both channels silent is the network gone, or the PC. A new
+                // stream would be asked for over a socket that finds out last
+                // when it is back: it is given up instead, and
+                // `onReconnected` restarts the stream.
+                agent.dropIfUnanswered(for: Self.channelSilence) { [weak self, weak agent, weak session] dropped in
+                    guard let self, let session, self.session === session else { return }
+                    if dropped {
+                        self.show(self.notice(for: .failed(message), agent: agent, host: host,
+                                              channel: .returning))
+                    } else {
+                        self.streamFailed(message, agent: agent, host: host)
                     }
-                } else {
-                    // Not "Stream failed" while the channel is coming back by
-                    // itself: its Try Again closes the windows that
-                    // `onReconnected` is about to restore.
-                    self.show(notice)
                 }
             case .waitingForVideo:
                 self.pictureLive = false
@@ -2214,11 +2219,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// How long the agent channel has to have left a question unanswered, once
+    /// the stream has ended for want of a word from the PC. The question was
+    /// put after a second of that silence; see `AgentConnection.probe`.
+    private static let channelSilence: TimeInterval = 3
+
+    /// The media session is over: restarted, or the windows say why not.
+    private func streamFailed(_ message: String, agent: AgentConnection?, host: String) {
+        let notice = notice(for: .failed(message), agent: agent, host: host)
+        guard case .restart = notice, let agent else {
+            // Not "Stream failed" while the channel is coming back by
+            // itself: its Try Again closes the windows that
+            // `onReconnected` is about to restore.
+            show(notice)
+            return
+        }
+        Log.info("[app] stream failed (\(message)); restarting it")
+        // On the next turn: `start()` reports a socket that will not
+        // open synchronously, from inside itself, and tearing the
+        // session down from in there would run `stop()` mid-`start()`.
+        DispatchQueue.main.async { [weak self] in
+            self?.recoverMedia(host: host, agent: agent, countsTowardLimit: true)
+        }
+    }
+
     /// `AppDelegate.notice(for:channel:...)`, with what this stream knows put in.
     /// - Parameter canRestart: in place of whether the recovery has tries left.
+    /// - Parameter channel: in place of what `agent` says of itself.
     private func notice(for trouble: StreamTrouble, agent: AgentConnection?, host: String,
-                        canRestart: Bool? = nil) -> StreamNotice {
-        let channel = agent.map {
+                        canRestart: Bool? = nil, channel: ChannelOutlook? = nil) -> StreamNotice {
+        let channel = channel ?? agent.map {
             Self.outlook(isConnected: $0.isConnected, willReconnect: $0.willReconnect)
         } ?? .gone
         return Self.notice(for: trouble, channel: channel, host: pcLabel(host),

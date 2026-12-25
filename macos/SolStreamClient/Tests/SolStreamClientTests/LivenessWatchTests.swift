@@ -12,13 +12,13 @@ final class LivenessWatchTests: XCTestCase {
 
     /// What the watchdog says at each of its half-second checks, from one
     /// second after the start, with `delivered(t)` pictures decoded by then.
-    private func run(until end: TimeInterval,
+    private func run(until end: TimeInterval, silent: (TimeInterval) -> Bool = { _ in false },
                      delivered: (TimeInterval) -> UInt64) -> [(TimeInterval, LivenessWatch.Action)] {
         var watch = LivenessWatch(startedAt: start)
         var said: [(TimeInterval, LivenessWatch.Action)] = []
         var t: TimeInterval = 1.0
         while t <= end {
-            let action = watch.check(delivered: delivered(t), now: at(t))
+            let action = watch.check(delivered: delivered(t), silent: silent(t), now: at(t))
             if action != .quiet { said.append((t, action)) }
             t += 0.5
         }
@@ -39,6 +39,34 @@ final class LivenessWatchTests: XCTestCase {
         // The count last moved at 2 s, the stall is first seen at 2.5 s, and a
         // second after that it is said.
         XCTAssertEqual(said.first?.0, 3.5)
+    }
+
+    /// Nothing at all from the host is the network, and a new session would be
+    /// asked for in vain: the one there is waits, for as long as it lasts.
+    func testAHostThatIsNotHeardIsWaitedForAndNotLost() {
+        let said = run(until: 12, silent: { $0 >= 3 && $0 < 9 }) { t in
+            t < 2 ? UInt64(t * 60) : 120
+        }.map(\.1)
+        XCTAssertEqual(said.first, .unheard(seconds: 1.0, first: true))
+        XCTAssertEqual(said[1], .unheard(seconds: 1.5, first: false))
+        let heard = said.drop { if case .unheard = $0 { return true } else { return false } }
+        // Heard again at 9 s, and given its time to send a picture.
+        XCTAssertEqual(Array(heard), [
+            .stalled(seconds: 6.5, request: 1),
+            .stalled(seconds: 7.0, request: 2),
+            .stalled(seconds: 7.5, request: 3),
+            .stalled(seconds: 8.0, request: 4),
+            .stalled(seconds: 8.5, request: 5),
+            .lost(seconds: 9.0),
+        ])
+    }
+
+    func testPicturesAfterASilenceAreReported() {
+        let said = run(until: 8, silent: { $0 >= 3 && $0 < 6 }) { t in
+            t < 2 || t >= 6 ? 1000 + UInt64(t * 60) : 1120
+        }.map(\.1)
+        XCTAssertEqual(said.last, .resumed)
+        XCTAssertFalse(said.contains { if case .lost = $0 { return true } else { return false } })
     }
 
     func testPicturesAfterAStallAreReportedAndTheCountStartsAgain() {
