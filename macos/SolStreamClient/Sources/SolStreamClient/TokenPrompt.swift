@@ -264,14 +264,15 @@ enum TokenPrompt {
 
             heading.font = DS.title
             heading.textColor = DS.text
-            // Two lines rather than one cut short: with a MagicDNS name the
+            // More lines rather than one cut short: with a MagicDNS name the
             // words cut were the ones saying whether the token was missing or
-            // refused.
+            // refused. A name breaks at its hyphens, so a long one takes two
+            // lines by itself.
             heading.usesSingleLineMode = false
             heading.cell?.wraps = true
             heading.lineBreakMode = .byWordWrapping
-            heading.maximumNumberOfLines = 2
-            // A name too long even for two lines ends in an ellipsis rather
+            heading.maximumNumberOfLines = 3
+            // A name too long even for three lines ends in an ellipsis rather
             // than losing the line that says what happened.
             heading.cell?.truncatesLastVisibleLine = true
             heading.preferredMaxLayoutWidth = 440 - DS.Metric.inset * 2
