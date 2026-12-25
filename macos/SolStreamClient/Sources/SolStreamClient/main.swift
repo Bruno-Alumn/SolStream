@@ -2422,9 +2422,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // through identical code, and the lock is taken only once the window
         // is where it belongs — it enforces whatever geometry it finds.
         appWindow.placeAndLock()
-        agent.focus(windowID: target.id)
+        // The PC types into the window in front there: the one with the
+        // keyboard here, which a window opened beside it is not.
+        if beside { focusWindowInUse() } else { agent.focus(windowID: target.id) }
         Log.info("[app] \"\(target.title)\" -> tile \(tile)")
         return appWindow
+    }
+
+    /// Put the PC's window in front again whose Mac window has the keyboard:
+    /// something started there meanwhile has come forward, and would be typed
+    /// into. With another Mac app in use, its window does it on becoming key.
+    private func focusWindowInUse() {
+        guard let inUse = appWindows.first(where: { $0.window?.isKeyWindow == true }) else { return }
+        agent?.focus(windowID: inUse.remoteWindowID)
     }
 
     /// The session's own reports, routed to the windows — and, when the picture
@@ -3509,6 +3519,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         /// Just before the window opens, so that it, not the picker, ends up
         /// in front.
         let adding: () -> Void
+        /// The app's window is known, whether or not there is room for it.
+        var found: (RemoteWindow) -> Void = { _ in }
     }
 
     /// On Add App's picker while it is up; once it has been put away, a
@@ -3557,6 +3569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.info("[app] not adding \"\(target.title)\": the stream it was for has ended")
                 return
             }
+            report.found(target)
             if let refusal = self.addRefusal(for: target) { return report.failed(refusal) }
             report.adding()
             Log.info("[app] adding \"\(target.title)\" (window \(target.id)) to the stream")
@@ -3716,10 +3729,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let agent, let host = streamHost else { return }
         isBringingBack = true
         let stream = streamsOpened
+        var windowID = left.windowID
         // Here, or not to be had: on to the next.
         let settled: () -> Void = { [weak self] in
             guard let self, self.streamsOpened == stream else { return }
-            self.bringingBack.removeAll { $0.windowID == left.windowID }
+            self.bringingBack.removeAll { $0.windowID == windowID }
             self.bringBackTries = 0
             DispatchQueue.main.async {
                 guard self.streamsOpened == stream else { return }
@@ -3761,6 +3775,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.add(choice, host: host, agent: agent, link: link, beside: true, report: AddReport(
                         busy: { _ in },
                         failed: { text in
+                            // Started or not, it may have come forward there.
+                            self.focusWindowInUse()
                             Log.error("[app] \"\(link.name)\" did not come back: \(text)")
                             guard self.takesWindowsBack else {
                                 self.isBringingBack = false
@@ -3774,7 +3790,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 }
                             }
                             settled()
-                        }, adding: settled))
+                        }, adding: settled, found: { window in
+                            // Started, and to be found by its window from here
+                            // on: with a title that does not name the app, it
+                            // would be started again after a stream restart.
+                            guard let at = self.bringingBack.firstIndex(where: {
+                                $0.windowID == windowID
+                            }) else { return }
+                            windowID = window.id
+                            self.bringingBack[at] = LeftOpen(
+                                link: link, windowID: window.id, windowClass: window.className,
+                                pid: window.pid)
+                        }))
                 }
             }
         }

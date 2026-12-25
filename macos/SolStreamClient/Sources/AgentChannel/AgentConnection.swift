@@ -917,6 +917,7 @@ public final class AgentConnection {
         guard sessionUp else { return }
         sessionUp = false
         sessionLostAt = Date()
+        stranger = nil
     }
 
     /// The host is serving somebody and has said so, before any greeting.
@@ -963,6 +964,13 @@ public final class AgentConnection {
             let shown = holder == .thisMac && token?.isEmpty == false
                 ? Self.heldByThisMacMessage(host: shownName) : text
             if wasNotThere("in use by another Mac", inUse: true) { return }
+            // Nor is it the lost PC that is in use, when another has its
+            // address: that one's session with somebody else ends nothing.
+            if sessionLostAt != nil, stranger?.host == host {
+                sayStranger()
+                dropConnection(AgentError.hostBusy, after: Self.strangerDelay)
+                return
+            }
             Log.error("[agent] \(text)")
             // Before the report, so whoever hears it already finds
             // `willReconnect` false.
@@ -1207,13 +1215,44 @@ public final class AgentConnection {
     /// clipboard and the windows on screen would all have gone on with the
     /// wrong PC, and the right one's pairing would have been written over.
     private func leaveStranger() {
-        let stranger = greetedName ?? "Another PC"
-        Log.info("[agent] \(host) is \(stranger)'s address now, not the lost PC's; waiting for that")
-        refusedStoredToken = token
+        stranger = (host, greetedName ?? "Another PC")
         pendingEphemeral = nil
-        report(.failed("\(stranger) has the address \(shownName) was at. "
-                       + "Looking for \(shownName)…"))
+        sayStranger()
         dropConnection(AgentError.disconnected, after: Self.strangerDelay)
+    }
+
+    private func sayStranger() {
+        guard let stranger else { return }
+        Log.info("[agent] \(host) is \(stranger.name)'s address now, not the lost PC's; "
+                 + "waiting for that")
+        report(.failed("\(stranger.name) has the address \(shownName) was at. "
+                       + "Still trying \(shownName)…"))
+    }
+
+    /// Who has the lost PC's address, since the session was lost: asked for
+    /// nothing more there. By address, for the PC itself may meanwhile have
+    /// one that this Mac knew the other by.
+    private var stranger: (host: String, name: String)?
+
+    /// The greeting `hello` is from a PC that is not the lost one and is to be
+    /// left alone: it has refused the token here before, or does not even
+    /// greet as a PC paired with this Mac would.
+    private func isStranger(_ hello: [String: Any]) -> Bool {
+        guard isAnotherPC, sessionLostAt != nil, movedFrom == nil, token?.isEmpty == false
+        else { return false }
+        return stranger?.host == host || !Self.couldBe(pairedAs: nil, greetedAs: nil, hello: hello)
+    }
+    /// The lost PC is at `host`, where this Mac knew the very PC that has its
+    /// old address now: the two have swapped, and so do their pairings. What is
+    /// written for `host` next would otherwise be the end of the other's.
+    private func keepPairingOfSwappedPC() {
+        guard let from = movedFrom, let stranger, stranger.host == from,
+              let theirs = TokenStore.token(for: host), theirs != token,
+              let name = TokenStore.name(for: host),
+              name.caseInsensitiveCompare(stranger.name) == .orderedSame else { return }
+        Log.info("[agent] \(name) has swapped addresses with it; keeping its pairing for \(from)")
+        TokenStore.set(theirs, for: from)
+        TokenStore.setName(name, for: from)
     }
     /// Not at the pace of a PC about to be back: each knock is a refusal, or
     /// a place taken, on somebody else's PC.
@@ -3402,16 +3441,12 @@ public final class AgentConnection {
             pendingEphemeral = nil
             Log.info("[agent] host \(host), protocol v\(version)")
             report(.connected(host: host))
+            if isStranger(message) { return leaveStranger() }
             // The greeting says whether a token is wanted. Answering it here,
             // before anything else is sent, keeps authentication out of every
             // other call site — and the agent withholds even the display list
             // until it is satisfied, so there is nothing to race with.
             if message["needsAuth"] as? Bool == true {
-                // Refused here once already since the PC was lost.
-                if isAnotherPC, sessionLostAt != nil, let token, token == refusedStoredToken {
-                    leaveStranger()
-                    return
-                }
                 // None for this address, but one for a PC by this name: the
                 // same PC at a new address, most likely. Proved, not trusted:
                 // only a PC that knows the token too gets past the check on
@@ -3457,6 +3492,7 @@ public final class AgentConnection {
                 // token would hand it to whichever of the two it was.
                 guard authenticate(with: token) else {
                     if wasNotThere("its greeting has no challenge to answer") { return }
+                    if isAnotherPC, sessionLostAt != nil { return leaveStranger() }
                     Log.error("[agent] \(host) did not offer an auth challenge")
                     wantsConnection = false
                     report(.failed("\(host) is running an older version of SolStream, "
@@ -3607,9 +3643,11 @@ public final class AgentConnection {
                 // "ok" to anything used to have the typed token stored under its
                 // address, and be shown as paired, and chosen automatically.
                 if let token {
+                    keepPairingOfSwappedPC()
                     Self.rememberToken(token, for: host)
                     if let greetedName { TokenStore.setName(greetedName, for: host) }
                 }
+                stranger = nil
                 if nameToken == nil {
                     // It holds this address's own token, or the one a person
                     // typed for it: the same PC renamed, or meant.

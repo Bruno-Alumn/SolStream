@@ -1785,11 +1785,12 @@ final class AgentReconnectLoopbackTests: XCTestCase {
     }
 
     /// The router gave the lost PC's address to another this Mac is paired
-    /// with too. The stream must not go on with that one.
-    func testAnotherPairedPCAtTheOldAddressIsNotGoneOnWith() throws {
-        let other = String(repeating: "cd", count: 32)
+    /// with too, there at `10.9.9.9` or at `otherAt`. `stranger` is what that
+    /// one does with each connection to `::1`.
+    private func loseToAnother(otherAt: String = "10.9.9.9",
+                               stranger: @escaping (Int, ScriptedConnection) -> Void,
+                               body: (AgentConnection, ScriptedHost, StateRecord, UInt16) throws -> Void) throws {
         let lose = DispatchSemaphore(value: 0)
-        let proofs = Observations()
         let old = ScriptedHost { _, connection in
             _ = connection.greetAndAuthenticate(token: Self.token)
             _ = lose.wait(timeout: .now() + 10)
@@ -1797,38 +1798,97 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         }
         let port = try old.start()
         TokenStore.set(Self.token, for: "::1")
-        TokenStore.set(other, for: "10.9.9.9")
-        TokenStore.setName("OTHER-PC", for: "10.9.9.9")
+        TokenStore.set(Self.strangersToken, for: otherAt)
+        TokenStore.setName("OTHER-PC", for: otherAt)
         let agent = AgentConnection(host: "::1", port: port, token: Self.token)
         defer { agent.disconnect() }
         let states = StateRecord(agent)
         connectAndWaitForGreeting(agent)
-        agent.onReconnected = { XCTFail("it is another PC") }
         old.stop()
         lose.signal()
         waitUntil("nothing answers") { states.failures.contains { !$0.contains("dropped") } }
-        let stranger = ScriptedHost { _, connection in
-            connection.send(#"{"type":"hello","version":2,"host":"OTHER-PC","needsAuth":true,"#
-                            + #""challenge":"\#(ScriptedHost.randomHex(32))","channelCrypto":2}"#)
-            while connection.readLine(timeout: 5) != nil {
-                proofs.append("proofs", "one")
-                connection.send(#"{"type":"auth","ok":false}"#)
-            }
-        }
-        _ = try stranger.start(port: port)
-        defer { stranger.stop() }
+        let new = ScriptedHost(script: stranger)
+        _ = try new.start(port: port)
+        defer { new.stop() }
         waitUntil("it is said who answers") { states.failures.contains { $0.contains("OTHER-PC") } }
-        waitUntil("the address is tried again") { stranger.connections >= 2 }
-        waitUntil("and left again") {
-            states.failures.filter { $0.contains("OTHER-PC") }.count >= 2
+        try body(agent, new, states, port)
+    }
+    private static let strangersToken = String(repeating: "cd", count: 32)
+
+    private static func refuseAsAnother(_ connection: ScriptedConnection, sealing: Bool = true,
+                                        proofs: Observations? = nil) {
+        connection.send(#"{"type":"hello","version":2,"host":"OTHER-PC","needsAuth":true,"#
+                        + #""challenge":"\#(ScriptedHost.randomHex(32))""#
+                        + (sealing ? #","channelCrypto":2}"# : "}"))
+        while connection.readLine(timeout: 5) != nil {
+            proofs?.append("proofs", "one")
+            connection.send(#"{"type":"auth","ok":false}"#)
         }
-        XCTAssertEqual((proofs.get("proofs") as? [String])?.count, 1,
-                       "one proof, of the lost PC's own token, and none after its refusal")
-        XCTAssertTrue(agent.answeredByAnotherPC)
+    }
+
+    /// The stream must not go on with it, nor end for it.
+    private func leftAlone(_ agent: AgentConnection, _ host: ScriptedHost, _ states: StateRecord) {
+        waitUntil("the address is tried again") { host.connections >= 2 }
+        waitUntil("and left again") { states.failures.filter { $0.contains("OTHER-PC") }.count >= 2 }
         XCTAssertTrue(agent.willReconnect)
         XCTAssertFalse(states.states.contains { if case .needsToken = $0 { return true } else { return false } })
         XCTAssertEqual(TokenStore.token(for: "::1"), Self.token)
         XCTAssertEqual(TokenStore.name(for: "::1"), "TEST-PC")
+    }
+
+    func testAnotherPairedPCAtTheOldAddressIsNotGoneOnWith() throws {
+        let proofs = Observations()
+        try loseToAnother(stranger: { _, connection in
+            Self.refuseAsAnother(connection, proofs: proofs)
+        }) { agent, host, states, _ in
+            agent.onReconnected = { XCTFail("it is another PC") }
+            leftAlone(agent, host, states)
+            XCTAssertEqual((proofs.get("proofs") as? [String])?.count, 1,
+                           "one proof, of the lost PC's own token, and none after its refusal")
+            XCTAssertTrue(agent.answeredByAnotherPC)
+        }
+    }
+
+    func testAnotherPCInUseAtTheOldAddressDoesNotEndTheWait() throws {
+        try loseToAnother(stranger: { count, connection in
+            if count == 0 { return Self.refuseAsAnother(connection) }
+            connection.send(#"{"type":"busy","holder":"other","message":"in use"}"#)
+            _ = connection.readLine(timeout: 5)
+        }) { agent, host, states, _ in leftAlone(agent, host, states) }
+    }
+
+    func testAnotherPCThatDoesNotSealAtTheOldAddressDoesNotEndTheWait() throws {
+        let proofs = Observations()
+        try loseToAnother(stranger: { _, connection in
+            Self.refuseAsAnother(connection, sealing: false, proofs: proofs)
+        }) { agent, host, states, _ in
+            leftAlone(agent, host, states)
+            XCTAssertNil(proofs.get("proofs"))
+        }
+    }
+
+    /// Each has the other's address now: the right one is asked where it is,
+    /// under the other's name in this Mac's list, and neither pairing is lost.
+    func testTwoPCsThatSwappedAddressesAreToldApart() throws {
+        try loseToAnother(otherAt: "127.0.0.1", stranger: { _, connection in
+            Self.refuseAsAnother(connection)
+        }) { agent, _, _, port in
+            let right = ScriptedHost { _, connection in
+                _ = connection.greetAndAuthenticate(token: Self.token)
+                _ = connection.readRecord(timeout: 5)
+            }
+            _ = try right.start(on: "127.0.0.1", port: port)
+            defer { right.stop() }
+            let back = expectation(description: "reconnected")
+            agent.onReconnected = { back.fulfill() }
+            agent.look(at: "127.0.0.1")
+            wait(for: [back], timeout: 10)
+            XCTAssertEqual(right.connections, 1)
+            XCTAssertEqual(TokenStore.token(for: "127.0.0.1"), Self.token)
+            XCTAssertEqual(TokenStore.name(for: "127.0.0.1"), "TEST-PC")
+            XCTAssertEqual(TokenStore.token(for: "::1"), Self.strangersToken)
+            XCTAssertEqual(TokenStore.name(for: "::1"), "OTHER-PC")
+        }
     }
 
     private func waitUntil(_ what: String, _ holds: () -> Bool) {
