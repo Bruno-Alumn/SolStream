@@ -4,20 +4,24 @@ import XCTest
 @testable import AgentChannel
 @testable import MediaSession
 @testable import SolStreamClient
+import VideoDecoder
 
 extension AppWindow {
     /// A window on a PC that is not there: never connected, and never shown.
-    static func unshown(size: CGSize = CGSize(width: 800, height: 600),
-                        agent: AgentConnection = AgentConnection(host: "::1", port: 9)) -> AppWindow {
+    static func unshownSession() -> StreamSession {
         let keys = MediaKeys(hostToClient: SymmetricKey(size: .bits256),
                              clientToHost: SymmetricKey(size: .bits256),
                              fixedHostToClient: Data(count: 6), fixedClientToHost: Data(count: 6),
                              sessionId: 1, hostAuth: Data(), clientAuth: Data())
-        let session = StreamSession(host: "::1", config: StreamConfig(audio: false),
-                                    session: .init(keys: keys, port: 9, streaming: false,
-                                                   message: nil))
+        return StreamSession(host: "::1", config: StreamConfig(audio: false),
+                             session: .init(keys: keys, port: 9, streaming: false,
+                                            message: nil))
+    }
+
+    static func unshown(size: CGSize = CGSize(width: 800, height: 600),
+                        agent: AgentConnection = AgentConnection(host: "::1", port: 9)) -> AppWindow {
         return AppWindow(
-            session: session, agent: agent,
+            session: unshownSession(), agent: agent,
             remote: RemoteWindow(id: 1, pid: 1, title: "A", className: "A", x: 0, y: 0,
                                  width: Int(size.width), height: Int(size.height),
                                  isOccluded: false, occludedBy: nil, captionInset: 0),
@@ -30,6 +34,54 @@ extension AppWindow {
 /// An app with a fixed size that gives its window another: "Show details",
 /// a sign-in window that becomes the main one.
 final class OwnSizeTests: XCTestCase {
+    /// A sign-in window of one size, or an app with a maximum, that then has
+    /// none: the window may grow again. It kept the old size as its maximum.
+    func testALimitTheAppDropsIsDropped() throws {
+        func placement(resizable: Bool = true, maximum: CGSize = .zero) -> AgentConnection.Placement {
+            .init(frame: CGRect(x: 0, y: 0, width: 400, height: 300), minimumSize: .zero,
+                  maximumSize: maximum, isResizable: resizable, resizeBorder: 0, missed: 0)
+        }
+        let shown = CGRect(x: 0, y: 0, width: 400, height: 300)
+        for first in [placement(resizable: false), placement(maximum: CGSize(width: 500, height: 400))] {
+            let window = AppWindow.unshown()
+            let mac = try XCTUnwrap(window.window)
+            window.applySizeLimits(first, achieved: shown, scale: 1)
+            XCTAssertLessThan(mac.contentMaxSize.width, 1000)
+            window.applySizeLimits(placement(), achieved: shown, scale: 1)
+            XCTAssertGreaterThan(mac.contentMaxSize.width, 100_000)
+            XCTAssertGreaterThan(mac.contentMaxSize.height, 100_000)
+            XCTAssertTrue(mac.styleMask.contains(.resizable))
+        }
+        // Limited across only: down it is not the screen's height either.
+        let window = AppWindow.unshown()
+        window.applySizeLimits(placement(maximum: CGSize(width: 500, height: 0)), achieved: shown, scale: 1)
+        XCTAssertEqual(window.window?.contentMaxSize.width, 500)
+        XCTAssertGreaterThan(window.window?.contentMaxSize.height ?? 0, 100_000)
+    }
+
+    /// What an input method composes shows in a dialog too, until it settles.
+    func testADialogShowsWhatIsBeingComposed() throws {
+        let parent = AppWindow.unshown()
+        let screen = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                   width: 3600, height: 2338, isPrimary: true, isCaptured: true)
+        let dialog = OwnedWindow(
+            session: AppWindow.unshownSession(), agent: AgentConnection(host: "::1", port: 9),
+            opened: OpenedWindow(id: 2, parent: 1, pid: 1, owned: true, x: 0, y: 0, width: 400,
+                                 height: 300, title: "Save As"),
+            display: screen, parent: parent)
+        let view = try XCTUnwrap(dialog.window?.contentView as? MetalView)
+        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(dialog.compositionNote.isHidden)
+        XCTAssertEqual(dialog.compositionNote.text, "にほん")
+        view.dropComposition()
+        let end = Date().addingTimeInterval(10)
+        while !dialog.compositionNote.isHidden, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(dialog.compositionNote.isHidden)
+    }
+
     func testThePushIsUnderstood() {
         XCTAssertTrue(AgentConnection.understoodPushes.split(separator: " ").contains("resized"))
         XCTAssertTrue(AgentConnection.skippablePushes.contains("resized"))

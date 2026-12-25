@@ -1509,7 +1509,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// application's own title bar when the picture leaves it out.
     ///
     /// - Parameter achieved: what the picture shows of the host window.
-    private func applySizeLimits(_ placement: AgentConnection.Placement,
+    func applySizeLimits(_ placement: AgentConnection.Placement,
                                  achieved: CGRect, scale: CGFloat) {
         // The window's style and limits are left alone in full screen, as its
         // size is (see matchWindow); they are set on the way back out.
@@ -1517,10 +1517,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
               !fullScreenTransition else { return }
         let strip = hiddenStrip
         let screen = (window.screen ?? NSScreen.main)?.visibleFrame.size
-        func points(_ pixels: CGSize) -> NSSize {
+        func points(_ pixels: CGSize, withinScreen: Bool = true) -> NSSize {
             var size = NSSize(width: (pixels.width / scale).rounded(),
                               height: (pixels.height / scale).rounded())
-            if let screen {
+            if withinScreen, let screen {
                 size.width = min(size.width, screen.width)
                 size.height = min(size.height, screen.height)
             }
@@ -1569,28 +1569,44 @@ final class AppWindow: NSObject, NSWindowDelegate {
             maximum.height = maximum.height > 0 ? min(maximum.height, free.height) : free.height
         }
         if maximum.width > 0 || maximum.height > 0 {
-            let limit = points(CGSize(width: maximum.width > 0 ? maximum.width : .greatestFiniteMagnitude,
-                                      height: maximum.height > 0 ? maximum.height : .greatestFiniteMagnitude))
-            let ceiling = NSSize(width: max(limit.width, window.contentMinSize.width),
-                                 height: max(limit.height, window.contentMinSize.height))
+            // Not this screen's size: an app that limits its width alone had
+            // its height stopped at the screen it was on, and kept that on a
+            // taller one.
+            let limit = points(maximum, withinScreen: false)
+            let ceiling = NSSize(
+                width: maximum.width > 0 ? max(limit.width, window.contentMinSize.width)
+                    : Self.unlimited.width,
+                height: maximum.height > 0 ? max(limit.height, window.contentMinSize.height)
+                    : Self.unlimited.height)
             if window.contentMaxSize != ceiling {
                 window.contentMaxSize = ceiling
                 // Debug for the room: it moves with every neighbour's drag.
+                func said(_ size: CGSize) -> String {
+                    [size.width, size.height].map {
+                        $0 > 0 && $0 < Self.unlimited.width ? "\(Int($0))" : "any"
+                    }.joined(separator: "x")
+                }
                 let line = "[window] \(free == nil ? "host" : "room and host") maximum is "
-                    + "\(Int(maximum.width))x\(Int(maximum.height)); "
-                    + "this window stops at \(Int(ceiling.width))x\(Int(ceiling.height)) points"
+                    + "\(said(maximum)); this window stops at \(said(ceiling)) points"
                 if free == nil { Log.info(line) } else { Log.debug(line) }
             }
             heldToRoom = free != nil
-        } else if heldToRoom {
-            // The last neighbour has gone and the application sets no limit
-            // of its own: as large as AppKit allows again.
+        } else if window.contentMaxSize.width < Self.unlimited.width
+                    || window.contentMaxSize.height < Self.unlimited.height {
+            // The last neighbour has gone, or the application has dropped a
+            // limit it had -- a sign-in window of one size that became the
+            // main one: as large as AppKit allows again.
+            window.contentMaxSize = Self.unlimited
+            Log.info("[window] " + (heldToRoom ? "no other window streamed"
+                                    : "the host application limits its size no more")
+                     + "; this one may grow to the whole display")
             heldToRoom = false
-            window.contentMaxSize = NSSize(width: CGFloat(Float.greatestFiniteMagnitude),
-                                           height: CGFloat(Float.greatestFiniteMagnitude))
-            Log.info("[window] no other window streamed; this one may grow to the whole display")
         }
     }
+
+    /// AppKit's own "no maximum".
+    private static let unlimited = NSSize(width: CGFloat(Float.greatestFiniteMagnitude),
+                                          height: CGFloat(Float.greatestFiniteMagnitude))
 
     /// `contentMaxSize` was last set for the room beside other windows.
     private var heldToRoom = false
