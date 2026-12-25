@@ -3066,7 +3066,9 @@ int QueueLinkForMac(const std::string& url) {
 /// window -- an app flashes its button over and over until looked at, and one
 /// bounce says as much as twenty. Watcher thread only.
 void NotifyStreamedWindows() {
-    static std::map<HWND, std::string> pushed_titles;
+    // By the slot's tenancy, not the window alone: what an earlier stream was
+    // told of the same window is not what this one knows.
+    static std::map<uint64_t, std::string> pushed_titles;
     static std::map<HWND, ULONGLONG> flashed_at;
     static ULONGLONG titles_at = 0;
     const ULONGLONG now = GetTickCount64();
@@ -3129,15 +3131,17 @@ void NotifyStreamedWindows() {
     g_streamed_titles_dirty.store(false);
     titles_at = now;
     HWND windows[kMaxLocks] = {};
+    uint64_t tenancies[kMaxLocks] = {};
     int count = 0;
     EnterCriticalSection(&g_lock_cs);
     for (int i = 0; i < kMaxLocks; ++i) {
         if (g_locks[i].active && g_locks[i].window) {
-            windows[count++] = g_locks[i].window;
+            windows[count] = g_locks[i].window;
+            tenancies[count++] = g_locks[i].generation;
         }
     }
     LeaveCriticalSection(&g_lock_cs);
-    std::map<HWND, std::string> current;
+    std::map<uint64_t, std::string> current;
     for (int i = 0; i < count; ++i) {
         // Never by messaging it, as the window list reads titles: a hung app
         // would hold this thread.
@@ -3145,11 +3149,11 @@ void NotifyStreamedWindows() {
         const int copied = InternalGetWindowText(windows[i], title, 1024);
         const std::string text =
             ToUtf8(std::wstring(title, static_cast<size_t>(std::max(copied, 0))));
-        auto known = pushed_titles.find(windows[i]);
+        auto known = pushed_titles.find(tenancies[i]);
         // An empty title says nothing worth showing; the Mac keeps its own.
         if (text.empty() || (known != pushed_titles.end() && known->second == text)) {
             if (known != pushed_titles.end()) {
-                current[windows[i]] = known->second;
+                current[tenancies[i]] = known->second;
             }
             continue;
         }
@@ -3157,9 +3161,9 @@ void NotifyStreamedWindows() {
         if (PushFeature(solstream::kPushTitle,
                         "{\"type\":\"title\",\"id\":" + std::to_string(IdFromWindow(windows[i]))
                      + ",\"title\":\"" + JsonEscape(text) + "\"}")) {
-            current[windows[i]] = text;
+            current[tenancies[i]] = text;
         } else if (known != pushed_titles.end()) {
-            current[windows[i]] = known->second;
+            current[tenancies[i]] = known->second;
         }
     }
     // Forget windows no longer streamed, so the map never grows.
@@ -4778,6 +4782,12 @@ int ClaimSlot(HWND window) {
         g_locks[i].window = window;
         g_locks[i].active = true;
         g_locks[i].generation = ++g_lock_generation;
+        // The Mac has the title its window list gave it, and the app may have
+        // changed it since -- "Loading…" as it opened, or anything while the
+        // connection was away -- with nobody told: only a held window's
+        // renames are. So it is told the title once as the hold begins; one it
+        // has already changes nothing there.
+        g_streamed_titles_dirty.store(true);
         GetWindowThreadProcessId(window, &g_locks[i].pid);
         g_locks[i].process_created = ProcessCreationTime(g_locks[i].pid);
         g_locks[i].saved_topmost =
