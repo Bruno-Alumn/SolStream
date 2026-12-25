@@ -71,6 +71,33 @@ final class NoteWrapTests: XCTestCase {
         }
     }
 
+    /// As a stream window lays them out, with the input method's note above:
+    /// that one moves up, and the words at the foot are all on show.
+    func testTheNoteAboveMakesRoom() throws {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let foot = CaptureHint(text: ""), above = CaptureHint(text: "")
+        let clears = AppWindow.layOutNotes(foot: foot, above: above, in: view)
+        let label = try XCTUnwrap(foot.subviews.first as? NSTextField)
+        clears.isActive = true
+        for text in [AppWindow.typingNote("Firefox"), secureDesktop] {
+            foot.text = text
+            view.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThan(foot.frame.height, CaptureHint.lineHeight)
+            XCTAssertGreaterThanOrEqual(label.frame.height, needed(label) - 0.5,
+                                        "the note is cut short: \(text)")
+            XCTAssertEqual(foot.frame.minY, 16)
+            XCTAssertGreaterThanOrEqual(above.frame.minY, foot.frame.maxY + 12 - 0.5)
+        }
+        // Nothing at the foot, or one line: where it has always been.
+        foot.text = "Copied."
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(above.frame.minY, 56)
+        foot.text = secureDesktop
+        clears.isActive = false
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(above.frame.minY, 56)
+    }
+
     /// A short note is the one line and the box it has always been.
     func testAShortNoteIsStillOneLine() throws {
         let (_, hint, label) = try lay("Copied. Press ⌘V in the PC app.", width: 600)

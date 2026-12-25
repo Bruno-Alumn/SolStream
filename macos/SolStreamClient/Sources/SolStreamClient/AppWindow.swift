@@ -864,33 +864,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
             captureHint.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor,
                                                constant: -2 * DS.Space.x4),
         ])
-        // Low down, out of the way of the mouse note and of what the
-        // application draws along its top.
-        view.addSubview(transferNote)
-        NSLayoutConstraint.activate([
-            transferNote.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            transferNote.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DS.Space.x4),
-            transferNote.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor,
-                                                constant: -2 * DS.Space.x4),
-        ])
         view.onDropFiles = { [weak self] urls in self?.filesDropped(urls) ?? false }
-        // Above the transfer note, where the input method's candidates open
-        // (`MetalView.firstRect`).
-        view.addSubview(compositionNote)
-        // A line above the foot, unless the transfer note is up and has run
-        // to more lines: then above that, which would otherwise lie under it.
-        let lineUp = compositionNote.bottomAnchor.constraint(
-            equalTo: view.bottomAnchor, constant: -DS.Space.x4 - 40)
-        lineUp.priority = .defaultHigh
-        compositionClearsNote = compositionNote.bottomAnchor.constraint(
-            lessThanOrEqualTo: transferNote.topAnchor,
-            constant: CaptureHint.lineHeight - 40)
-        NSLayoutConstraint.activate([
-            compositionNote.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            lineUp,
-            compositionNote.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor,
-                                                   constant: -2 * DS.Space.x4),
-        ])
+        compositionClearsNote = Self.layOutNotes(foot: transferNote, above: compositionNote, in: view)
 
         let capture = InputCapture()
         capture.attach(to: view)
@@ -1870,6 +1845,37 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     /// Keeps the input method's note above a transfer note of several lines.
     private var compositionClearsNote: NSLayoutConstraint?
+
+    /// Lay the two notes at the foot of the picture out: `foot` low down, out
+    /// of the way of the mouse note and of what the application draws along
+    /// its top, and `above` over it, where the input method's candidates open
+    /// (`MetalView.firstRect`).
+    ///
+    /// - Returns: what keeps `above` clear of a `foot` that runs to several
+    ///   lines, to be active only while `foot` is up.
+    static func layOutNotes(foot: NSView, above: NSView, in view: NSView) -> NSLayoutConstraint {
+        view.addSubview(foot)
+        view.addSubview(above)
+        // A line above the foot, unless `foot` needs more: weaker than a
+        // label's hold on its own height. As strong, it won, and squeezed
+        // every note at the foot of a narrow window to the one line, with what
+        // to do about it cut off.
+        let lineUp = above.bottomAnchor.constraint(equalTo: view.bottomAnchor,
+                                                   constant: -DS.Space.x4 - 40)
+        lineUp.priority = .init(NSLayoutConstraint.Priority.defaultHigh.rawValue - 250)
+        NSLayoutConstraint.activate([
+            foot.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            foot.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DS.Space.x4),
+            foot.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor,
+                                        constant: -2 * DS.Space.x4),
+            above.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            above.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor,
+                                         constant: -2 * DS.Space.x4),
+            lineUp,
+        ])
+        return above.bottomAnchor.constraint(lessThanOrEqualTo: foot.topAnchor,
+                                             constant: CaptureHint.lineHeight - 40)
+    }
 
     /// The app was renamed on the PC: the document it has open, an unread
     /// count. The window, the Window menu and ⌘Tab's names follow it.
