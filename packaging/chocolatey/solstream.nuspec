@@ -42,7 +42,7 @@ By default the install adds desktop and Start menu shortcuts and starts SolStrea
 
 Example: `choco install solstream --params "'/DisplayDriver /NoDesktopShortcut'"`
 
-`choco upgrade` installs with the defaults unless the same parameters are passed again, or Chocolatey's `useRememberedArgumentsForUpgrades` feature is on.
+`choco upgrade` keeps the shortcuts and the sign-in start as they are. Pass any of the last three parameters to set all three again: those not named are turned on.
 ]]></description>
   </metadata>
   <files>

@@ -50,6 +50,9 @@ struct InstallOptions {
     /// driver, so `SolStream.exe --install` typed at a prompt never does it by
     /// surprise. The setup screen ticks it when the PC has no virtual display.
     bool display_driver = false;
+    /// These are somebody's whole choice -- the setup screen's ticks -- rather
+    /// than the few switches typed, with the rest left as it is.
+    bool chosen = false;
 };
 
 /// Encode/decode options as command-line switches, because the install runs in a
@@ -114,6 +117,14 @@ std::wstring InstalledExe(const std::wstring& directory);
 /// the installed task (StartsAtLogon), so with it off the installer registers
 /// a task with no trigger and still uses it to start the new copy.
 InstallOptions InstalledOptions();
+
+/// Whether SolStream is in Program Files already, whatever copy this is.
+/// InstalledOptions only means something when it is: it takes a missing
+/// shortcut for one somebody did not want.
+bool AlreadyInstalled();
+
+/// `said`, with what it leaves alone as `installed` has it.
+InstallOptions KeepingInstalled(const InstallOptions& said, const InstallOptions& installed);
 
 /// True when this executable is already running from the install directory,
 /// which is what tells the running program it does not need to offer setup.

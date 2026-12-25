@@ -20,6 +20,9 @@ if ($pp['DisplayDriver']) { $arguments += '--with-display-driver' }
 if ($pp['NoDesktopShortcut']) { $arguments += '--no-desktop-shortcut' }
 if ($pp['NoStartMenu']) { $arguments += '--no-start-menu' }
 if ($pp['NoLogon']) { $arguments += '--no-logon' }
+# Over a SolStream already there, what isn't named stays as it is. Naming any of
+# the three says all three, which is how one is turned back on.
+if ($pp['NoDesktopShortcut'] -or $pp['NoStartMenu'] -or $pp['NoLogon']) { $arguments += '--options-chosen' }
 
 $packageArgs = @{
   packageName    = $env:ChocolateyPackageName

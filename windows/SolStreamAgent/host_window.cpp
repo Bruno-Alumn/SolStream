@@ -3736,16 +3736,20 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                                         L"Set up a virtual display (recommended)",
                                         L"", true, false, {}});
                 }
-                // All on. Every one of them is what somebody installing a program
+                // As they are, over a SolStream already here: this is how it
+                // is updated by hand, and ticked again they brought back what
+                // had been turned off. Otherwise all on. Every one of them is what somebody installing a program
                 // expects to get and every one is a tick away from being undone —
                 // but they are shown, because a program that puts things on your
                 // desktop without mentioning it is a program you resent.
+                const InstallOptions ticked =
+                    AlreadyInstalled() ? InstalledOptions() : InstallOptions{};
                 g_checks.push_back({kIdCheckDesktop, L"Put a shortcut on the desktop",
-                                    L"", true, false, {}});
+                                    L"", ticked.desktop_shortcut, false, {}});
                 g_checks.push_back({kIdCheckStartMenu, L"Add it to the Start menu",
-                                    L"", true, false, {}});
+                                    L"", ticked.start_menu_shortcut, false, {}});
                 g_checks.push_back({kIdCheckLogon, L"Start SolStream when I log in",
-                                    L"", true, false, {}});
+                                    L"", ticked.start_at_logon, false, {}});
             }
             if (g_mode == WindowMode::Uninstall) {
                 g_driver_ours = InstalledDriverHere();

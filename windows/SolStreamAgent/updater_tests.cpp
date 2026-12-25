@@ -745,6 +745,21 @@ void TestInstallOptions() {
     CHECK(parsed.display_driver);
     CHECK(!parsed.start_at_logon);
     CHECK(parsed.desktop_shortcut);
+    // The setup screen's ticks and an update's are the whole of it.
+    CHECK(parsed.chosen && round_trip(plain).chosen);
+
+    // An upgrade with nothing said leaves what is there as it is, and turns
+    // off only what it is told to.
+    wchar_t name[] = L"SolStream.exe", install[] = L"--install", no_menu[] = L"--no-start-menu";
+    wchar_t* bare[] = {name, install};
+    wchar_t* some[] = {name, install, no_menu};
+    InstallOptions there;
+    there.start_at_logon = false;
+    InstallOptions kept = KeepingInstalled(OptionsFromArguments(2, bare), there);
+    CHECK(!kept.chosen && !kept.start_at_logon && kept.desktop_shortcut
+          && kept.start_menu_shortcut && !kept.display_driver);
+    kept = KeepingInstalled(OptionsFromArguments(3, some), there);
+    CHECK(!kept.start_at_logon && !kept.start_menu_shortcut && kept.desktop_shortcut);
 }
 
 /// The elevated halves of setup log to the install log and never through the

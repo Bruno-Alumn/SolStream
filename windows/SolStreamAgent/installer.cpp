@@ -1266,6 +1266,9 @@ std::wstring OptionArguments(const InstallOptions& options) {
     // The exception: this one is named for what it turns ON, because absent has
     // to mean "download nothing" for anybody typing --install by hand.
     if (options.display_driver) { out += L" --with-display-driver"; }
+    // All of it is said here, so that one ticked again on the setup screen is
+    // not taken for one left as it was.
+    out += L" --options-chosen";
     // Who is asking. This is only ever built on the way to the UAC prompt, by
     // the half that has not been elevated, so the account this process runs as
     // is the person at the keyboard — which is exactly what the elevated half
@@ -1286,6 +1289,7 @@ InstallOptions OptionsFromArguments(int argc, wchar_t** argv) {
         else if (arg == L"--no-start-menu") { options.start_menu_shortcut = false; }
         else if (arg == L"--no-logon") { options.start_at_logon = false; }
         else if (arg == L"--with-display-driver") { options.display_driver = true; }
+        else if (arg == L"--options-chosen") { options.chosen = true; }
     }
     return options;
 }
@@ -1847,6 +1851,18 @@ InstallOptions InstalledOptions() {
     return options;
 }
 
+bool AlreadyInstalled() {
+    return GetFileAttributesW(InstalledExe(InstallDirectory()).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+InstallOptions KeepingInstalled(const InstallOptions& said, const InstallOptions& installed) {
+    InstallOptions options = said;
+    options.desktop_shortcut = said.desktop_shortcut && installed.desktop_shortcut;
+    options.start_menu_shortcut = said.start_menu_shortcut && installed.start_menu_shortcut;
+    options.start_at_logon = said.start_at_logon && installed.start_at_logon;
+    return options;
+}
+
 bool RunningInstalled() {
     std::wstring here = DirectoryOf(ExePath());
     std::wstring there = InstallDirectory();
@@ -1867,7 +1883,8 @@ bool StartsAtLogon() {
     VariantInit(&none);
     BSTR root_path = SysAllocString(L"\\");
     BSTR name = SysAllocString(kTaskName);
-    LONG count = -1;
+    LONG count = -1, enabled = 0;
+    VARIANT_BOOL on = VARIANT_TRUE;
     HRESULT hr = (root_path && name) ? S_OK : E_OUTOFMEMORY;
     if (SUCCEEDED(hr)) {
         hr = CoCreateInstance(kClsidTaskScheduler, nullptr, CLSCTX_INPROC_SERVER,
@@ -1879,6 +1896,16 @@ bool StartsAtLogon() {
     if (SUCCEEDED(hr)) { hr = task->get_Definition(&definition); }
     if (SUCCEEDED(hr)) { hr = definition->get_Triggers(&triggers); }
     if (SUCCEEDED(hr)) { hr = triggers->get_Count(&count); }
+    // Turned off in Task Scheduler, the task or its trigger, is off too.
+    for (LONG i = 1; SUCCEEDED(hr) && i <= count; ++i) {
+        ITrigger* trigger = nullptr;
+        VARIANT_BOOL trigger_on = VARIANT_TRUE;
+        hr = triggers->get_Item(i, &trigger);
+        if (SUCCEEDED(hr)) { hr = trigger->get_Enabled(&trigger_on); }
+        if (trigger) { trigger->Release(); }
+        if (trigger_on != VARIANT_FALSE) { ++enabled; }
+    }
+    if (SUCCEEDED(hr)) { hr = task->get_Enabled(&on); }
     if (triggers) { triggers->Release(); }
     if (definition) { definition->Release(); }
     if (task) { task->Release(); }
@@ -1887,7 +1914,7 @@ bool StartsAtLogon() {
     SysFreeString(name);
     SysFreeString(root_path);
     if (SUCCEEDED(com)) { CoUninitialize(); }
-    return FAILED(hr) || count != 0;
+    return FAILED(hr) || (enabled != 0 && on != VARIANT_FALSE);
 }
 
 HostTaskResult RegisterAndRunHostTask(

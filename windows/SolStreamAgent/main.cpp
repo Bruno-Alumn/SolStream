@@ -8429,8 +8429,13 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     if (install) {
+        // Over a SolStream already here, by hand or by a package manager's
+        // upgrade: what is not said stays as it is. Every upgrade used to turn
+        // "start when I log in" back on, and put the shortcuts back.
+        const solstream::InstallOptions said = solstream::OptionsFromArguments(argc, argv);
         const solstream::InstallOptions options =
-            solstream::OptionsFromArguments(argc, argv);
+            !said.chosen && solstream::AlreadyInstalled()
+                ? solstream::KeepingInstalled(said, solstream::InstalledOptions()) : said;
         if (!solstream::IsElevated()) {
             // Ask once, visibly. This is the moment the user agrees to a program
             // writing to Program Files, opening ports and registering a logon
