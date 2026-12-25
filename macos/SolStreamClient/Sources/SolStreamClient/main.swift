@@ -803,6 +803,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.info("[app] the PC streamed from \(old) is at \(address) now")
         streamHost = address
         streamLink?.host = address
+        // Or the Dock menu offers to reopen the app that is on screen.
+        if let last = lastStreamed, AppLink.sameHost(last.host, old) { lastStreamed?.host = address }
         for window in appWindows where window.link != nil { window.link?.host = address }
         bringingBack = bringingBack.map { $0.at(address) }
         // Another way there can mean another quality: Automatic is not the
@@ -1170,6 +1172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     movedPC.stop()
                 }
                 say()
+                // A stream's connection taken over by the picker is tried
+                // again too soon for the wait above ever to end, and its PC
+                // was left to be found by nobody at a new address.
+                if agent?.isReconnecting == true { self.lookAgain(for: agent) }
             case .connected:
                 failures = 0
                 self?.launchWake?.stop()
@@ -1323,8 +1329,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // is coming, so do not leave the spinner up.
             picker.showFailure(Self.openFailedOffline(host: pcLabel(host), reconnecting: false,
                                                       lastFailure: agent.lastFailureMessage))
+        } else {
+            lookAgain(for: agent)
         }
-        // Otherwise the connection is in its reconnect backoff: the spinner
+        // That last is a connection in its reconnect backoff: the spinner
         // stays, the reconnect's own greeting fills the list, and `onState`
         // puts a real failure on screen. Asking now would get empty lists,
         // which the picker would draw as a confident "0 windows open".
@@ -2189,6 +2197,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             self.reconnectTrouble.cameBack()
+            // At an address it moved to, how to wake it there is not known.
+            if let there = self.streamHost, WakeOnLAN.targets(for: there).isEmpty {
+                WakeOnLAN.learn(from: agent, host: there)
+            }
             self.clipboard?.hostCameBack()
             let lost = self.session
             // The windows are placed again once it is known that they are still
@@ -2850,7 +2862,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if case .restart = notice {
                     let delay = Double(1 << attempt)
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak agent] in
-                        guard let self, let agent, self.session == nil else { return }
+                        // Nor over the reason it ended for good meanwhile.
+                        guard let self, let agent, self.session == nil,
+                              !self.connectionLostShown else { return }
                         self.recoverMedia(host: host, agent: agent)
                     }
                 } else {
