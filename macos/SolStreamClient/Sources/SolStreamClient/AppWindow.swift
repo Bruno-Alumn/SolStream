@@ -269,6 +269,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
         close()
     }
 
+    /// The same, and its number is another window's now: that one is owed
+    /// nothing, and is not to be told to let go of what it was never asked.
+    func hostWindowReplaced() {
+        numberIsAnothers = true
+        hostWindowClosed(noticedBy: "another window has its number now")
+    }
+
+    private var numberIsAnothers = false
+
     /// Poll the host for this window still existing.
     ///
     /// A backstop behind the host's own push, not the primary route: the agent
@@ -1517,8 +1526,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // re-claims the slot `lock off` has just freed, records a restore
         // obligation against the already-restored window, and leaks one of the
         // eight slots for the life of the connection.
-        agent.setTopmost(windowID: remoteWindowID, false)
-        agent.setResizeLock(windowID: remoteWindowID, false)
+        if !numberIsAnothers {
+            agent.setTopmost(windowID: remoteWindowID, false)
+            agent.setResizeLock(windowID: remoteWindowID, false)
+        }
         if let metalView {
             session.detach(metalView)
         }

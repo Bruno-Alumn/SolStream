@@ -1900,19 +1900,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     guard let self, let agent, self.agent === agent, agent.isConnected else { return }
                     let now = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    var stillThere = false
                     for window in self.appWindows {
                         if let same = now[window.remoteWindowID],
                            AppWindow.isAnotherWindow(windowClass: window.windowClass, pid: window.pid,
                                                      now: same) {
-                            window.hostWindowClosed(noticedBy: "another window has its number now")
+                            window.hostWindowReplaced()
                         } else {
+                            stillThere = true
                             window.reassertOnHost()
                         }
                     }
                     // The host ends the media session whenever the agent channel
                     // drops — a Wi-Fi blip, a missed heartbeat, a host restart —
                     // so the picture is gone even though the windows came back.
-                    // Ask again.
+                    // Ask again, when there is a window left to show it in.
+                    guard stillThere else { return }
                     self.mediaRecoveryAttempts = 0
                     self.recoverMedia(host: host, agent: agent)
                 }
