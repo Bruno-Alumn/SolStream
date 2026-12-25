@@ -215,30 +215,33 @@ public enum SMTInput {
 
     /// `chosen`, and what each of them needs before it to mean what it did.
     ///
-    /// A key, a scroll, a button or text needs every key and button that was
-    /// down when it was sent: C without the Control before it types a letter
-    /// over what was selected, and a Shift-click is a click. A button needs
+    /// A key, a scroll, a button or text needs every other key and button to
+    /// stand as it did when it was sent, so the last event of each before it.
+    /// A press: C without the Control before it types a letter over what was
+    /// selected, and a Shift-click is a click. And a release just as much: the
+    /// PC may hold that Control still, or be sent its press for another key's
+    /// sake, and W pressed after it was let go of closed a tab. A button needs
     /// the pointer's place too. It acts where the PC's pointer is, and when
     /// what was lost took the moves with it, that is where the pointer was
     /// before the loss: the click would land on something else.
     static func withNeeds(_ chosen: Set<Int>,
                           in events: [(seq: UInt32, blob: Data)]) -> Set<Int> {
-        var down: [UInt32: Int] = [:]
+        var last: [UInt32: Int] = [:]
         var place: Int?
         var needs = [[Int]](repeating: [], count: events.count)
         for (index, event) in events.enumerated() {
             let hold = holdTarget(of: event.blob)
             let kind = event.blob.first.flatMap(Kind.init(rawValue:))
-            if let hold { down[hold.target] = nil }
+            if let hold { last[hold.target] = nil }
             // A key let go of needs nothing: it is up whatever else is down.
             // A button let go of drops what it was dragging, which Control
             // held makes a copy.
             if kind == .button || kind == .text || kind == .scrollV || kind == .scrollH
                 || hold?.releases == false {
-                needs[index] = Array(down.values)
+                needs[index] = Array(last.values)
             }
             if kind == .button, let place { needs[index].append(place) }
-            if let hold, !hold.releases { down[hold.target] = index }
+            if let hold { last[hold.target] = index }
             place = placeAfter(event.blob, at: index, was: place)
         }
         // From the last: what one needs comes before it, and has needs too.

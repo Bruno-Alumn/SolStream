@@ -87,23 +87,24 @@ final class InputGiveUpTests: XCTestCase {
             (7, wUp), (8, leftUp), (9, point(5)), (10, move), (11, leftDown),
         ]
         XCTAssertEqual(needs(3, events), [2])
-        XCTAssertEqual(needs(8, events), [5])
+        XCTAssertEqual(needs(8, events), [5, 7])
         XCTAssertEqual(needs(6, events), [2, 3], "the button down with it, and that one's place")
         XCTAssertEqual(needs(9, events), [])
-        XCTAssertEqual(needs(11, events), [], "moved by steps since: nothing says where it was")
+        XCTAssertEqual(needs(11, events), [7], "moved by steps since: nothing says where it was")
         XCTAssertEqual(needs(3, [(3, leftDown)]), [], "the host has the place")
     }
 
-    /// A key, a scroll or text needs every key that was down with it; a key
-    /// let go of, and a move, need nothing.
-    func testAKeyNeedsWhatWasDownWithIt() {
+    /// A key, a scroll or text needs every other key as it was, down or let go
+    /// of; a key let go of, and a move, need nothing.
+    func testAKeyNeedsTheOthersAsTheyWere() {
         let events: [(seq: UInt32, blob: Data)] = [
             (1, wDown), (2, aDown), (3, SMTInput.scroll(amount: 120)), (4, wUp), (5, aUp),
             (6, SMTInput.text("a")[0]), (7, move),
         ]
         XCTAssertEqual(needs(2, events), [1])
         XCTAssertEqual(needs(3, events), [1, 2])
-        for seq in UInt32(4)...7 { XCTAssertEqual(needs(seq, events), []) }
+        XCTAssertEqual(needs(6, events), [4, 5])
+        for seq in [UInt32(4), 5, 7] { XCTAssertEqual(needs(seq, events), []) }
     }
 
     /// Kept, and repeated, for five seconds from when each was first kept,
@@ -130,7 +131,7 @@ final class InputGiveUpTests: XCTestCase {
     /// keep their own time.
     func testEachReleaseKeepsItsOwnTime() {
         let start: UInt64 = 2_000_000_000
-        let pending: [(seq: UInt32, blob: Data)] = [(3, wUp), (10, leftUp)]
+        let pending: [(seq: UInt32, blob: Data)] = [(3, wUp), (10, aUp)]
         let kept = MediaClient.keptPastGivingUp(pending, keptSince: [3: start],
                                                 now: start + MediaClient.owedNanos)
         XCTAssertEqual(seqs(kept.events), [10])
@@ -282,10 +283,65 @@ final class InputGiveUpTests: XCTestCase {
         XCTAssertLessThan(with, 45)
     }
 
-    /// Anything, in any gap: the datagrams of the first part of it are lost,
-    /// and what the PC then makes of the rest is held against what was done
-    /// here. Every key, button, scroll and text it takes has under it the keys
-    /// that were down here, and every button is at its own place.
+    /// Control-click, Control let go of, W pressed and held to walk, Control
+    /// pressed again, all in one gap: its release in between goes for as long
+    /// as the W does. Without it the PC was sent a Control for the click's
+    /// sake, and then Control+W.
+    func testAPlainKeyNeverGoesUnderAKeyLetGoOf() {
+        var sender = Sender()
+        let control = { SMTInput.scanKey(code: 0x1D, pressed: $0, modifiers: []) }
+        var now: UInt64 = 0
+        func later(_ blob: Data) -> [UInt32] { now += 8_000_000; return sender.send(blob, at: now) }
+        for blob in [control(true), leftDown, leftUp, control(false)] { _ = later(blob) }
+        for _ in 1...10 { _ = later(move) }
+        _ = later(wDown)
+        for _ in 1...10 { _ = later(move) }
+        _ = later(control(true))
+        for n in 1...120 {
+            let batch = later(move)
+            XCTAssertTrue(batch.contains(15), "W is held")
+            XCTAssertTrue(batch.contains(4), "Control was up, \(n) moves after it went down again")
+        }
+    }
+
+    /// Text cut to fit does not come back once there is room: it would land
+    /// behind what was typed after it.
+    func testTextCutToFitDoesNotComeBack() {
+        let text = SMTInput.text(String(repeating: "a", count: 127))[0]
+        var sender = Sender()
+        for _ in 1...10 { _ = sender.send(text, at: 0) }
+        XCTAssertFalse(sender.unacked.contains { $0.seq <= 5 })
+        var first: UInt32 = 0
+        for n in 1...60 {
+            let batch = sender.send(move, at: UInt64(n) * 10_000_000)
+            XCTAssertGreaterThanOrEqual(batch[0], first, "older than was sent before")
+            first = batch[0]
+        }
+    }
+
+    /// A host from before 1.0.5 whose acknowledgement stands still, and two
+    /// keys always overlapping, each needing the one before: a datagram still
+    /// fits, with the newest event and how the keys stand.
+    func testADatagramFitsHoweverFarBackTheNeedsGo() {
+        var sender = Sender()
+        var last: [UInt32: UInt32] = [:]
+        for n in 0..<400 {
+            let key = UInt16(n % 2 == 0 ? 0x1E : 0x20), other = UInt16(n % 2 == 0 ? 0x20 : 0x1E)
+            for (code, pressed) in [(key, true), (other, false)] {
+                let blob = SMTInput.scanKey(code: code, pressed: pressed, modifiers: [])
+                let batch = sender.send(blob, at: UInt64(n) * 100_000_000)
+                last[SMTInput.holdTarget(of: blob)!.target] = sender.nextSeq - 1
+                let size = 4 + sender.unacked.filter { batch.contains($0.seq) }.reduce(0) { $0 + 4 + $1.blob.count }
+                XCTAssertLessThanOrEqual(size, SMT.maxPlaintext)
+                XCTAssertTrue(Set(last.values).isSubset(of: batch))
+            }
+        }
+    }
+
+    /// Anything, around any gap: the datagrams in it are lost, and what the PC
+    /// then makes of the rest is held against what was done here. Every key,
+    /// button, scroll and text it takes finds the other keys there as they
+    /// were here, down or up, and every button is at its own place.
     func testWhatArrivesAfterAGapMeansWhatItDid() {
         struct Dice: RandomNumberGenerator {
             var state: UInt64
@@ -297,7 +353,7 @@ final class InputGiveUpTests: XCTestCase {
         struct Truth { var down: Set<UInt32>; var place: Data? }
         let ms: UInt64 = 1_000_000
         var taken = 0
-        for seed in 1...120 as ClosedRange<UInt64> {
+        for seed in 1...200 as ClosedRange<UInt64> {
             var dice = Dice(state: seed)
             var sender = Sender()
             var truths: [UInt32: Truth] = [:], sent: [UInt32: Data] = [:]
@@ -305,6 +361,7 @@ final class InputGiveUpTests: XCTestCase {
             // The PC: what it has applied, what is down there, where its
             // pointer is, and the newest event applied for each key.
             var applied: Set<UInt32> = [], host = Truth(down: [], place: nil), order: [UInt32: UInt32] = [:]
+            var floor: UInt32 = 0
             func arrive(_ batch: [UInt32]) {
                 for seq in batch where applied.insert(seq).inserted {
                     let blob = sent[seq]!, was = truths[seq]!
@@ -317,8 +374,9 @@ final class InputGiveUpTests: XCTestCase {
                     if blob.first == SMTInput.Kind.mouseAbs.rawValue { host.place = blob }
                     if hold?.releases == false || isButton || SMTInput.isSaidOnce(blob) && hold == nil
                         || blob.first == SMTInput.Kind.scrollV.rawValue {
-                        XCTAssertTrue(was.down.subtracting([hold?.target ?? 0]).isSubset(of: host.down),
-                                      "seed \(seed): \(seq) came without a key held under it")
+                        let own: Set<UInt32> = [hold?.target ?? 0]
+                        XCTAssertEqual(host.down.subtracting(own), was.down.subtracting(own),
+                                       "seed \(seed): \(seq) came under other keys than here")
                         taken += 1
                     }
                     if isButton { XCTAssertEqual(host.place, was.place, "seed \(seed): \(seq) elsewhere") }
@@ -326,8 +384,15 @@ final class InputGiveUpTests: XCTestCase {
                         if hold.releases { host.down.remove(hold.target) } else { host.down.insert(hold.target) }
                     }
                 }
+                // Acknowledged at once, as far as nothing is missing or the
+                // first event here says nothing below it comes again.
+                if let first = batch.first { floor = max(floor, first - 1) }
+                while applied.contains(floor + 1) { floor += 1 }
+                sender.unacked.removeAll { $0.seq <= floor }
             }
-            let gapEnds = UInt64.random(in: 20...900, using: &dice) * ms
+            let gapStarts = Bool.random(using: &dice) ? 0 : UInt64.random(in: 0...600, using: &dice) * ms
+            let gapEnds = gapStarts + UInt64.random(in: 20...900, using: &dice) * ms
+            func isLost(_ at: UInt64) -> Bool { at >= gapStarts && at < gapEnds }
             let every = UInt64.random(in: 2...30, using: &dice) * ms
             var now: UInt64 = 0, lastSent: UInt64 = 0, tick = 0, x = 0
             while now < gapEnds + 200 * ms {
@@ -340,7 +405,7 @@ final class InputGiveUpTests: XCTestCase {
                         sender.unacked, inputAck: 0, sinceSentMs: Double(at &- lastSent) / 1e6,
                         keptSince: sender.keptSince, tick: tick, now: at)
                     (sender.unacked, sender.keptSince) = (step.unacked, step.keptSince)
-                    if at >= gapEnds { arrive(step.repeats.map(\.seq)) }
+                    if !isLost(at) { arrive(step.repeats.map(\.seq)) }
                 }
                 if Int.random(in: 0..<60, using: &dice) == 0 { now += 350 * ms }
                 let blob: Data
@@ -364,7 +429,7 @@ final class InputGiveUpTests: XCTestCase {
                 } else if blob.first == SMTInput.Kind.mouseAbs.rawValue { truth.place = blob }
                 let batch = sender.send(blob, at: now)
                 lastSent = now
-                if now >= gapEnds { arrive(batch) }
+                if !isLost(now) { arrive(batch) }
             }
             // And at the end the PC stands as this Mac does.
             XCTAssertEqual(host.down, truth.down, "seed \(seed)")

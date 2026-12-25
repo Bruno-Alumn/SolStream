@@ -615,17 +615,24 @@ public final class MediaClient {
     /// In sequence order, and cut to one datagram: it fits with room to spare,
     /// thirty-two events being some four hundred bytes, and one for every key
     /// on a keyboard about a thousand more. Should it ever not -- a text event
-    /// can be 260 bytes -- the oldest of what is not still owed goes first,
-    /// with what only it needed, then the oldest of what is, and never the
-    /// newest event; `sendInputBatch` would otherwise send none of it. Pure,
-    /// so the rule can be tested without a session or a clock.
+    /// can be 260 bytes -- the oldest of what is not still owed goes, with
+    /// what only it needed, and does not come back: sent once there is room
+    /// again, text would land behind what was typed after it. Then, for a host
+    /// that acknowledges nothing for minutes, what the rest needed, and the
+    /// oldest of that rest; never the newest event. `sendInputBatch` would
+    /// otherwise send none of it. Pure, so the rule can be tested without a
+    /// session or a clock.
     static func inputBatch(_ pending: [(seq: UInt32, blob: Data)],
                            keptSince: [UInt32: UInt64], now: UInt64)
         -> (batch: [(seq: UInt32, blob: Data)], unacked: [(seq: UInt32, blob: Data)],
             keptSince: [UInt32: UInt64], whole: Bool) {
         let owed = SMTInput.stillOwed(pending)
-        let windowStart = max(0, pending.count - inputWindow)
-        let tailStart = max(0, pending.count - inputTail)
+        // Counted by sequence, not by what is left here: with some cut or given
+        // up, the newest eight left would reach back to what was passed over.
+        func start(_ newest: Int) -> Int {
+            pending.firstIndex { Int($0.seq) + newest > Int(pending.last?.seq ?? 0) } ?? 0
+        }
+        let windowStart = start(inputWindow), tailStart = start(inputTail)
         var chosen = Set(windowStart..<pending.count)
         var since: [UInt32: UInt64] = [:]
         for (index, event) in pending.enumerated() {
@@ -645,18 +652,27 @@ public final class MediaClient {
             since[event.seq] = first
         }
         let carried = SMTInput.withNeeds(chosen, in: pending)
-        let kept = pending.indices.filter { $0 >= tailStart || carried.contains($0) }
-        let stays = Set(kept.map { pending[$0].seq })
-
         func size(_ indices: Set<Int>) -> Int {
             indices.reduce(4) { $0 + 4 + pending[$1].blob.count }
         }
         var fit = carried
-        while size(fit) > SMT.maxPlaintext, chosen.count > 1 {
-            let older = chosen.sorted().dropLast()
-            chosen.remove(older.first { !owed.contains($0) } ?? older[0])
+        var gone: Set<Int> = []
+        while size(fit) > SMT.maxPlaintext,
+              let oldest = chosen.sorted().dropLast().first(where: { !owed.contains($0) }) {
+            chosen.remove(oldest)
+            gone.insert(oldest)
             fit = SMTInput.withNeeds(chosen, in: pending)
         }
+        if size(fit) > SMT.maxPlaintext {
+            fit = chosen
+            while size(fit) > SMT.maxPlaintext, fit.count > 1, let oldest = fit.min() {
+                fit.remove(oldest)
+            }
+        }
+        let kept = pending.indices.filter {
+            fit.contains($0) || !gone.contains($0) && ($0 >= tailStart || carried.contains($0))
+        }
+        let stays = Set(kept.map { pending[$0].seq })
         // Whole, when nothing had to be cut to fit: only then is the first
         // event the lowest that may be sent again (see inputFloorFlag) -- one
         // cut is still eligible, and lies below it.

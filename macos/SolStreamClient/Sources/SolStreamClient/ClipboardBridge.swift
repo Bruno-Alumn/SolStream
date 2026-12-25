@@ -996,11 +996,13 @@ final class ClipboardBridge {
 
     /// The picture of a copy that is one with its address cannot go: too big,
     /// unreadable, or not taken by the PC. The address goes in its place, at
-    /// the next tick; true when there is one to send.
+    /// the next tick; true when there is one to send. Not one that is the
+    /// picture itself, written out as text.
     private func sendsAddressInstead(_ changeCount: Int) -> Bool {
         guard isRunning, pasteboard.changeCount == changeCount,
               lastLocalChangeCount == changeCount, supersededChangeCount != changeCount,
-              addressInstead != changeCount, Self.isPictureWithItsAddress(pasteboard)
+              addressInstead != changeCount, Self.isPictureWithItsAddress(pasteboard),
+              pasteboard.string(forType: .string)?.lowercased().hasPrefix("http") == true
         else { return false }
         addressInstead = changeCount
         lastLocalChangeCount = changeCount - 1
@@ -1014,7 +1016,8 @@ final class ClipboardBridge {
     /// something else since or files have gone over it.
     func hostCameBack() {
         guard isRunning, let changeCount = untakenChangeCount,
-              pasteboard.changeCount == changeCount, lastLocalChangeCount == changeCount
+              pasteboard.changeCount == changeCount,
+              lastLocalChangeCount == changeCount || addressInstead == changeCount
         else { return }
         untakenChangeCount = nil
         retriedChangeCount = nil
