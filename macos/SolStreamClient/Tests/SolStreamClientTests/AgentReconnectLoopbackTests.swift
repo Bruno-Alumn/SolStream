@@ -1,6 +1,7 @@
 import CryptoKit
 import Network
 import XCTest
+@testable import SolStreamClient
 @testable import AgentChannel
 @testable import MediaSession
 
@@ -1081,6 +1082,105 @@ final class AgentReconnectLoopbackTests: XCTestCase {
     }
 
     // MARK: - Focus
+
+    /// The connection goes in the middle of a drop's second file: both are on
+    /// the PC once it is back, the first sent once, and on its clipboard.
+    @MainActor
+    func testADropGoesOnOnceTheConnectionIsBack() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("drop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = ["first.txt", "second.txt"].map { folder.appendingPathComponent($0) }
+        try Data("one".utf8).write(to: files[0])
+        let large = Data((0..<(AgentConnection.transferChunkBytes + 1000)).map { UInt8($0 & 255) })
+        try large.write(to: files[1])
+
+        let seen = Observations()
+        let host = ScriptedHost { index, connection in
+            connection.greetWithoutAuth()
+            var parts: [String: Data] = [:]
+            while let request = ScriptedHost.json(connection.readLine(timeout: 5)) {
+                switch request["cmd"] as? String {
+                case "upload":
+                    let name = request["name"] as? String ?? "?"
+                    let offset = request["offset"] as? Int ?? 0
+                    if index == 0, offset > 0 { return connection.close() }
+                    parts[name, default: Data()].append(
+                        Data(base64Encoded: request["data"] as? String ?? "") ?? Data())
+                    guard let part = parts[name], part.count == request["total"] as? Int else {
+                        connection.send(#"{"type":"upload","ok":true,"received":1}"#)
+                        continue
+                    }
+                    seen.set("\(index) \(name)", part)
+                    connection.send(#"{"type":"upload","ok":true,"done":true,"path":"\#(name)"}"#)
+                case "clipboardFiles":
+                    seen.set("clipboard", request["paths"])
+                    connection.send(#"{"type":"clipboardFiles","ok":true,"seq":7}"#)
+                default:
+                    connection.send(#"{"type":"pong"}"#)
+                }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+
+        let window = AppWindow.unshown(agent: agent)
+        var notes: Set<String> = []
+        XCTAssertTrue(window.filesDropped(files))
+        XCTAssertTrue(AppWindow.isSendingFiles)
+        let end = Date().addingTimeInterval(15)
+        while AppWindow.isSendingFiles, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            if let note = window.shownNote { notes.insert(note) }
+        }
+        XCTAssertFalse(AppWindow.isSendingFiles)
+        XCTAssertTrue(notes.contains(AppWindow.waitingToSendText("second.txt")), "\(notes)")
+        XCTAssertEqual(seen.get("0 first.txt") as? Data, Data("one".utf8))
+        XCTAssertNil(seen.get("1 first.txt"), "sent twice")
+        XCTAssertEqual(seen.get("1 second.txt") as? Data, large)
+        XCTAssertEqual(seen.get("clipboard") as? String, "first.txt\nsecond.txt")
+        XCTAssertEqual(window.shownNote, AppWindow.sentText(received: 2, onClipboard: true))
+        XCTAssertFalse(TransferHold.shared.isHeld)
+    }
+
+    /// Stopped while the connection is away: over, and nothing sent later.
+    @MainActor
+    func testADropWaitingForTheConnectionCanBeStopped() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("drop-\(UUID().uuidString).txt")
+        try Data("one".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 5)) {
+                if request["cmd"] as? String == "upload" { return connection.close() }
+                connection.send(#"{"type":"pong"}"#)
+            }
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        let window = AppWindow.unshown(agent: agent)
+        XCTAssertTrue(window.filesDropped([file]))
+        func wait(until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(10)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        let waiting = AppWindow.waitingToSendText(file.lastPathComponent)
+        wait { window.shownNote == waiting }
+        XCTAssertEqual(window.shownNote, waiting)
+        XCTAssertFalse(TransferHold.shared.isHeld, "the Mac kept awake for a PC that is away")
+        host.stop()
+        window.stopSendingFiles()
+        wait { !AppWindow.isSendingFiles }
+        XCTAssertFalse(AppWindow.isSendingFiles)
+        XCTAssertEqual(window.shownNote, AppWindow.stoppedText(received: 0))
+    }
 
     /// A focus is over when the host has answered it, and not before: the
     /// click that made the window key waits for exactly this.

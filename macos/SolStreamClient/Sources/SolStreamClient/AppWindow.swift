@@ -1907,6 +1907,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
         let total = max(sizes.reduce(0, +), 1)
         var done: Int64 = 0
+        var losses = Losses()
         Log.info("[transfer] sending \(files.count) file\(files.count == 1 ? "" : "s"), "
                  + "\(total) bytes, to the host")
 
@@ -1918,16 +1919,17 @@ final class AppWindow: NSObject, NSWindowDelegate {
             // What the PC said when it turned the file down for a reason of
             // its own -- too big, no room -- said instead of a guess.
             var reason: String?
+            var crossed: Int64 = 0
             agent.upload(file, as: name, cancellation: cancellation,
                          progress: { [weak self] sent in
                 DispatchQueue.main.async {
+                    crossed = sent
                     let percent = Int((done + sent) * 100 / total)
                     self?.say(Self.sendingText(files.count, name: name,
                                                percent: percent))
                 }
             }, refused: { reason = $0 }) { [weak self] path in
                 DispatchQueue.main.async {
-                    done += sizes[index]
                     // Whether or not the window is still there: a window closed
                     // mid-upload must not leave every later drop refused.
                     // And not one closed meanwhile: the files still to go stay
@@ -1937,8 +1939,31 @@ final class AppWindow: NSObject, NSWindowDelegate {
                         AppWindow.isSendingFiles = false
                         return whenDone()
                     }
-                    then(path.map(Sent.across) ?? (cancellation.isCancelled ? .stopped
-                                                   : .failed(reason)))
+                    func end(_ sent: Sent) {
+                        losses = Losses()
+                        done += sizes[index]
+                        then(sent)
+                    }
+                    if let path { return end(.across(path)) }
+                    if cancellation.isCancelled { return end(.stopped) }
+                    guard Self.isLoss(reason), losses.mayGoAgain(after: crossed) else {
+                        return end(.failed(reason))
+                    }
+                    // From the start again once the connection is back: the PC
+                    // let go of the part it had when it went.
+                    self.say(Self.waitingToSendText(name))
+                    TransferHold.shared.set(false, for: "sending")
+                    self.waitForConnection(cancellation) { [weak self] back in
+                        guard let self, !self.isClosing else {
+                            AppWindow.isSendingFiles = false
+                            return whenDone()
+                        }
+                        if cancellation.isCancelled { return end(.stopped) }
+                        guard back else { return end(.failed(reason)) }
+                        Log.info("[transfer] the connection is back; sending the file again")
+                        TransferHold.shared.set(true, for: "sending")
+                        send(index, then: then)
+                    }
                 }
             }
         }
@@ -1970,6 +1995,49 @@ final class AppWindow: NSObject, NSWindowDelegate {
             }
         }
         return true
+    }
+
+    /// How often one file is sent again over a connection that keeps going:
+    /// as long as each try gets further, and a few times where none does.
+    struct Losses {
+        private var furthest: Int64 = 0
+        private var inVain = 0
+
+        mutating func mayGoAgain(after crossed: Int64) -> Bool {
+            inVain = crossed > furthest ? 0 : inVain + 1
+            furthest = max(furthest, crossed)
+            return inVain < 5
+        }
+    }
+
+    /// Whether the connection was what failed, and not the file.
+    private static func isLoss(_ reason: String?) -> Bool {
+        reason == AgentConnection.connectionLostMidUpload
+            || reason == AgentConnection.pcStoppedAnswering
+    }
+
+    /// How long files wait for a lost connection. Not for as long as it takes:
+    /// they end on the PC's clipboard, over what somebody has copied there
+    /// since.
+    static let sendPatience: TimeInterval = 5 * 60
+
+    /// Calls `then` once the connection is back, with true; or with false when
+    /// it is not coming back, the wait has been long enough, the person
+    /// stopped it, or this window has closed.
+    private func waitForConnection(_ cancellation: AgentConnection.UploadCancellation,
+                                   since: Date = Date(), then: @escaping (Bool) -> Void) {
+        if agent.isSessionUp, !isClosing, !cancellation.isCancelled { return then(true) }
+        guard agent.willReconnect, !isClosing, !cancellation.isCancelled,
+              abs(Date().timeIntervalSince(since)) < Self.sendPatience else { return then(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return then(false) }
+            self.waitForConnection(cancellation, since: since, then: then)
+        }
+    }
+
+    static func waitingToSendText(_ name: String) -> String {
+        "The connection to the PC dropped. \(shortName(name)) is sent again once it's back. "
+            + "· ⌃⌘. stops"
     }
 
     /// How one file of a drop ended: its path on the PC, or why it is not there.
@@ -2008,8 +2076,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                     return done(outcome)
                 case .failed(let reason):
                     outcome.failed.append((index, reason))
-                    if reason == AgentConnection.connectionLostMidUpload
-                        || reason == AgentConnection.pcStoppedAnswering {
+                    if isLoss(reason) {
                         outcome.lost = true
                         outcome.unsent = count - index - 1
                         return done(outcome)

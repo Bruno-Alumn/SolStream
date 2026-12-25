@@ -7,7 +7,8 @@ import XCTest
 
 extension AppWindow {
     /// A window on a PC that is not there: never connected, and never shown.
-    static func unshown(size: CGSize = CGSize(width: 800, height: 600)) -> AppWindow {
+    static func unshown(size: CGSize = CGSize(width: 800, height: 600),
+                        agent: AgentConnection = AgentConnection(host: "::1", port: 9)) -> AppWindow {
         let keys = MediaKeys(hostToClient: SymmetricKey(size: .bits256),
                              clientToHost: SymmetricKey(size: .bits256),
                              fixedHostToClient: Data(count: 6), fixedClientToHost: Data(count: 6),
@@ -16,7 +17,7 @@ extension AppWindow {
                                     session: .init(keys: keys, port: 9, streaming: false,
                                                    message: nil))
         return AppWindow(
-            session: session, agent: AgentConnection(host: "::1", port: 9),
+            session: session, agent: agent,
             remote: RemoteWindow(id: 1, pid: 1, title: "A", className: "A", x: 0, y: 0,
                                  width: Int(size.width), height: Int(size.height),
                                  isOccluded: false, occludedBy: nil, captionInset: 0),
