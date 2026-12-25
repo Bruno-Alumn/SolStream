@@ -103,7 +103,7 @@ enum TokenPrompt {
     static func problemText(_ problem: Problem) -> String {
         switch problem {
         case .empty:
-            return "Paste the pairing token first."
+            return "Type the pairing token first."
         case .notHex(let character):
             let lookalike: String
             switch character {
@@ -114,7 +114,7 @@ enum TokenPrompt {
             return "A token has only 0–9 and a–f, not “\(character)”.\(lookalike)"
         case .incomplete(let count):
             return "That's \(count) character\(count == 1 ? "" : "s"), so part of the token was missed. "
-                + "Press Copy on the PC and paste again."
+                + "Check it against the one on the PC."
         }
     }
 
@@ -123,8 +123,14 @@ enum TokenPrompt {
     @MainActor
     final class Sheet: NSObject {
         let window: NSWindow
-        private let field = DS.Field(placeholder: "Paste the token", mono: true)
+        private let field = DS.Field(placeholder: "Type the token", mono: true)
         private var completion: (String?) -> Void
+        /// The PC being asked about, as the caller names it.
+        private var host: String
+        /// What was last sent on, and for which PC. Turned down, it comes back
+        /// in the field to be put right: one wrong character used to mean
+        /// typing all 32 again.
+        private static var lastSent: (host: String, token: String)?
         private var done = false
         private var keepAlive: Sheet?
         private let heading: NSTextField
@@ -170,6 +176,7 @@ enum TokenPrompt {
             window.title = heading
             body.stringValue = Self.bodyText(rejected: rejected)
             self.completion = completion
+            self.host = host
             problemRow.isHidden = true
             // A heading that went from one line to two, or back, resizes the
             // sheet with it.
@@ -212,28 +219,29 @@ enum TokenPrompt {
         }
 
         static func bodyText(rejected: Bool) -> String {
-            // Points at the host window, which shows the token with a Copy
-            // button. The old text told people to open a Command Prompt and run
+            // Points at the host window, which shows the token. To be typed:
+            // that window's Copy button is on the other computer, and the two
+            // share no clipboard until they are paired. The old text told people to open a Command Prompt and run
             // `SolStreamAgent.exe --print-token` — an executable name that has
             // not existed since the installed binary became SolStream.exe, for
             // a token the window has been displaying all along.
             rejected
                 ? """
-                The token may have changed on the PC, or part of it was missed. \
-                Open SolStream on the PC, press Copy beside "Pairing token", and \
-                paste it here.
+                The token may have changed on the PC, or a character was \
+                mistyped. Check it against "Pairing token" in SolStream on the PC.
                 """
                 : """
-                Open SolStream on the Windows PC. It shows the token under \
-                "Pairing token", with a Copy button beside it.
+                Open SolStream on the Windows PC. It shows the token, 32 letters \
+                and numbers, under "Pairing token".
 
-                Paste it below — SolStream remembers it for this PC, so this \
+                Type it below — SolStream remembers it for this PC, so this \
                 is asked once.
                 """
         }
 
         init(host: String, rejected: Bool, completion: @escaping (String?) -> Void) {
             self.completion = completion
+            self.host = host
             heading = NSTextField(labelWithString: Self.headingText(host: host, rejected: rejected))
             body = NSTextField(wrappingLabelWithString: Self.bodyText(rejected: rejected))
             window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 250),
@@ -247,6 +255,10 @@ enum TokenPrompt {
             window.title = Self.headingText(host: host, rejected: rejected)
             window.isExcludedFromWindowsMenu = true
             field.setAccessibilityLabel("Pairing token")
+            if rejected, let sent = Self.lastSent, sent.host == host {
+                field.stringValue = sent.token
+            }
+            Self.lastSent = nil
             window.backgroundColor = DS.ground
             window.isMovableByWindowBackground = false
 
@@ -342,6 +354,10 @@ enum TokenPrompt {
             // Or the first keystroke — or ⌘V, which is how a token actually
             // arrives — goes nowhere.
             window.makeFirstResponder(field)
+            // After what is there, which taking focus selects: the first key
+            // would replace the token that was to be put right.
+            let end = (field.stringValue as NSString).length
+            field.currentEditor()?.selectedRange = NSRange(location: end, length: 0)
         }
 
         @objc private func accept() {
@@ -350,6 +366,7 @@ enum TokenPrompt {
             // what is wrong with it. Cancel is how to stop.
             switch TokenPrompt.check(field.stringValue) {
             case .success(let token):
+                Self.lastSent = (host, token)
                 finish(token)
             case .failure(let reason):
                 let text = TokenPrompt.problemText(reason)

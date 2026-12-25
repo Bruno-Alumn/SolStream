@@ -69,6 +69,24 @@ final class TokenCheckTests: XCTestCase {
         XCTAssertEqual(answered, .some(token))
     }
 
+    /// A token the PC turned down comes back in the field, for that PC only
+    /// and once; a stored one nobody typed does not.
+    func testARefusedTokenComesBackToBePutRight() {
+        func sheet(_ host: String, rejected: Bool) -> TokenPrompt.Sheet {
+            TokenPrompt.Sheet(host: host, rejected: rejected) { _ in }
+        }
+        let first = sheet("PC", rejected: false)
+        first.typed = token
+        first.connect()
+        XCTAssertEqual(sheet("PC", rejected: true).typed, token)
+        XCTAssertEqual(sheet("PC", rejected: true).typed, "", "kept longer than it was needed")
+
+        let again = sheet("PC", rejected: false)
+        again.typed = token
+        again.connect()
+        XCTAssertEqual(sheet("OTHER", rejected: true).typed, "", "another PC's token was shown")
+    }
+
     private static func problem(_ raw: String) -> TokenPrompt.Problem? {
         if case .failure(let problem) = TokenPrompt.check(raw) { return problem }
         return nil
