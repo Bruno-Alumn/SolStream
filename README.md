@@ -148,8 +148,9 @@ choco install solstream --params "'/DisplayDriver'"
 | On the PC, right-click a file › **Send to Mac** (on Windows 11, under **Show more options**) | Save it in `Downloads/SolStream` on the Mac |
 | On the PC, choose SolStream for web and email links in Settings › Apps › Default apps | Open links clicked on the PC on the Mac. With no Mac connected, a web link opens in Edge |
 
-SolStream reopens the app you were streaming when you quit, and keeps the
-Mac’s display awake during a stream. Everything else is in
+SolStream reopens the app you were streaming when you quit, puts its window
+back where you had it, and keeps the Mac’s display awake while a stream can be
+seen. Everything else is in
 **SolStream › Settings**.
 
 <p align="center">
