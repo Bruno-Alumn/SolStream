@@ -349,7 +349,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // the lists -- which follows a failed open -- would otherwise put the
         // counts over the reason a moment after it appeared.
         if !showsFailure {
-            statusLabel.stringValue = "\(windows.count) window\(windows.count == 1 ? "" : "s") open"
+            statusLabel.stringValue = (note.map { $0 + "\n" } ?? "")
+                + "\(windows.count) window\(windows.count == 1 ? "" : "s") open"
                 + " · \(apps.count) app\(apps.count == 1 ? "" : "s")"
             statusLabel.textColor = DS.textMuted
         }
@@ -393,6 +394,16 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     /// What the status line says.
     var statusText: String { statusLabel.stringValue }
+
+    /// Why this list is showing at all, over the counts, until an app is
+    /// opened from it: a stream whose app had gone on the PC -- crashed,
+    /// started itself again, lost to a restart -- went back here without a word.
+    private var note: String?
+
+    func note(_ text: String) {
+        note = text
+        MainActor.assumeIsolated { _ = statusVoice.say(text) }
+    }
 
     /// A failure is on the status line; see `present`.
     private var showsFailure = false
@@ -449,6 +460,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// list stays interactive; nothing about it moves.
     func showBusy(_ message: String) {
         showsFailure = false
+        note = nil
         setSpinning(true)
         statusLabel.textColor = DS.textMuted
         statusLabel.stringValue = message

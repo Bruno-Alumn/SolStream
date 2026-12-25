@@ -23,6 +23,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// The host window this one is showing. Not private: the agent pushes
     /// closures by id, and the owner has to know which window it means.
     let remoteWindowID: UInt64
+    /// What kind of window it was when it was opened; see `isAnotherWindow`.
+    let windowClass: String
     /// The process on the PC the host window belongs to: a window the app
     /// opens by itself is told by it as the same app's (see `link`).
     let pid: Int
@@ -161,6 +163,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         self.agent = agent
         self.remoteWindowID = remote.id
         self.pid = remote.pid
+        self.windowClass = remote.className
         self.display = display
         hostDisplay = "\(display.name.replacingOccurrences(of: "\\\\.\\", with: "")) "
             + "· \(display.width)×\(display.height)"
@@ -234,6 +237,25 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// just hidden; after it, one that hid instead of closing is done with.
     var quitRequested = false
 
+    /// The application went on the PC without being quit from here: it crashed,
+    /// closed or started itself again, or the PC restarted.
+    private(set) var closedOnPC = false
+
+    /// Whether `now`, which the PC lists under a window's number, is another
+    /// window than the one streamed under it. Windows gives a window's number
+    /// out again once it is gone, and after a restart to anything: the PC knows
+    /// better only for a window it has been holding all along, and it holds
+    /// none for a Mac that has just come back. Placed all the same, a stranger
+    /// was moved to the capture display and shown under the old name.
+    ///
+    /// A window never changes class. The process tells two windows of one class
+    /// apart, but not a Store app's, which Windows lists under the app or under
+    /// the frame it runs in, from one moment to the next.
+    static func isAnotherWindow(windowClass: String, pid: Int, now: RemoteWindow) -> Bool {
+        if !windowClass.isEmpty, !now.className.isEmpty, now.className != windowClass { return true }
+        return windowClass != "ApplicationFrameWindow" && pid != 0 && now.pid != 0 && now.pid != pid
+    }
+
     /// End the session because the application has gone on the host.
     ///
     /// Called from the host's push and from the poll below, whichever notices
@@ -243,6 +265,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func hostWindowClosed(noticedBy route: String) {
         guard !isClosing else { return }
         Log.info("[window] the host application closed (\(route)); ending the stream")
+        closedOnPC = !quitRequested
         close()
     }
 

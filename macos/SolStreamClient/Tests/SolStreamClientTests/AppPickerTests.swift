@@ -53,6 +53,45 @@ final class AppPickerTests: XCTestCase {
         XCTAssertTrue(taken === event || taken?.keyCode == event.keyCode)
     }
 
+    // MARK: - Back from an app that went away
+
+    /// The reason stays over the counts as the list refreshes, until something
+    /// is opened from it.
+    func testWhyTheListIsBackIsSaidUntilAnAppIsOpened() {
+        let picker = makePicker()
+        let apps = [RemoteApp(name: "Notepad", path: "C:\\Notepad.lnk")]
+        picker.note("Calculator is no longer open on the PC.")
+        for _ in 0..<2 {
+            picker.present(windows: [], apps: apps)
+            XCTAssertEqual(picker.statusText,
+                           "Calculator is no longer open on the PC.\n0 windows open · 1 app")
+        }
+        picker.showBusy("Opening…")
+        picker.clearBusy()
+        picker.present(windows: [], apps: apps)
+        XCTAssertEqual(picker.statusText, "0 windows open · 1 app")
+    }
+
+    /// After a reconnect, a window's number may be another window's.
+    func testAWindowsNumberGivenToAnotherIsNoticed() {
+        func listed(_ className: String, pid: Int) -> RemoteWindow {
+            RemoteWindow(id: 7, pid: pid, title: "x", className: className,
+                         x: 0, y: 0, width: 100, height: 100,
+                         isOccluded: false, occludedBy: nil, captionInset: 0)
+        }
+        func another(_ was: String, _ pid: Int, now: RemoteWindow) -> Bool {
+            AppWindow.isAnotherWindow(windowClass: was, pid: pid, now: now)
+        }
+        XCTAssertFalse(another("Notepad", 40, now: listed("Notepad", pid: 40)))
+        XCTAssertTrue(another("Notepad", 40, now: listed("CabinetWClass", pid: 40)))
+        XCTAssertTrue(another("Chrome_WidgetWin_1", 40, now: listed("Chrome_WidgetWin_1", pid: 52)))
+        // Calculator, listed under itself and then under its frame.
+        XCTAssertFalse(another("ApplicationFrameWindow", 40,
+                               now: listed("ApplicationFrameWindow", pid: 52)))
+        XCTAssertFalse(another("Notepad", 0, now: listed("Notepad", pid: 52)), "unknown before")
+        XCTAssertFalse(another("", 40, now: listed("Notepad", pid: 40)), "class unknown before")
+    }
+
     // MARK: - Typing with the list focused
 
     func testTypingWithTheListFocusedAddsToTheSearch() throws {

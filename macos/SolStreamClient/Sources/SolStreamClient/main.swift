@@ -1892,13 +1892,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             self.reconnectTrouble.cameBack()
-            self.appWindows.forEach { $0.reassertOnHost() }
             self.clipboard?.hostCameBack()
-            // The host ends the media session whenever the agent channel drops
-            // — a Wi-Fi blip, a missed heartbeat, a host restart — so the
-            // picture is gone even though the windows came back. Ask again.
-            self.mediaRecoveryAttempts = 0
-            self.recoverMedia(host: host, agent: agent)
+            // The windows are placed again once it is known that they are still
+            // the ones streamed; see `isAnotherWindow`. No list is no news: the
+            // PC says of each by itself whether it is alive.
+            agent.windows { [weak self, weak agent] listed in
+                DispatchQueue.main.async {
+                    guard let self, let agent, self.agent === agent, agent.isConnected else { return }
+                    let now = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    for window in self.appWindows {
+                        if let same = now[window.remoteWindowID],
+                           AppWindow.isAnotherWindow(windowClass: window.windowClass, pid: window.pid,
+                                                     now: same) {
+                            window.hostWindowClosed(noticedBy: "another window has its number now")
+                        } else {
+                            window.reassertOnHost()
+                        }
+                    }
+                    // The host ends the media session whenever the agent channel
+                    // drops — a Wi-Fi blip, a missed heartbeat, a host restart —
+                    // so the picture is gone even though the windows came back.
+                    // Ask again.
+                    self.mediaRecoveryAttempts = 0
+                    self.recoverMedia(host: host, agent: agent)
+                }
+            }
         }
 
         // STARTED LAST, AND THAT IS THE POINT. `start()` calls `onPhase`
@@ -2013,6 +2031,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showPicker(host: host)
             } else {
                 self.showPicker(host: host, reusing: agent)
+                if let appWindow, appWindow.closedOnPC {
+                    self.picker?.note("\(appWindow.link?.name ?? target.title) is no longer open on the PC.")
+                }
             }
         }
         // Gaining the keyboard sends a Mac copy held back until now, before
