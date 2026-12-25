@@ -65,7 +65,7 @@ where you’re working.
         <li>Hardware H.264 or HEVC encoding; 49 fps at 3600×2338 in testing.</li>
         <li>Sound from only the streamed apps on Windows 11, in Opus or lossless.</li>
         <li>A gaming mode with raw mouse input.</li>
-        <li>Reconnects by itself after Wi-Fi drops, network changes and restarts.</li>
+        <li>Reconnects by itself after Wi-Fi drops, network changes and restarts, also when the PC comes back at another address.</li>
       </ul>
       <h3>Private by design</h3>
       <ul>

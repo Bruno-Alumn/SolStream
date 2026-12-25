@@ -119,6 +119,11 @@ things deal with that, each working without the other:
 - A Mac reconnecting after losing a session treats a `busy` that names nobody
   (an older host) as "wait", and knocks again for 45 s, past the host's 30 s
   idle timeout, before showing it. A first connection still treats it as final.
+- A PC that has not answered three tries while it streams is also looked for
+  elsewhere: by its name on the network, and at the other addresses it was
+  paired at. What answers there has to go by that name, ask for a token over an
+  encrypted channel and prove it holds the same one, as at a first connection;
+  otherwise the Mac goes back to the old address without a question.
 
 ## The media path — UDP 47631
 
@@ -182,6 +187,12 @@ through full occlusion. Doing that would delete the driver, the mode ladder, the
 DPI setting, the HDR trap and the whole "something was dragged over the streamed
 window" class of bug. It is not done yet: the current path captures the display
 and crops, which is what lets several windows share one encoder.
+
+Its place on the PC's desktop is not fixed: plugging in a monitor, or switching
+one off, can move it. The host sends the display list again as soon as Windows
+says so, and the Mac has the streamed windows placed at the display's new spot
+and goes on with the same stream. Only a display that is gone, or has another
+size, ends it. A Mac older than 2.9.0 ends it for a move too.
 
 ## What is measured, and what is not
 
