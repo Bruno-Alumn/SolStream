@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+@testable import AgentChannel
 @testable import SolStreamClient
 @testable import VideoDecoder
 
@@ -44,6 +45,48 @@ final class DroppedFilesTests: XCTestCase {
                                       failed: [("c.txt", "The connection dropped.")], unsent: 5)
         XCTAssertEqual(text, "2 files saved in Downloads\\SolStream on the PC. Couldn't send c.txt "
                        + "to the PC. The connection dropped. The 5 files after it weren't sent either.")
+    }
+
+    private func outcome(_ ends: [AppWindow.Sent], stopAfter: Int = .max)
+        -> (outcome: AppWindow.SendOutcome?, tried: [Int]) {
+        var tried: [Int] = [], result: AppWindow.SendOutcome?
+        AppWindow.sendEach(ends.count, isStopped: { tried.count >= stopAfter }, send: { index, then in
+            tried.append(index)
+            then(ends[index])
+        }, done: { XCTAssertNil(result, "told twice"); result = $0 })
+        return (result, tried)
+    }
+
+    /// The second of four used to end the drop, with the last two never tried
+    /// and the first not there to paste.
+    func testTheRestGoAfterOneThatFailed() {
+        let (end, tried) = outcome([.across("a"), .failed("Too big."), .across("c"), .failed(nil)])
+        XCTAssertEqual(tried, [0, 1, 2, 3])
+        XCTAssertEqual(end?.received, ["a", "c"])
+        XCTAssertEqual(end?.failed.map(\.index), [1, 3])
+        XCTAssertEqual(end?.failed.first?.reason, "Too big.")
+        XCTAssertEqual(end?.canBePasted, true)
+        XCTAssertEqual(outcome([.failed(nil)]).outcome?.canBePasted, false)
+    }
+
+    func testALostConnectionEndsTheDrop() {
+        for reason in [AgentConnection.connectionLostMidUpload, AgentConnection.pcStoppedAnswering] {
+            let (end, tried) = outcome([.across("a"), .failed(reason), .across("c"), .across("d")])
+            XCTAssertEqual(tried, [0, 1])
+            XCTAssertEqual(end?.unsent, 2)
+            XCTAssertEqual(end?.canBePasted, false)
+        }
+    }
+
+    /// Stopped mid-file, between two, or as the last was across.
+    func testAStopEndsTheDropAndLeavesTheClipboard() {
+        let mid = outcome([.across("a"), .stopped, .across("c")])
+        XCTAssertEqual(mid.tried, [0, 1])
+        for end in [mid.outcome, outcome([.across("a"), .across("b")], stopAfter: 1).outcome,
+                    outcome([.across("a"), .across("b")], stopAfter: 2).outcome] {
+            XCTAssertEqual(end?.stopped, true)
+            XCTAssertEqual(end?.canBePasted, false)
+        }
     }
 
     func testOnlyAFileKeptElsewhereIsDownloadedFirst() throws {

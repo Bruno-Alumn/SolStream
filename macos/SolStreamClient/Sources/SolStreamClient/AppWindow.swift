@@ -1625,17 +1625,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
         let total = max(sizes.reduce(0, +), 1)
         var done: Int64 = 0
-        var received: [String] = []
-        var failed: [(name: String, reason: String?)] = []
         Log.info("[transfer] sending \(files.count) file\(files.count == 1 ? "" : "s"), "
                  + "\(total) bytes, to the host")
 
-        func send(_ index: Int) {
-            // Stopped once the last file was across: still a stop, and the
-            // PC's clipboard is left as it was.
-            guard index < files.count else {
-                return cancellation.isCancelled ? stopped() : finish()
-            }
+        func send(_ index: Int, then: @escaping (Sent) -> Void) {
             let file = files[index]
             let name = names[index]
             say(Self.isElsewhere(file) ? Self.downloadingText(name)
@@ -1652,6 +1645,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 }
             }, refused: { reason = $0 }) { [weak self] path in
                 DispatchQueue.main.async {
+                    done += sizes[index]
                     // Whether or not the window is still there: a window closed
                     // mid-upload must not leave every later drop refused.
                     // And not one closed meanwhile: the files still to go stay
@@ -1661,59 +1655,88 @@ final class AppWindow: NSObject, NSWindowDelegate {
                         AppWindow.isSendingFiles = false
                         return whenDone()
                     }
-                    done += sizes[index]
-                    guard let path else {
-                        // Stopped from the menu: said as that, not as a
-                        // failure to look into on the PC.
-                        if cancellation.isCancelled { return stopped() }
-                        failed.append((name, reason))
-                        // One the PC turned down, or this Mac can't read, says
-                        // nothing about the next. With the connection gone
-                        // none would cross, nor anything reach the clipboard.
-                        if reason == AgentConnection.connectionLostMidUpload
-                            || reason == AgentConnection.pcStoppedAnswering {
-                            return ended(onClipboard: false, unsent: files.count - index - 1)
-                        }
-                        return send(index + 1)
-                    }
-                    received.append(path)
-                    send(index + 1)
+                    then(path.map(Sent.across) ?? (cancellation.isCancelled ? .stopped
+                                                   : .failed(reason)))
                 }
             }
         }
-        func stopped() {
+        func ended(_ outcome: SendOutcome, onClipboard: Bool) {
             Self.isSendingFiles = false
             sendingFiles = nil
             whenDone()
-            Log.info("[transfer] stopped by the person after \(received.count) of \(files.count)")
+            Log.info("[transfer] \(outcome.received.count) of \(files.count) files sent, on the "
+                     + "host's clipboard: \(onClipboard)\(outcome.stopped ? "; stopped by the person" : "")")
             holdNote(nil, as: .sending)
-            say(Self.stoppedText(received: received.count, leftOut: leftOut), for: 6)
+            if outcome.stopped {
+                return say(Self.stoppedText(received: outcome.received.count, leftOut: leftOut), for: 6)
+            }
+            say(Self.sentText(received: outcome.received.count, onClipboard: onClipboard,
+                              failed: outcome.failed.map { (names[$0.index], $0.reason) },
+                              unsent: outcome.unsent, leftOut: leftOut, missing: missing),
+                for: outcome.failed.isEmpty ? 6 : 10)
         }
-        func finish() {
+        Self.sendEach(files.count, isStopped: { cancellation.isCancelled }, send: send) { outcome in
             // Nothing left to stop: the files are across, and this only puts
             // them on the PC's clipboard.
-            sendingFiles = nil
-            guard !received.isEmpty else { return ended(onClipboard: false) }
-            agent.setClipboardFiles(received) { [weak self] sequence in
+            self.sendingFiles = nil
+            guard outcome.canBePasted else { return ended(outcome, onClipboard: false) }
+            self.agent.setClipboardFiles(outcome.received) { [weak self] sequence in
                 DispatchQueue.main.async {
                     if let sequence { self?.onHostClipboardSet?(sequence) }
-                    ended(onClipboard: sequence != nil)
+                    ended(outcome, onClipboard: sequence != nil)
                 }
             }
         }
-        func ended(onClipboard: Bool, unsent: Int = 0) {
-            Self.isSendingFiles = false
-            sendingFiles = nil
-            whenDone()
-            Log.info("[transfer] \(received.count) of \(files.count) files sent, "
-                     + "on the host's clipboard: \(onClipboard)")
-            holdNote(nil, as: .sending)
-            say(Self.sentText(received: received.count, onClipboard: onClipboard, failed: failed,
-                              unsent: unsent, leftOut: leftOut, missing: missing),
-                for: failed.isEmpty ? 6 : 10)
-        }
-        send(0)
         return true
+    }
+
+    /// How one file of a drop ended: its path on the PC, or why it is not there.
+    enum Sent { case across(String), failed(String?), stopped }
+
+    /// How a drop ended. `unsent` were never tried, the connection having gone.
+    struct SendOutcome {
+        var received: [String] = []
+        var failed: [(index: Int, reason: String?)] = []
+        var unsent = 0
+        var stopped = false
+        var lost = false
+        /// Stopped, the PC's clipboard is left as it was; with the connection
+        /// gone there is no reaching it.
+        var canBePasted: Bool { !received.isEmpty && !stopped && !lost }
+    }
+
+    /// Send `count` files one after another. One the PC turned down, or this
+    /// Mac can't read, says nothing about the next, which goes all the same;
+    /// with the connection gone none would. Pure but for `send`, for the tests.
+    static func sendEach(_ count: Int, isStopped: @escaping () -> Bool,
+                         send: @escaping (Int, @escaping (Sent) -> Void) -> Void,
+                         done: @escaping (SendOutcome) -> Void) {
+        var outcome = SendOutcome()
+        func next(_ index: Int) {
+            guard index < count, !isStopped() else {
+                outcome.stopped = isStopped()
+                return done(outcome)
+            }
+            send(index) { sent in
+                switch sent {
+                case .across(let path):
+                    outcome.received.append(path)
+                case .stopped:
+                    outcome.stopped = true
+                    return done(outcome)
+                case .failed(let reason):
+                    outcome.failed.append((index, reason))
+                    if reason == AgentConnection.connectionLostMidUpload
+                        || reason == AgentConnection.pcStoppedAnswering {
+                        outcome.lost = true
+                        outcome.unsent = count - index - 1
+                        return done(outcome)
+                    }
+                }
+                next(index + 1)
+            }
+        }
+        next(0)
     }
 
     /// What a dropped alias or link points at; the item itself otherwise.
