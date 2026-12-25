@@ -21,4 +21,24 @@ final class ConnectHintTests: XCTestCase {
             XCTAssertLessThanOrEqual(ceil(height), twoLines, "too long for two lines: \(hint)")
         }
     }
+
+    /// The search is said to have found nothing only once it has had its time,
+    /// and only to somebody who has not named a PC.
+    func testTheSearchIsGivenItsTime() {
+        let since = Date(timeIntervalSince1970: 1000)
+        func inVain(_ address: String, after seconds: TimeInterval) -> Bool {
+            ConnectWindow.hasSearchedInVain(since: since, address: address,
+                                            now: since.addingTimeInterval(seconds))
+        }
+        XCTAssertFalse(inVain("", after: 5))
+        XCTAssertTrue(inVain("", after: ConnectWindow.searchWait))
+        XCTAssertFalse(inVain("192.168.1.20", after: 60))
+        XCTAssertFalse(ConnectWindow.hasSearchedInVain(since: nil, address: ""))
+    }
+
+    /// A failed first connection is tried again often for a minute, then seldom.
+    func testAFailedFirstConnectionIsTriedAgain() {
+        XCTAssertEqual((1...12).map(FirstConnection.retryAfter).reduce(0, +), 60)
+        XCTAssertEqual(FirstConnection.retryAfter(failures: 13), 30)
+    }
 }

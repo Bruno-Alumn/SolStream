@@ -1238,6 +1238,9 @@ public final class AgentConnection {
                 break
             }
         }
+        // Said before, not only once it is up: a firewall on this Mac can hold
+        // a connection without a word, and the log then ended at its banner.
+        Log.info("[agent] connecting to \(host):\(port)")
         connection.start(queue: queue)
     }
 
@@ -1390,8 +1393,8 @@ public final class AgentConnection {
             return "This Mac can't reach \(name). Check the Mac's Wi-Fi or Tailscale, and "
                 + "SolStream's Local Network access in System Settings."
         case .posix(.ETIMEDOUT):
-            return "No answer from \(name). Check the PC is awake, someone is signed in to "
-                + "Windows, and SolStream is running."
+            return "No answer from \(name). Check the PC is awake and signed in to Windows, "
+                + "SolStream is open on it, and no firewall on either side is blocking it."
         case .dns:
             return "Couldn't find a PC called \(host). Check the name, or use the address "
                 + "shown on SolStream's window on the PC."

@@ -105,6 +105,9 @@ instead:
 choco install solstream
 ```
 
+Chocolatey reviews each version before offering it, so its copy can be a few
+behind. SolStream then offers the newest itself, soon after it starts.
+
 That leaves out the virtual display, and SolStream streams the PC’s main
 display until you choose **Set up** in its window. To set it up during the
 install, with somebody at the PC to answer when Windows asks once whether to
@@ -117,7 +120,10 @@ choco install solstream --params "'/DisplayDriver'"
 > **A note about signing:** the Mac app is signed with a Developer ID and
 > notarized by Apple, so it opens like any other app. The Windows setup isn’t
 > signed with a paid certificate yet, so Windows warns the first time: choose
-> **More info** › **Run anyway** on the “Windows protected your PC” screen.
+> **More info** › **Run anyway** on the “Windows protected your PC” screen. If
+> it’s **Smart App Control** that blocks it, there is no *Run anyway*: Windows
+> allows no exception for a single app, so SolStream can’t be installed while
+> Smart App Control is on.
 
 ## Using SolStream
 
@@ -159,7 +165,13 @@ Mac’s display awake during a stream. Everything else is in
 Discovery uses a broadcast on UDP 47629, which doesn't cross routers or VPNs.
 Enter the PC's name or IP address in the host list instead. To connect from
 another network, install Tailscale on both machines and sign in to the same
-account. Setup opens TCP 47630 and UDP 47631 in Windows Firewall, and UDP 47629
+account; then enter the PC's Tailscale address, which SolStream shows on the PC.
+
+On the Mac, SolStream needs **Local Network** access (System Settings › Privacy
+& Security). A firewall such as LuLu or Little Snitch has to allow it too: until
+you answer its alert, the connection just waits.
+
+On the PC, setup opens TCP 47630 and UDP 47631 in Windows Firewall, and UDP 47629
 to the PC's own network only; third-party firewalls need the same ports open.
 </details>
 

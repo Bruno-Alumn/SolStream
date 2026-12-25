@@ -863,10 +863,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // [weak agent] throughout: `agent` stores these closures, so a strong
         // capture makes it retain itself — and pins the picker and its icon
         // cache with it. Delivered on the main thread.
+        /// How many states there have been, so that a wait begun in one knows
+        /// it has been overtaken, and how many failures in a row.
+        var states = 0
+        var failures = 0
         agent.onState = { [weak self, weak picker, weak agent] state in
+            states += 1
+            let current = states
+            /// Whether, after a wait, nothing has happened and the person is
+            /// still here. A launcher's wake says and tries things itself.
+            let stillWaiting: () -> Bool = { [weak self, weak picker] in
+                guard let self, let picker else { return false }
+                return current == states && self.picker === picker
+                    && self.launchWake?.isRunning != true
+            }
             switch state {
+            case .connecting:
+                DispatchQueue.main.asyncAfter(deadline: .now() + FirstConnection.quietAfter) {
+                    guard stillWaiting(), let label = self?.pcLabel(host) else { return }
+                    picker?.showWaiting(FirstConnection.quiet(label))
+                }
             case .failed(let message):
                 guard let self else { return }
+                failures += 1
+                // A first connection was tried once, and doing what its
+                // failure said to -- open SolStream on the PC, sign in --
+                // changed nothing until Back and Connect.
+                if agent?.willReconnect == true {
+                    let wait = FirstConnection.retryAfter(failures: failures)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                        if stillWaiting() { agent?.retryUnanswered() }
+                    }
+                }
                 // Asleep, for a launcher: woken, and tried again until it
                 // answers. Each try that fails meanwhile is expected.
                 if self.wakeForLauncher(host: host, agent: agent, picker: picker) {
@@ -887,6 +915,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // `explain` already names the host and says what to do.
                 picker?.showFailure(message, isConnection: true)
             case .connected:
+                failures = 0
                 self?.launchWake?.stop()
                 picker?.connectionIsBack()
             case .waiting(let message):

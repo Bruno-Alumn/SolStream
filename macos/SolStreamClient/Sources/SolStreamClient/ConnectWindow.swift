@@ -386,6 +386,26 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         startDiscovery()
         watchNetwork()
         scheduleProbe()
+        // Its answer, if it has none by then: nothing else need change the
+        // window at that moment.
+        searchingSince = Date()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.searchWait + 0.1) { [weak self] in
+            guard let self, self.isOpen else { return }
+            self.refresh()
+        }
+    }
+
+    /// How long the search is given before the hint says it found nothing. The
+    /// PCs on this Mac's own network answer within a second or two; one on
+    /// another subnet, over Tailscale or behind a guest network never will.
+    static let searchWait: TimeInterval = 10
+    private var searchingSince: Date?
+
+    /// Whether the search has gone on that long with no PC chosen or typed.
+    /// Whether anything was found is the caller's to know.
+    static func hasSearchedInVain(since: Date?, address: String, now: Date = Date()) -> Bool {
+        guard address.isEmpty, let since else { return false }
+        return now.timeIntervalSince(since) >= searchWait
     }
 
     /// On screen or in the Dock, as opposed to closed or handed off to the
@@ -510,7 +530,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                 .joined(separator: ", ")
             hintLabel.stringValue = !discovered.isEmpty
                 ? ConnectHint.found(names)
-                : cannotAskNetwork ? ConnectHint.cannotSearch : ConnectHint.firstConnection
+                : cannotAskNetwork ? ConnectHint.cannotSearch
+                : Self.hasSearchedInVain(since: searchingSince, address: state.address)
+                    ? ConnectHint.nothingFound : ConnectHint.firstConnection
             connectButton.title = "Connect"
         }
         // A Tailscale address with Tailscale off cannot answer however long
@@ -1044,11 +1066,19 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         // a port nothing listens on more often than it refuses one -- so a
         // PC waiting at the sign-in screen usually looks the same as one
         // asleep.
-        if state.addressProblem == .unknownName {
+        // First for a name only this network knows, which a Mac kept off it
+        // cannot look up either.
+        let keptOff = Self.offersLocalNetworkSettings(
+            denied: localNetworkDenied, discovered: discovered.count,
+            address: state.address, reachable: state.isReachable)
+        let isLocalName = state.address.lowercased().hasSuffix(".local")
+            || !state.address.contains(".")
+        if state.addressProblem == .unknownName, !(keptOff && isLocalName) {
             return ConnectHint.unknownName(state.address)
         }
         if state.addressProblem == .ipv6Only { return ConnectHint.ipv6Only }
         if state.isRefused { return ConnectHint.refused }
+        if keptOff { return ConnectHint.keptOffNetwork }
         if wakeFailed { return ConnectHint.wakeFailed }
         if wakeElsewhere { return ConnectHint.wakeOtherNetwork }
         if let wokeAt {
@@ -1335,8 +1365,14 @@ enum ConnectHint {
     static let stillNotAnswering = "Still not answering. If the PC is awake, sign in to Windows; "
         + "if not, Wake-on-LAN may be off, or it's on another network."
     static let asleep = "Not answering. The PC may be asleep, or nobody is signed in to Windows."
-    static let notAnswering = "Not answering. Check the PC is awake and signed in, "
-        + "and SolStream is running there."
+    static let notAnswering = "Not answering. Check SolStream is open on the PC, and that no "
+        + "firewall on this Mac or the PC is blocking it."
+    /// The same with Local Network access refused, over the link that opens it.
+    static let keptOffNetwork = "Not answering. SolStream seems to be kept off this network: "
+        + "allow it under Local Network on this Mac."
+    /// Nothing found, and nothing typed, for `ConnectWindow.searchWait`.
+    static let nothingFound = "No PC found yet. If SolStream is open on yours, click above and "
+        + "type the address shown in its window."
     static let enterAddress = "Enter a hostname or IP address."
 
     /// Every hint, with `address` and `names` where they go in.
@@ -1344,7 +1380,7 @@ enum ConnectHint {
         [pairingNeeded, paired, found(names), cannotSearch, firstConnection, tailscaleOff,
          maybeTailscale, unknownName(address), ipv6Only, refused, wakeFailed, waking,
          wakeOtherNetwork,
-         stillNotAnswering, asleep, notAnswering, enterAddress]
+         stillNotAnswering, asleep, notAnswering, keptOffNetwork, nothingFound, enterAddress]
     }
 
     /// How wide the hint is: the window less its margins.
