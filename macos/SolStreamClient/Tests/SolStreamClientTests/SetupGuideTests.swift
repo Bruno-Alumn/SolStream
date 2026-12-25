@@ -49,6 +49,13 @@ final class SetupGuideBlockedSearchTests: XCTestCase {
                        [.current, .upcoming, .upcoming])
     }
 
+    /// The steps are for the PC, so the link shows them, rather than download
+    /// a Windows program onto this Mac.
+    func testTheLinkShowsTheInstallSteps() {
+        XCTAssertEqual(SetupGuide.installSteps.host, "github.com")
+        XCTAssertEqual(SetupGuide.installSteps.fragment, "install")
+    }
+
     func testTheLinkOpensLocalNetworkPrivacy() {
         XCTAssertEqual(ConnectHint.localNetworkSettings.scheme, "x-apple.systempreferences")
         XCTAssertTrue(ConnectHint.localNetworkSettings.absoluteString.hasSuffix("Privacy_LocalNetwork"))

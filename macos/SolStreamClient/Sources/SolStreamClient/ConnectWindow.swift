@@ -144,10 +144,11 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     init(onConnect: @escaping (String) -> Void,
          readTailscale: @escaping () -> TailscaleStatus = TailscaleStatus.current,
          reach: ((String) -> Bool)? = nil,
+         ask: ((String) -> Reach)? = nil,
          defaults: UserDefaults = .standard) {
         self.onConnect = onConnect
         self.readTailscale = readTailscale
-        self.reach = reach.map { reach in { reach($0) ? .open : .silent } }
+        self.reach = ask ?? reach.map { reach in { reach($0) ? .open : .silent } }
             ?? { Self.canReach(host: $0, port: StreamPorts.agent) }
         self.defaults = defaults
         let shown = Self.lastHost(in: defaults) ?? Self.recentHosts(in: defaults).first ?? ""
@@ -473,10 +474,13 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
         var dotState: DS.Dot.State = .idle
         var parts: [HostDropdown.Detail] = []
-        // The row's title is the discovered name when there is one, so the
-        // address goes on the second line; without a name the title IS the
-        // address, and repeating it would say nothing.
-        if state.name != nil, !state.address.isEmpty {
+        // The row's title is the discovered name when there is one, or the
+        // one the PC gave when it was paired -- asleep, or over Tailscale,
+        // discovery has none -- so the address goes on the second line;
+        // without a name the title IS the address, and repeating it would
+        // say nothing.
+        let name = state.name ?? TokenStore.name(for: state.address)
+        if name != nil, !state.address.isEmpty {
             parts.append(.data(state.address))
         }
         switch state.isReachable {
@@ -495,7 +499,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             parts.append(.words(state.address.isEmpty ? "Enter an address" : "Checking…"))
             dotState = state.address.isEmpty ? .idle : .working
         }
-        hostDropdown.setSelection(address: state.address, name: state.name,
+        hostDropdown.setSelection(address: state.address, name: name,
                                   detail: parts, dotState: dotState)
         hostDropdown.items = hostItems()
         hostDropdown.isDiscovering = browser.isRunning
@@ -692,13 +696,28 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         state.askedUnderTailscale = tailscale
         let reach = self.reach
         let work = DispatchWorkItem { [weak self] in
-            let started = Date()
-            let answer = reach(address)
+            var started = Date()
+            var answer = reach(address)
+            // A PC's name alone, as its own window shows it: macOS looks that
+            // up only with the router's help, and by itself with ".local".
+            var local: String?
+            if answer == .unknownName, Self.isBareName(address) {
+                started = Date()
+                let there = reach(address + ".local")
+                if there == .open || there == .refused {
+                    answer = there
+                    local = address + ".local"
+                }
+            }
             let reachable = answer == .open
             let elapsed = Date().timeIntervalSince(started)
             DispatchQueue.main.async {
                 guard let self, self.probeGeneration == generation,
                       self.state.address == address else { return }
+                // The form that works, for Connect to use and to keep.
+                if let local { self.state.address = local }
+                let address = local ?? address
+                self.answeredAt = Date()
                 self.state.isReachable = reachable
                 self.state.isRefused = answer == .refused
                 self.state.addressProblem =
@@ -725,6 +744,26 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
+    /// Whether an address is a name with no domain: "STUDIO-PC".
+    static func isBareName(_ address: String) -> Bool {
+        !address.isEmpty && !address.contains(".") && !address.contains(":")
+    }
+
+    /// When the PC on show last answered or failed to, and how long that is
+    /// taken as still true.
+    private var answeredAt = Date.distantPast
+    var answerHoldsFor: TimeInterval = 5
+
+    /// Ask a PC that had answered again, what it said staying up meanwhile.
+    /// One that has not is asked every few seconds as it is (`recheckLater`);
+    /// one that had was never asked again, and a window left open overnight
+    /// went on saying "Reachable and paired" of a PC asleep, with no Wake.
+    private func askAgainIfOld() {
+        guard state.isReachable == true,
+              Date().timeIntervalSince(answeredAt) > answerHoldsFor else { return }
+        scheduleProbe()
+    }
+
     /// Open the port, with a hard deadline: three seconds, because the first
     /// connection over Tailscale after a quiet spell has to wake the tunnel,
     /// and through a relay that took longer than 1.5 s -- the address that
@@ -736,7 +775,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// Turned away outright -- a reset, which Windows sends for a port nothing
     /// listens on when its firewall lets the knock through -- is told apart
     /// from no answer at all: one is a PC that is on, the other may be asleep.
-    private static func canReach(host: String, port: UInt16,
+    static func canReach(host: String, port: UInt16,
                                  timeoutMs: Int32 = 3000) -> Reach {
         var hints = addrinfo(ai_flags: 0, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM,
                              ai_protocol: 0, ai_addrlen: 0, ai_canonname: nil,
@@ -791,6 +830,11 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             // browser): Connect has the PC now, and probing it again here would
             // race the picker.
             guard let self, self.browser.isRunning else { return }
+            // Heard from until now and not any more: gone, or asleep.
+            if self.discovered.contains(where: { $0.connectTarget == self.state.address }),
+               !hosts.contains(where: { $0.connectTarget == self.state.address }) {
+                self.askAgainIfOld()
+            }
             self.discovered = hosts
 
             self.cannotAskNetwork = false
@@ -965,7 +1009,14 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
     /// A row was committed, or an address typed into the list's last row.
     private func hostPicked(_ address: String) {
-        let typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        var typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        // By the name of a PC that is answering: that one.
+        if Self.isBareName(typed), let named = discovered.first(where: {
+            (HostBrowser.baseName(of: $0.name) ?? $0.name)
+                .caseInsensitiveCompare(typed) == .orderedSame
+        }) {
+            typed = named.connectTarget
+        }
         hostChosenHere = true
         guard typed != state.address else {
             // The same PC picked again: ask it again, rather than leave a
@@ -1143,6 +1194,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         becameKeyAt = Date()
         tailscaleCheckedAt = nil
         refresh()
+        askAgainIfOld()
     }
 
     /// Tailscale coming up or going down is a tunnel coming or going, which
@@ -1186,6 +1238,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     func networkChanged() {
         tailscaleCheckedAt = nil
         refresh()
+        if isOpen { askAgainIfOld() }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -1250,9 +1303,11 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         items += HostBrowser.recentsWorthShowing(recentHosts,
                                                  discovered: discovered).map { address in
             let paired = AgentConnection.hasStoredToken(for: address)
-            return HostDropdown.Item(address: address, name: nil,
-                                     detail: [.words("Used before"),
-                                              .words(paired ? "Paired" : "Not paired")],
+            let name = TokenStore.name(for: address)
+            return HostDropdown.Item(address: address, name: name,
+                                     detail: (name == nil ? [] : [.data(address)])
+                                         + [.words("Used before"),
+                                            .words(paired ? "Paired" : "Not paired")],
                                      dotState: .idle, kind: .recent, paired: paired)
         }
         return items

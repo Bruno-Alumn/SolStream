@@ -417,6 +417,63 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(world.probes, probes)
         XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
     }
+
+    // MARK: - An answer that has grown old
+
+    /// A PC that answered and has since gone to sleep: coming back to the
+    /// window asks it again, and it goes on saying what it said until then.
+    func testAPCThatAnsweredIsAskedAgainOnComingBack() throws {
+        let world = World(tailscale: .missing, answering: ["192.168.1.21"])
+        let (connect, window) = try makeWindow(world)
+        try pick("192.168.1.21", in: window)
+        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+
+        world.answering = []
+        connect.answerHoldsFor = 0
+        becomeKey(connect, window)
+        XCTAssertTrue(shown(in: window).contains("Reachable and paired"), "no flicker while asked")
+        waitUntil { self.shown(in: window).contains("Not answering") }
+        XCTAssertTrue(shown(in: window).contains("Not answering"))
+    }
+
+    // MARK: - A PC by its name
+
+    /// The name a PC was paired under is shown for its address, in the row
+    /// and in the list, with discovery saying nothing.
+    func testAPairedPCIsShownByItsName() throws {
+        TokenStore.setName("STUDIO-PC", for: "192.168.1.20")
+        addTeardownBlock { TokenStore.namesDefaults.removeObject(forKey: "SolStream.pairedPCNames") }
+        defaults.set(["192.168.1.20", "192.168.1.21"], forKey: "SolStream.recentHosts")
+        let (_, window) = try makeWindow(World(tailscale: .missing, answering: ["192.168.1.20"]))
+        try pick("192.168.1.20", in: window)
+        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        XCTAssertTrue(shown(in: window).contains("STUDIO-PC"))
+        XCTAssertTrue(shown(in: window).contains("192.168.1.20"), "and its address")
+        let items = try XCTUnwrap(find(HostDropdown.self, in: window.contentView)).items
+        XCTAssertEqual(items.first { $0.address == "192.168.1.20" }?.name, "STUDIO-PC")
+        XCTAssertNil(items.first { $0.address == "192.168.1.21" }?.name)
+    }
+
+    /// A bare name the network does not know is tried as macOS can look it
+    /// up, and that form is the one kept.
+    func testABareNameIsTriedWithLocal() throws {
+        let connect = ConnectWindow(onConnect: { _ in }, readTailscale: { .missing },
+                                    ask: { $0 == "studio-pc.local" ? .open : .unknownName },
+                                    defaults: defaults)
+        addTeardownBlock { connect.close() }
+        let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === connect })
+        try pick("studio-pc", in: window)
+        waitUntil { self.shown(in: window).contains("studio-pc.local") }
+        XCTAssertTrue(shown(in: window).contains("studio-pc.local"))
+        XCTAssertTrue(shown(in: window).contains("Not paired"))
+    }
+
+    func testWhatABareNameIs() {
+        XCTAssertTrue(ConnectWindow.isBareName("STUDIO-PC"))
+        for other in ["", "192.168.1.20", "studio.local", "fe80::1", "studio:47630"] {
+            XCTAssertFalse(ConnectWindow.isBareName(other), other)
+        }
+    }
 }
 
 /// What the recent list keeps when it is full.

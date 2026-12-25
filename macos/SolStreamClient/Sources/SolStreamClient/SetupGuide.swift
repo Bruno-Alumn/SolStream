@@ -20,6 +20,10 @@ enum SetupGuide {
         case done, current, upcoming
     }
 
+    /// The steps on the PC in full: what to download, and what to click when
+    /// Windows warns.
+    static let installSteps = URL(string: "https://github.com/Bruno-Alumn/SolStream#install")!
+
     static let windowsDownload = URL(string: "https://github.com/Bruno-Alumn/SolStream/releases/latest")!
 
     /// Each step's state, or nil when the guide should not be shown at all.
@@ -42,7 +46,7 @@ enum SetupGuide {
 }
 
 /// The card the steps are drawn in: `surface`, a hairline, one row per step
-/// with its state dot, and the first step's link to the Windows download.
+/// with its state dot, and the first step's link to the steps in full.
 final class SetupGuideView: NSView {
     /// Width the step text wraps at, worked out from the card's: a wrapping
     /// label asked for its fitting size without one answers with its
@@ -85,14 +89,16 @@ final class SetupGuideView: NSView {
         // to read, and this is the note on how to get there the first time.
         let caption = DS.label("First time here", font: DS.caption, colour: DS.textMuted)
 
-        let link = LinkButton(title: "Get it for Windows", font: DS.caption,
-                              target: self, action: #selector(getForWindows))
-        link.setAccessibilityLabel("Get SolStream for Windows. Opens the download page.")
+        // The steps, not the download: this is the Mac, and the file is for
+        // the PC, where it has to be opened.
+        let link = LinkButton(title: "See the steps", font: DS.caption,
+                              target: self, action: #selector(openSteps))
+        link.setAccessibilityLabel("See the steps for the PC. Opens the install page on this Mac.")
 
         let words = [
-            "Install SolStream on your PC.",
-            "Run it. Setup adds a virtual display so the picture fits this Mac, "
-                + "and shows a pairing token.",
+            "On your PC, go to github.com/Bruno-Alumn/SolStream, then download and run "
+                + "SolStreamSetup. If Windows warns, choose More info, then Run anyway.",
+            "When setup is done, choose Open SolStream there. Its window shows the pairing token.",
             "Pick your PC below and type the token.",
         ]
         var stepViews: [NSView] = []
@@ -191,7 +197,7 @@ final class SetupGuideView: NSView {
         }
     }
 
-    @objc private func getForWindows() {
-        NSWorkspace.shared.open(SetupGuide.windowsDownload)
+    @objc private func openSteps() {
+        NSWorkspace.shared.open(SetupGuide.installSteps)
     }
 }

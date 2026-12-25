@@ -129,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The PC being woken for `pendingOpen`; see `LaunchWake`. Kept once it
     /// has given up, so one launcher click wakes the PC once.
     private var launchWake: LaunchWake?
+    /// The search for a launcher's PC at another address; see `MovedPC`.
+    private var movedPC: MovedPC?
     /// Handed over before launching had finished, and opened once it has.
     private var queuedLink: AppLink?
     private var didFinishLaunching = false
@@ -504,7 +506,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// launcher clicked with the PC off shows why, and the list to pick from
     /// instead. The picker finds the application in its lists when they come
     /// (`openPending`) and opens it as a click on its row would.
-    private func open(link: AppLink) {
+    /// - Parameter moved: the PC was just found at this address, having left the
+    ///   one the link was kept with: it is not looked for again.
+    private func open(link: AppLink, moved: Bool = false) {
         NSApp.activate(ignoringOtherApps: true)
         // Whichever window it is: one added beside the first is on screen
         // too, and opened again it was added twice. And the stream's own app
@@ -550,6 +554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingOpen = link
             showPicker(host: host)
             self.picker?.showWaiting("Connecting to \(pcLabel(host)) to open \(link.name)…")
+            lookForMovedPC(link)
             return
         }
         if let picker, let agent, AppLink.sameHost(pickerHost, link.host) {
@@ -604,6 +609,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Said from the start, so a slow PC reads as one being reached for
         // this app rather than a list nobody asked for.
         picker?.showWaiting("Connecting to \(pcLabel(link.host)) to open \(link.name)…")
+        if !moved { lookForMovedPC(link) }
+    }
+
+    /// Look for the PC elsewhere while the picker just shown tries the address
+    /// `link` was kept with, and go there if that one has not answered.
+    private func lookForMovedPC(_ link: AppLink) {
+        movedPC?.stop()
+        movedPC = nil
+        guard agentHostOverride == nil, let picker, let agent else { return }
+        let name = TokenStore.name(for: link.host)
+        let others = TokenStore.addresses(pairedLike: link.host, named: nil)
+            .filter { !AppLink.sameHost($0, link.host) }
+        guard name != nil || !others.isEmpty else { return }
+        movedPC = MovedPC(host: link.host, name: name, others: others) {
+            [weak self, weak picker, weak agent] address in
+            guard let self, let picker, let agent, self.picker === picker, self.agent === agent,
+                  !agent.isSessionUp, let waiting = self.pendingOpen,
+                  AppLink.sameHost(waiting.host, link.host) else { return }
+            Log.info("[app] \(link.host) is not answering; its PC is at \(address) now")
+            picker.close()
+            self.forgetPicker()
+            agent.disconnect()
+            self.agent = nil
+            var there = waiting
+            there.host = address
+            self.open(link: there, moved: true)
+        }
     }
 
     /// Wake the PC a launcher asked for, when it does not answer and this Mac
@@ -898,6 +930,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         if stillWaiting() { agent?.retryUnanswered() }
                     }
                 }
+                // The PC may be at another address now, and is being looked
+                // for: nothing is said, and nothing woken, until that is over.
+                if let movedPC = self.movedPC, movedPC.isRunning {
+                    movedPC.onNotFound = { [weak self, weak picker, weak agent] in
+                        guard let self, let picker, self.picker === picker,
+                              agent?.isSessionUp != true,
+                              !self.wakeForLauncher(host: host, agent: agent, picker: picker)
+                        else { return }
+                        picker.showFailure(message, isConnection: true)
+                    }
+                    if agent?.willReconnect == true { return }
+                    movedPC.stop()
+                }
                 // Asleep, for a launcher: woken, and tried again until it
                 // answers. Each try that fails meanwhile is expected.
                 if self.wakeForLauncher(host: host, agent: agent, picker: picker) {
@@ -920,12 +965,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .connected:
                 failures = 0
                 self?.launchWake?.stop()
+                self?.movedPC?.stop()
                 picker?.connectionIsBack()
             case .waiting(let message):
                 // The PC answered: it is awake, and saying what it waits on.
                 self?.launchWake?.stop()
+                self?.movedPC?.stop()
                 picker?.showWaiting(message)
             case .needsToken(let host, let rejected):
+                self?.movedPC?.stop()
                 // A sheet on the picker the person is already looking at.
                 // `report` delivers on the main queue.
                 MainActor.assumeIsolated {
@@ -3677,6 +3725,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Also what the picker was asked to open: leaving it, by Back or for
     /// another PC, is not wanting that any more.
     private func forgetPicker() {
+        movedPC?.stop()
+        movedPC = nil
         pendingOpen = nil
         launchWake?.stop()
         launchWake = nil
