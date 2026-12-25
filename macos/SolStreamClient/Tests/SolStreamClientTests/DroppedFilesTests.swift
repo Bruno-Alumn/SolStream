@@ -1,8 +1,6 @@
 import AppKit
-import CryptoKit
 import XCTest
 @testable import AgentChannel
-@testable import MediaSession
 @testable import SolStreamClient
 @testable import VideoDecoder
 
@@ -206,21 +204,7 @@ final class DroppedFilesTests: XCTestCase {
     /// A Pages document can be a folder, which only shows once it has come:
     /// "Getting the file…" stayed over the picture for good after that.
     func testAPromiseThatTurnsOutAFolderLeavesNoNoteBehind() throws {
-        let keys = MediaKeys(hostToClient: SymmetricKey(size: .bits256),
-                             clientToHost: SymmetricKey(size: .bits256),
-                             fixedHostToClient: Data(count: 6), fixedClientToHost: Data(count: 6),
-                             sessionId: 1, hostAuth: Data(), clientAuth: Data())
-        let session = StreamSession(host: "::1", config: StreamConfig(audio: false),
-                                    session: .init(keys: keys, port: 9, streaming: false,
-                                                   message: nil))
-        // Never connected, and never shown.
-        let window = AppWindow(
-            session: session, agent: AgentConnection(host: "::1", port: 9),
-            remote: RemoteWindow(id: 1, pid: 1, title: "A", className: "A", x: 0, y: 0, width: 800,
-                                 height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
-            display: RemoteDisplay(name: "D", adapter: "", x: 0, y: 0, width: 1920, height: 1080,
-                                   isPrimary: true, isCaptured: true),
-            tile: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let window = AppWindow.unshown()
         let promise = WritingPromise(name: "Letter.pages", isFolder: true)
         XCTAssertTrue(window.filesPromised([promise]))
         XCTAssertEqual(window.shownNote, AppWindow.fetchingText(1))

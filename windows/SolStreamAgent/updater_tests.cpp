@@ -53,6 +53,7 @@
 #include "driver_install.h"
 #include "foreground.h"
 #include "full_screen.h"
+#include "own_size.h"
 #include "host_theme.h"
 #include "media/audio_reopen.h"
 #include "media/audio_source.h"
@@ -1989,6 +1990,36 @@ void TestForceQuitRefusal() {
     CHECK(ForceQuitRefusal(42, 7, 1, 1, false, L"CalculatorApp.exe").empty());
 }
 
+/// A window that can't be resized is followed when it changes its own size.
+void TestOwnSize() {
+    using solstream::NextOwnSize;
+    using solstream::OwnSize;
+    const RECT held{100, 50, 500, 350};
+    const RECT grown{100, 50, 500, 600};
+    const RECT moved{140, 90, 540, 390};
+    solstream::OwnSizeWatch watch{true, {}};
+    CHECK(NextOwnSize(watch, held, held) == OwnSize::None);
+    CHECK(NextOwnSize(watch, moved, held) == OwnSize::None);  // moved only: put back
+    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Taken);
+    CHECK(NextOwnSize(watch, grown, grown) == OwnSize::None);  // held to it from here
+    // Growing in steps: not before it stops.
+    CHECK(NextOwnSize(watch, RECT{100, 50, 500, 400}, held) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, RECT{100, 50, 500, 500}, held) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Taken);
+    // Seen once, then back as it was: the next change is seen from the start.
+    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Changing);
+    CHECK(NextOwnSize(watch, held, held) == OwnSize::None);
+    CHECK(NextOwnSize(watch, grown, held) == OwnSize::Changing);
+    // Rounding, a window with nothing in it, and one that can be resized.
+    CHECK(NextOwnSize(watch, RECT{100, 50, 502, 349}, held) == OwnSize::None);
+    CHECK(NextOwnSize(watch, RECT{100, 50, 100, 50}, held) == OwnSize::None);
+    watch.fixed = false;
+    CHECK(NextOwnSize(watch, grown, held) == OwnSize::None);
+    CHECK(NextOwnSize(watch, grown, held) == OwnSize::None);
+}
+
 /// The pushes a Mac lists when it proves the token, as bits: names it
 /// doesn't know are ignored, and a Mac that lists none gets none of them.
 void TestPushFeatures() {
@@ -2005,6 +2036,7 @@ void TestPushFeatures() {
     CHECK(PushFeaturesFrom("windowopened") == 0);
     CHECK(PushFeaturesFrom("title displaysChanged") == (kPushTitle | kPushDisplaysChanged));
     CHECK(PushFeaturesFrom("keyboardElsewhere title") == (kPushKeyboardElsewhere | kPushTitle));
+    CHECK(PushFeaturesFrom("title resized") == (kPushTitle | kPushResized));
     // The list itself is a reply, and is never pushed by that name.
     CHECK(PushFeaturesFrom("displays") == 0);
 }
@@ -2428,6 +2460,11 @@ void TestAgentRules() {
     CHECK(ListenAddress(true, true, "0.0.0.0") == "0.0.0.0");
     CHECK(ListenAddress(false, false, "127.0.0.1") == "127.0.0.1");
     CHECK(ListenAddress(false, true, "192.168.1.20") == "192.168.1.20");
+    // Its port taken: worth a wait, unless somebody is there to be told.
+    CHECK(solstream::PortPatience(true, false) == 150);
+    CHECK(solstream::PortPatience(true, true) == 150);
+    CHECK(solstream::PortPatience(false, true) == 30);
+    CHECK(solstream::PortPatience(false, false) == 0);
 
     // Discovery is answered only where the control socket can be reached.
     CHECK(AnswersDiscovery("0.0.0.0", "192.168.1.20"));
@@ -7199,6 +7236,7 @@ int wmain(int argc, wchar_t** argv) {
     TestWaitsForRestart();
     TestFileOffers();
     TestPushFeatures();
+    TestOwnSize();
     TestFollowDecision();
     TestUploadRefusal();
     TestTokenStore();

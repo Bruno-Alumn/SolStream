@@ -395,6 +395,9 @@ public final class AgentConnection {
     /// A streamed application went full screen on the host (true), or came
     /// out of it (false).
     public var onFullScreen: ((UInt64, Bool) -> Void)?
+    /// A streamed window that can't be resized changed its size itself: its
+    /// id, and its new client area in the host's pixels.
+    public var onResized: ((UInt64, CGSize) -> Void)?
     /// A streamed application opened another window on the host. When it goes
     /// again before this Mac has taken it on, `onWindowClosed` says so with
     /// its id. Main queue.
@@ -1549,6 +1552,7 @@ public final class AgentConnection {
         onWindowTitle = nil
         onAttention = nil
         onFullScreen = nil
+        onResized = nil
         onWindowOpened = nil
         onDisplaysChanged = nil
         onOpenLink = nil
@@ -3603,6 +3607,15 @@ public final class AgentConnection {
                 DispatchQueue.main.async { [weak self] in self?.onFullScreen?(id, on) }
             }
             return
+        case "resized":
+            // Unsolicited, sent only to a Mac that listed it.
+            if let id = (message["id"] as? NSNumber)?.uint64Value,
+               let w = message["w"] as? Int, let h = message["h"] as? Int, w > 0, h > 0 {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onResized?(id, CGSize(width: w, height: h))
+                }
+            }
+            return
         case "windowOpened":
             // Unsolicited, sent only to a Mac that listed it among the pushes
             // it understands.
@@ -3735,13 +3748,13 @@ public final class AgentConnection {
                                                "title", "attention", "openURL",
                                                "fileOffer", "fullScreen", "inputBlocked",
                                                "windowOpened", "displaysChanged",
-                                               "keyboardElsewhere"]
+                                               "keyboardElsewhere", "resized"]
 
     /// Said in the auth line; see the host's PushFeaturesFrom. Every push
     /// newer than the original set is named here once this Mac handles it.
     static let understoodPushes =
         "title attention openURL fileOffer fullScreen inputBlocked windowOpened displaysChanged"
-        + " keyboardElsewhere"
+        + " keyboardElsewhere resized"
 
     /// A `windowOpened` push, read; nil when it lacks an id or the window it
     /// goes with. A missing place or title reads as zero or empty.

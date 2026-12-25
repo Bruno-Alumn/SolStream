@@ -2100,6 +2100,38 @@ final class AppWindow: NSObject, NSWindowDelegate {
         NSApp.requestUserAttention(.informationalRequest)
     }
 
+    /// The app gave its window, which can't be resized, another size: "Show
+    /// details", the next page of a wizard, a sign-in window that became the
+    /// main one. This window takes it, and the placement asked for then says
+    /// what it may be from here on. Full screen, the picture alone is cut anew.
+    func hostResizedItself(to size: CGSize) {
+        guard !isClosing, let window, let screen = window.screen ?? NSScreen.main else { return }
+        Log.info("[window] the app made its window \(Int(size.width))x\(Int(size.height)); following it")
+        if !window.styleMask.contains(.fullScreen), !fullScreenTransition, !window.inLiveResize {
+            // Held at the old size; see `applySizeLimits`.
+            Self.liftPin(on: window)
+            window.contentMinSize = NSSize(width: 1, height: 1)
+            let before = window.frame.size
+            let room = self.room
+            let whole = CGRect(origin: tile.origin, size: size)
+            matchWindow(to: picture(of: whole.intersection(room)), scale: pixelsPerPoint(on: screen),
+                        room: room)
+            let grew = window.frame.width > before.width || window.frame.height > before.height
+            if grew, let visible = window.screen?.visibleFrame {
+                let origin = Self.onScreen(window.frame, visible: visible)
+                if origin != window.frame.origin { window.setFrameOrigin(origin) }
+            }
+        }
+        requestResize(settle: true)
+    }
+
+    /// Where a window that grew goes to be seen whole: up and left as far as
+    /// it takes, its title bar on the screen whatever its size.
+    static func onScreen(_ frame: CGRect, visible: CGRect) -> CGPoint {
+        CGPoint(x: max(visible.minX, min(frame.minX, visible.maxX - frame.width)),
+                y: min(max(frame.minY, visible.minY), visible.maxY - frame.height))
+    }
+
     /// What a window does when its app goes into or out of full screen on
     /// the PC: follow it in, and back out only from a full screen it went
     /// into for the app -- one the user chose stays. Mid-animation, AppKit
@@ -2165,6 +2197,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     /// - Returns: whether the window was pinned, and is not any more.
+    @discardableResult
     static func liftPin(on window: NSWindow) -> Bool {
         guard !window.styleMask.contains(.resizable), !window.styleMask.contains(.fullScreen)
         else { return false }

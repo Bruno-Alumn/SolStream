@@ -43,6 +43,8 @@ long PushFeaturesFrom(const std::string& names) {
             features |= kPushDisplaysChanged;
         } else if (name == "keyboardElsewhere") {
             features |= kPushKeyboardElsewhere;
+        } else if (name == "resized") {
+            features |= kPushResized;
         }
         if (end == std::string::npos) {
             break;

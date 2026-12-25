@@ -76,6 +76,7 @@
 #include "follow.h"
 #include "foreground.h"
 #include "full_screen.h"
+#include "own_size.h"
 #include "keyboard_holder.h"
 #include "mouse_fence.h"
 #include "occlusion.h"
@@ -2285,6 +2286,8 @@ struct WindowLock {
     bool geometry_locked = false;  // the watcher holds this one in place
     /// Whether the application has gone full screen; see full_screen.h.
     solstream::FullScreenWatch full_screen;
+    /// Whether it changes its size itself; see own_size.h.
+    solstream::OwnSizeWatch own_size;
     bool active = false;           // the agent owes this window a restore
     /// Bumped on every claim, so the watcher can tell that the slot it read a
     /// moment ago is still the same tenancy.
@@ -4515,6 +4518,40 @@ bool WatchFullScreen(int i, HWND window, uint64_t generation) {
     return true;
 }
 
+/// Take over the size a fixed-size window in slot `i` gave itself, and tell the
+/// Mac, whose window follows. True while the window is to be left alone. Only
+/// for a Mac that understands: for any other it is put back, as it always was.
+bool WatchOwnSize(int i, HWND window, uint64_t generation, const RECT& now) {
+    if ((InterlockedCompareExchange(&g_push_features, 0, 0) & solstream::kPushResized) == 0) {
+        return false;
+    }
+    solstream::OwnSize change = solstream::OwnSize::None;
+    EnterCriticalSection(&g_lock_cs);
+    WindowLock& lock = g_locks[i];
+    if (lock.active && lock.window == window && lock.generation == generation
+        && lock.geometry_locked && !lock.placing) {
+        change = solstream::NextOwnSize(lock.own_size, now, lock.desired);
+        if (change == solstream::OwnSize::Taken) {
+            // Where the Mac put it, at its new size; moved back there, should
+            // it have moved as well, at the next look.
+            const SIZE size = solstream::SizeOf(now);
+            lock.desired.right = lock.desired.left + size.cx;
+            lock.desired.bottom = lock.desired.top + size.cy;
+        }
+    }
+    LeaveCriticalSection(&g_lock_cs);
+    if (change == solstream::OwnSize::Taken) {
+        const SIZE size = solstream::SizeOf(now);
+        Log("[watcher] window %llu made itself %ldx%ld", (unsigned long long) IdFromWindow(window),
+            size.cx, size.cy);
+        PushFeature(solstream::kPushResized,
+                    "{\"type\":\"resized\",\"id\":" + std::to_string(IdFromWindow(window))
+                        + ",\"w\":" + std::to_string(size.cx)
+                        + ",\"h\":" + std::to_string(size.cy) + "}");
+    }
+    return change != solstream::OwnSize::None;
+}
+
 /// The window the watcher is moving right now, under g_lock_cs; null between
 /// moves. Its moves take several calls into another process, and a restore
 /// landing between two of them was undone by the next, leaving a window that
@@ -4593,6 +4630,9 @@ DWORD WINAPI WatcherProc(LPVOID) {
             const RECT now = ClientAreaInScreen(window);
             if (!zoomed && now.left == desired.left && now.top == desired.top
                 && now.right == desired.right && now.bottom == desired.bottom) {
+                continue;
+            }
+            if (!zoomed && WatchOwnSize(i, window, generation, now)) {
                 continue;
             }
             // Last look before moving anything. Everything above this line took
@@ -6431,6 +6471,7 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // each measure its border from where the other left it.
         EnterCriticalSection(&g_lock_cs);
         g_locks[slot].placing = true;
+        g_locks[slot].own_size = {fixed_size, {}};
         LeaveCriticalSection(&g_lock_cs);
         struct DonePlacing {
             int slot;
@@ -9003,11 +9044,16 @@ int wmain(int argc, wchar_t** argv) {
             break;
         }
         const int error = WSAGetLastError();
-        // Started by the last copy's crash: its port can take a while to come
-        // free -- a connection it had to a Mac lingers -- so keep trying it.
-        if (after_crash != 0 && (error == WSAEADDRINUSE || error == WSAEACCES)) {
+        // The last copy's port can take a while to come free -- a connection it
+        // had to a Mac lingers -- so keep trying it. After a crash, and as the
+        // logon task starts this one: setup stops the copy running and starts
+        // the new one at once, which found the port taken, left again, and the
+        // PC had no SolStream until the next logon. Less long there, as it may
+        // be another user's; and with somebody waiting to be told so, not at all.
+        if (attempt < solstream::PortPatience(after_crash != 0, start_hidden)
+            && (error == WSAEADDRINUSE || error == WSAEACCES)) {
             if (attempt == 0) {
-                Log("[agent] port %u is still held by the copy that crashed; waiting",
+                Log("[agent] port %u is still held, perhaps by the copy that ran before; waiting",
                     port);
             }
             Sleep(1000);

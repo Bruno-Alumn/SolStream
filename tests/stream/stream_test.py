@@ -594,6 +594,9 @@ def minimised(control, window):
         control.ask({"cmd": "lock", "on": 0, **this}, "locked")
 
 
+# The C# compiler every Windows has.
+CSC = pathlib.Path(os.environ.get("SystemRoot", ""), "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+
 # One window at most, as a music player or a chat has it, and its title what it
 # shows: started again, it brings that window forward and ends.
 PLAYER = """
@@ -629,8 +632,7 @@ class Studio : Form {
 def open_again(control):
     """An app whose title doesn't name it is known by its program, and opened again."""
     print("An app open already", flush=True)
-    compiler = pathlib.Path(os.environ["SystemRoot"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
-    if not compiler.exists():
+    if not CSC.exists():
         print("  skipped: nothing here to build one with", flush=True)
         return
 
@@ -642,7 +644,7 @@ def open_again(control):
         source = pathlib.Path(folder, name + ".cs")
         program = pathlib.Path(folder, f"SolStreamTest{name}.exe")
         source.write_text(code)
-        subprocess.run([str(compiler), "/nologo", "/target:winexe", f"/out:{program}",
+        subprocess.run([str(CSC), "/nologo", "/target:winexe", f"/out:{program}",
                         "/r:System.Windows.Forms.dll", str(source)], check=True)
         subprocess.run(["powershell", "-NoProfile", "-Command",
                         "$l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); "
@@ -760,6 +762,78 @@ def another_size():
                 and user32.ChangeDisplaySettingsW(ctypes.byref(mode), 0) == 0:
             return mode.width, mode.height
     return None
+
+
+# A dialog that can't be resized, and shows its details after a while.
+DIALOG = """
+using System; using System.Drawing; using System.Windows.Forms;
+class Dialog : Form {
+    [STAThread] static void Main() {
+        var dialog = new Dialog { Text = "Details", FormBorderStyle = FormBorderStyle.FixedSingle,
+                                  MaximizeBox = false, ClientSize = new Size(400, 200) };
+        var timer = new Timer { Interval = 6000 };
+        timer.Tick += (s, e) => { timer.Stop(); dialog.ClientSize = new Size(400, 500); };
+        dialog.Shown += (s, e) => timer.Start();
+        Application.Run(dialog);
+    }
+}
+"""
+
+
+def own_size(address, token):
+    """A fixed-size window that changes its size: a Mac is told, an older one's is put back."""
+    print("A window that changes its own size", flush=True)
+    if not CSC.exists():
+        print("  skipped: nothing here to build one with", flush=True)
+        return
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        source, program = pathlib.Path(folder, "dialog.cs"), pathlib.Path(folder, "Dialog.exe")
+        source.write_text(DIALOG)
+        subprocess.run([str(CSC), "/nologo", "/target:winexe", f"/out:{program}",
+                        "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", str(source)],
+                       check=True)
+        for pushes in ("title resized", "title"):
+            listed = "resized" in pushes
+            control = Control(address, token)
+            check(control.authenticate(pushes=pushes).get("ok"), f"pairs, listing {pushes!r}")
+            process = subprocess.Popen([str(program)])
+            try:
+                deadline, window = time.monotonic() + 5, None
+                while window is None and time.monotonic() < deadline:
+                    window = next((w for w in control.ask({"cmd": "windows"}, "windows")["windows"]
+                                   if w["title"] == "Details"), None)
+                    time.sleep(0.2)
+                check(window, "it is listed")
+                place = {"cmd": "place", "id": window["id"], "x": 30, "y": 40, "w": 640, "h": 480}
+                placed = control.ask(place, "placed")
+                size = (placed["w"], placed["h"])
+                check(placed.get("resizable") is False and size == (window["w"], window["h"]),
+                      f"placed, it keeps its size: {size}")
+                control.ask({"cmd": "lock", "on": 1, "id": window["id"]}, "locked")
+                told, deadline = [], time.monotonic() + 9
+                control.socket.settimeout(0.5)
+                while time.monotonic() < deadline:
+                    try:
+                        told.append(control.read())
+                    except TimeoutError:
+                        pass
+                control.socket.settimeout(20)
+                told = [(p["w"], p["h"]) for p in told if p.get("type") == "resized"]
+                now = next(w for w in control.ask({"cmd": "windows"}, "windows")["windows"]
+                           if w["id"] == window["id"])
+                at = (now["x"], now["y"], now["w"], now["h"])
+                if listed:
+                    check(len(told) == 1 and told[0][0] == size[0] and told[0][1] > size[1] * 2,
+                          f"the Mac is told its new size, once: {told}")
+                    check(at == (30, 40, *told[0]), f"it keeps it, where it was put: {at}")
+                    placed = control.ask({**place, "w": told[0][0], "h": told[0][1]}, "placed")
+                    check((placed["w"], placed["h"]) == told[0], "and placed again it still does")
+                else:
+                    check(told == [] and at == (30, 40, *size), f"put back, and nothing said: {at}")
+            finally:
+                process.kill()
+                control.close()
+            time.sleep(1)
 
 
 def displays_change(address, token):
@@ -966,6 +1040,7 @@ def test(host_exe, address, token, artifacts, target):
     open_again(control)
     control.close()
     time.sleep(1)
+    own_size(address, token)
     displays_change(address, token)
 
 

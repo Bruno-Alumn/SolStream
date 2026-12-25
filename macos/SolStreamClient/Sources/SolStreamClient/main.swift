@@ -1838,6 +1838,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.appWindows.first { $0.remoteWindowID == id }?.hostFullScreenChanged(on)
         }
 
+        agent.onResized = { [weak self] id, size in
+            self?.appWindows.first { $0.remoteWindowID == id }?.hostResizedItself(to: size)
+        }
+
         agent.onDisplaysChanged = { [weak self, weak agent] in
             guard let self, let agent else { return }
             self.checkDisplay(host: host, agent: agent)

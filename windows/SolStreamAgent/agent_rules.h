@@ -35,6 +35,14 @@ inline std::string ListenAddress(bool installed, bool bind_given, const std::str
     return installed && !bind_given ? std::string("0.0.0.0") : address;
 }
 
+/// How many tries, a second apart, a host that finds its port taken gives the
+/// one before it to let go: after a crash, when that was this program; started
+/// for the tray, as setup starts the copy it has just put in place, when it
+/// probably was; and none when a person started it, who is told instead.
+inline int PortPatience(bool after_crash, bool start_hidden) {
+    return after_crash ? 150 : start_hidden ? 30 : 0;
+}
+
 /// Whether the host answers a discovery question, given the address it
 /// listens on and the local address a reply to the asker would leave from
 /// (empty when Windows would not say). Both dotted IPv4.

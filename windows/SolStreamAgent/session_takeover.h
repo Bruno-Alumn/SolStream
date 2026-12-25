@@ -74,6 +74,9 @@ constexpr long kPushDisplaysChanged = 128;
 /// app's has the keyboard on the PC, so what is typed at the Mac goes there --
 /// or "" once it does not. See keyboard_holder.h.
 constexpr long kPushKeyboardElsewhere = 256;
+/// {"type":"resized","id":…,"w":…,"h":…}: a streamed window that can't be
+/// resized changed its size itself, to that client area. See own_size.h.
+constexpr long kPushResized = 512;
 
 /// The bits for the auth line's "pushes": names separated by spaces or
 /// commas; unknown names are ignored. Nothing for a Mac that sent none.
