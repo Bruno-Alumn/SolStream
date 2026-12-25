@@ -1,0 +1,72 @@
+// keyboard_holder.h — when to tell the Mac that its typing goes elsewhere.
+//
+// The host puts keystrokes into whatever window has the keyboard on the PC. A
+// window that takes it from the streamed one gets everything typed at the Mac,
+// while the picture goes on looking right. The host knew, and only its log
+// said so.
+//
+// Header-only and with nothing to call, so the test program can check it.
+
+#pragma once
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include <windows.h>
+
+#include <string>
+
+namespace solstream {
+
+/// What the Mac has been told, and how long the current answer has held.
+/// Watcher thread only.
+struct KeyboardHolder {
+    HWND said = nullptr;       // what this Mac was told; null for "nobody else"
+    HWND candidate = nullptr;  // what the last look saw
+    int stable_ticks = 0;
+    /// The connection it was said on: another Mac, or the same one back, has
+    /// been told nothing.
+    LONG session = 0;
+};
+
+/// Take one tick's answer: the window that has the keyboard and is not the
+/// streamed app's, or null. True while the Mac should be told `candidate`;
+/// the caller sets `said` once it has been, so that one not sent is tried
+/// again.
+///
+/// A window that takes it has to keep it for about a second (the watcher looks
+/// every 120 ms): opening an app, Alt+Tab and the Start menu all pass it
+/// through other windows. Given back is said at once.
+inline bool NextKeyboardHolder(KeyboardHolder& state, LONG session, HWND other) {
+    if (state.session != session) {
+        state = KeyboardHolder{};
+        state.session = session;
+    }
+    if (other == state.candidate) {
+        if (state.stable_ticks < 100) {
+            ++state.stable_ticks;
+        }
+    } else {
+        state.candidate = other;
+        state.stable_ticks = 0;
+    }
+    return other != state.said && (other == nullptr || state.stable_ticks >= 8);
+}
+
+/// Windows' own places that hold the keyboard, in words: their windows have no
+/// title, or one nobody has seen. Empty for any other.
+inline std::string ShellPlace(const std::string& cls) {
+    if (cls == "Progman" || cls == "WorkerW") {
+        return "the desktop";
+    }
+    if (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") {
+        return "the taskbar";
+    }
+    if (cls.rfind("Shell_System", 0) == 0) {
+        return "a Windows dialog";
+    }
+    return {};
+}
+
+}  // namespace solstream

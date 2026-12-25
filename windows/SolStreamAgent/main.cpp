@@ -75,6 +75,7 @@
 #include "follow.h"
 #include "foreground.h"
 #include "full_screen.h"
+#include "keyboard_holder.h"
 #include "mouse_fence.h"
 #include "occlusion.h"
 #include "agent_rules.h"
@@ -4078,6 +4079,113 @@ void ReportForegroundThief() {
         title.empty() ? "(untitled)" : title.c_str(), cls.empty() ? "?" : cls.c_str());
 }
 
+/// The name a person knows a window's app by, for the Mac: "Firefox", from the
+/// description in its program file. Not the window's title, which for a
+/// browser is the page. A program that says nothing about itself goes by its
+/// file name, and a window whose process cannot be read by its title.
+std::string AppNameForMac(HWND window) {
+    const std::string cls = WindowClassForLog(window);
+    std::string name = solstream::ShellPlace(cls);
+    if (!name.empty()) {
+        return name;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    wchar_t path[MAX_PATH] = {};
+    if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        DWORD length = MAX_PATH;
+        if (!QueryFullProcessImageNameW(process, 0, path, &length)) {
+            path[0] = 0;
+        }
+        CloseHandle(process);
+    }
+    const wchar_t* slash = wcsrchr(path, L'\\');
+    std::wstring file = slash ? slash + 1 : path;
+    // One process that holds the windows of every Store app: the title is the
+    // app's name.
+    if (!file.empty() && _wcsicmp(file.c_str(), L"ApplicationFrameHost.exe") != 0) {
+        if (_wcsicmp(file.c_str(), L"StartMenuExperienceHost.exe") == 0
+            || _wcsicmp(file.c_str(), L"SearchHost.exe") == 0) {
+            return "the Start menu";
+        }
+        // System.FileDescription, spelled out for the reason above
+        // kAppUserModelIdKey.
+        static constexpr PROPERTYKEY kFileDescription = {
+            {0x0CEF7D53, 0xFA64, 0x11D1, {0xA2, 0x03, 0x00, 0x00, 0xF8, 0x1F, 0xED, 0xEE}}, 3};
+        const HRESULT com =
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        IShellItem2* item = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(&item))) && item) {
+            wchar_t* described = nullptr;
+            if (SUCCEEDED(item->GetString(kFileDescription, &described)) && described) {
+                name = ToUtf8(described);
+            }
+            CoTaskMemFree(described);
+            item->Release();
+        }
+        if (SUCCEEDED(com)) {
+            CoUninitialize();
+        }
+        if (name.empty()) {
+            const size_t dot = file.rfind(L'.');
+            name = ToUtf8(dot == std::wstring::npos ? file : file.substr(0, dot));
+        }
+    }
+    if (name.empty()) {
+        name = WindowTitleForLog(window);
+    }
+    return name.empty() ? "another window" : name;
+}
+
+/// Whether what is typed into `window` is still typed into the streamed app:
+/// it is a streamed window, belongs to one, or is another of its process's.
+/// The desktop and the taskbar are Explorer's, and typing there is lost
+/// whichever Explorer window is streamed.
+bool KeyboardStaysWithStream(HWND window) {
+    if (HeldWindow(window, nullptr) || HeldWindow(GetAncestor(window, GA_ROOTOWNER), nullptr)) {
+        return true;
+    }
+    if (!solstream::ShellPlace(WindowClassForLog(window)).empty()) {
+        return false;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    bool same = false;
+    EnterCriticalSection(&g_lock_cs);
+    for (int i = 0; i < kMaxLocks; ++i) {
+        same = same || (pid != 0 && g_locks[i].active && g_locks[i].pid == pid);
+    }
+    LeaveCriticalSection(&g_lock_cs);
+    return same;
+}
+
+/// Tell the Mac when its typing goes to another app on this PC, and when it no
+/// longer does. ReportForegroundThief puts every change in the log; this is
+/// for the person typing, so it waits until the change has lasted.
+void ReportKeyboardElsewhere() {
+    static solstream::KeyboardHolder state;
+    bool streaming = false;
+    HWND front = GetForegroundWindow();
+    HeldWindow(front, &streaming);
+    // Nobody has it for a moment while it changes hands, and on the lock
+    // screen or a UAC prompt, which `inputBlocked` tells: what was said stands.
+    if (streaming && !front) {
+        return;
+    }
+    HWND other = streaming && !KeyboardStaysWithStream(front) ? front : nullptr;
+    const LONG session = InterlockedCompareExchange(&g_cursor_generation, 0, 0);
+    if (!solstream::NextKeyboardHolder(state, session, other)
+        || (InterlockedCompareExchange(&g_push_features, 0, 0)
+            & solstream::kPushKeyboardElsewhere) == 0) {
+        return;
+    }
+    const std::string by = other ? AppNameForMac(other) : std::string();
+    if (PushLine("{\"type\":\"keyboardElsewhere\",\"by\":\"" + JsonEscape(by) + "\"}",
+                 session, solstream::kPushKeyboardElsewhere)) {
+        state.said = other;
+    }
+}
+
 /// Say which window would receive a click at the pointer.
 ///
 /// Diagnostic. Keystrokes go to whatever holds the FOCUS, but clicks go to
@@ -4338,6 +4446,7 @@ DWORD WINAPI WatcherProc(LPVOID) {
         }
         // Each of these returns at once when nothing is held.
         ReportForegroundThief();
+        ReportKeyboardElsewhere();
         ReportPointerTarget();
         ReportOcclusion();
         UpdateMouseFence(holding);

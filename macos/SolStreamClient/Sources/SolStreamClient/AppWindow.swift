@@ -593,7 +593,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             // One window fewer that may be seen: the frame rate is asked again.
             self.onShownChange?()
         }
-        owned.onKeyboardChange = { [weak self] in self?.onKeyboardChange?() }
+        owned.onKeyboardChange = { [weak self] in self?.keyboardChanged() }
         owned.onShownChange = { [weak self] in self?.onShownChange?() }
         ownedWindows.append(owned)
         if let shape = lastCursor {
@@ -1433,7 +1433,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             guard let request else { return }
             self?.inputCapture?.focusSettled(request)
         }
-        onKeyboardChange?()
+        keyboardChanged()
     }
 
     /// The stats line reports whichever window is actually taking input.
@@ -1483,7 +1483,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         metalView?.dropComposition()
         inputCapture?.disableCapture()
-        onKeyboardChange?()
+        keyboardChanged()
     }
 
     /// The session under this window has started: anything the keyboard sent
@@ -2150,13 +2150,66 @@ final class AppWindow: NSObject, NSWindowDelegate {
         applySubtitle()
     }
 
+    /// Another app on the PC has the keyboard there, so what is typed here
+    /// goes to it; nil once none does.
+    func setKeyboardElsewhere(_ app: String?) {
+        keyboardElsewhere = app?.isEmpty == false ? app : nil
+        applyKeyboardElsewhere()
+    }
+
+    /// This window, or a dialog of it, took or lost the keyboard on the Mac.
+    /// Taking it asks the PC for the keyboard as well, so what the PC said
+    /// before is left unsaid until it has had the time to answer.
+    private func keyboardChanged() {
+        keyboardAskedFor?.cancel()
+        let settled = DispatchWorkItem { [weak self] in
+            self?.keyboardAskedFor = nil
+            self?.applyKeyboardElsewhere()
+        }
+        keyboardAskedFor = settled
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.keyboardSettles, execute: settled)
+        applyKeyboardElsewhere()
+        onKeyboardChange?()
+    }
+
+    /// Said only in the window being typed in: with the keyboard on the Mac
+    /// somewhere else, what has it on the PC is nobody's trouble.
+    private func applyKeyboardElsewhere() {
+        guard !isClosing else { return }
+        let now = Self.typingGoesTo(keyboardElsewhere, hasKeyboard: hasKeyboard,
+                                    askedFor: keyboardAskedFor != nil)
+        guard now != typingGoesTo else { return }
+        typingGoesTo = now
+        applySubtitle()
+        guard let now else { return }
+        Log.info("[input] typing goes to another app on the PC")
+        // Not over the reason nothing at all gets there.
+        if inputBlocked == nil { tell(Self.typingNote(now)) }
+    }
+
+    static func typingGoesTo(_ app: String?, hasKeyboard: Bool, askedFor: Bool) -> String? {
+        hasKeyboard && !askedFor ? app : nil
+    }
+
+    static func typingNote(_ app: String) -> String {
+        "What you type goes to \(app) on the PC. Click in this window to type here again."
+    }
+
+    /// Longer than the PC takes to bring a window forward and say so.
+    private static let keyboardSettles: TimeInterval = 1.5
+
     private var occludedBy: String?
     private var inputBlocked: String?
+    /// What the PC last said, and what of it this window shows.
+    private var keyboardElsewhere: String?
+    private var typingGoesTo: String?
+    private var keyboardAskedFor: DispatchWorkItem?
 
     private func applySubtitle() {
         // Not "in front" while a dialog is shown over it: what covers the
         // picture on the PC is, most likely, that dialog, there to be seen.
         window?.subtitle = Self.subtitle(inputBlocked: inputBlocked, offScreen: offScreen.said,
+                                         typingGoesTo: typingGoesTo,
                                          occludedBy: ownedWindows.isEmpty ? occludedBy : nil)
     }
 
@@ -2166,11 +2219,14 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// blocked first: it is why nothing works, where a window in front only
     /// covers part of the picture. Minimised or hidden before in front: a host
     /// from before it knew the difference names the desktop, "Program Manager",
-    /// as covering a window that is not there.
+    /// as covering a window that is not there. Typing that goes to another app
+    /// before in front: most often it is the same app, and this is the worse
+    /// half of it.
     static func subtitle(inputBlocked: String?, offScreen: OffScreenWatch.Reason?,
-                         occludedBy: String?) -> String {
+                         typingGoesTo: String? = nil, occludedBy: String?) -> String {
         if let inputBlocked, !inputBlocked.isEmpty { return "⚠ \(inputBlocked)" }
         if let offScreen { return "⚠ \(offScreen.words)" }
+        if let typingGoesTo, !typingGoesTo.isEmpty { return "⚠ Typing goes to \(typingGoesTo)" }
         if let occludedBy, !occludedBy.isEmpty { return "⚠ \(occludedBy) in front" }
         return ""
     }

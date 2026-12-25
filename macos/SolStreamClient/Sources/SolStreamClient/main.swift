@@ -1026,9 +1026,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             inputBlockedShown = false
             inputBlockedShort = nil
             appWindows.forEach { $0.setInputBlocked(nil) }
+            keyboardElsewhere(nil)
         }
         agent.onInputBlocked = { [weak self] reason, app in self?.inputBlocked(reason, app: app) }
-        agent.onPushesReset = { [weak self] in self?.inputBlockedReset() }
+        agent.onKeyboardElsewhere = { [weak self] in self?.keyboardElsewhere($0) }
+        agent.onPushesReset = { [weak self] in
+            self?.inputBlockedReset()
+            self?.keyboardElsewhere(nil)
+        }
         agent.onFileOffer = { [weak self, weak agent] id, name, size in
             guard let self, let agent else { return }
             self.receiveFile(FileReceiver.Offer(id: id, name: name, size: size), from: agent)
@@ -1815,6 +1820,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         agent.onOpenLink = { [weak self] in self?.openLinkFromPC($0) }
         agent.onInputBlocked = { [weak self] reason, app in self?.inputBlocked(reason, app: app) }
+        agent.onKeyboardElsewhere = { [weak self] in self?.keyboardElsewhere($0) }
         agent.onFileOffer = { [weak self, weak agent] id, name, size in
             guard let self, let agent else { return }
             self.receiveFile(FileReceiver.Offer(id: id, name: name, size: size), from: agent)
@@ -2097,6 +2103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         appWindow.show(after: previous, whenPlaced: whenPlaced, quietly: quietly)
         appWindow.setInputBlocked(inputBlockedShort)
+        appWindow.setKeyboardElsewhere(keyboardElsewhereNow)
         if let note = inputBlockedNow {
             appWindow.tell(note)
             inputBlockedShown = true
@@ -4046,6 +4053,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// second, and this keeps a program on the PC from opening tab after tab
     /// here. The first held back is said in the stream window.
     private var linkLimit = LinkRateLimit()
+
+    /// The app on the PC that gets what is typed here instead of the streamed
+    /// one, kept for a window opened while it lasts. Each window shows it while
+    /// it is the one being typed in.
+    private var keyboardElsewhereNow: String?
+
+    func keyboardElsewhere(_ app: String?) {
+        keyboardElsewhereNow = app
+        appWindows.forEach { $0.setKeyboardElsewhere(app) }
+    }
 
     /// What the PC last said blocks its input, kept so a stream window opened
     /// while it lasts says it too. Nil when nothing is in the way.

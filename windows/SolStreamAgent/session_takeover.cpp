@@ -41,6 +41,8 @@ long PushFeaturesFrom(const std::string& names) {
             features |= kPushWindowOpened;
         } else if (name == "displaysChanged") {
             features |= kPushDisplaysChanged;
+        } else if (name == "keyboardElsewhere") {
+            features |= kPushKeyboardElsewhere;
         }
         if (end == std::string::npos) {
             break;

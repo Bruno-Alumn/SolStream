@@ -70,6 +70,10 @@ constexpr long kPushWindowOpened = 64;
 /// {"type":"displaysChanged"}: a display moved, changed size, came or went.
 /// The Mac asks for `displays` and sees whether its own is where it was.
 constexpr long kPushDisplaysChanged = 128;
+/// {"type":"keyboardElsewhere","by":…}: a window that is not the streamed
+/// app's has the keyboard on the PC, so what is typed at the Mac goes there --
+/// or "" once it does not. See keyboard_holder.h.
+constexpr long kPushKeyboardElsewhere = 256;
 
 /// The bits for the auth line's "pushes": names separated by spaces or
 /// commas; unknown names are ignored. Nothing for a Mac that sent none.

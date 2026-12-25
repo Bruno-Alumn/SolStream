@@ -397,6 +397,9 @@ public final class AgentConnection {
     /// The PC said its input is blocked -- "secureDesktop", "screenSaver" or
     /// "elevated", with the app's name -- or nil once it is not. Main queue.
     public var onInputBlocked: ((String?, String?) -> Void)?
+    /// Another app on the PC has the keyboard, by name, so typing here goes to
+    /// it -- or nil once the streamed app has it again. Main queue.
+    public var onKeyboardElsewhere: ((String?) -> Void)?
     /// The socket came back after being lost. What a push said before it is
     /// stale: the host sends a state only when it changes, and after a login
     /// only what is true now -- so a block that cleared while the Mac was
@@ -3515,6 +3518,14 @@ public final class AgentConnection {
                 self?.onInputBlocked?(reason.isEmpty ? nil : reason, app)
             }
             return
+        case "keyboardElsewhere":
+            // Unsolicited, sent only to a Mac that listed it: which other app
+            // on the PC gets what is typed here, or "" once none does.
+            let by = message["by"] as? String ?? ""
+            DispatchQueue.main.async { [weak self] in
+                self?.onKeyboardElsewhere?(by.isEmpty ? nil : by)
+            }
+            return
         case "fullScreen":
             // Unsolicited, sent only to a Mac that listed it among the pushes
             // it understands.
@@ -3654,12 +3665,14 @@ public final class AgentConnection {
     static let skippablePushes: Set<String> = ["cursor", "closed", "occluded", "windowsChanged",
                                                "title", "attention", "openURL",
                                                "fileOffer", "fullScreen", "inputBlocked",
-                                               "windowOpened", "displaysChanged"]
+                                               "windowOpened", "displaysChanged",
+                                               "keyboardElsewhere"]
 
     /// Said in the auth line; see the host's PushFeaturesFrom. Every push
     /// newer than the original set is named here once this Mac handles it.
     static let understoodPushes =
         "title attention openURL fileOffer fullScreen inputBlocked windowOpened displaysChanged"
+        + " keyboardElsewhere"
 
     /// A `windowOpened` push, read; nil when it lacks an id or the window it
     /// goes with. A missing place or title reads as zero or empty.

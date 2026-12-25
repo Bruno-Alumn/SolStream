@@ -85,6 +85,7 @@
 #include "media/keys.h"
 #include "media/pointer_math.h"
 #include "mouse_fence.h"
+#include "keyboard_holder.h"
 #include "occlusion.h"
 #include "agent_rules.h"
 #include "tailscale.h"
@@ -1988,6 +1989,7 @@ void TestPushFeatures() {
           == (kPushTitle | kPushFullScreen | kPushInputBlocked | kPushWindowOpened));
     CHECK(PushFeaturesFrom("windowopened") == 0);
     CHECK(PushFeaturesFrom("title displaysChanged") == (kPushTitle | kPushDisplaysChanged));
+    CHECK(PushFeaturesFrom("keyboardElsewhere title") == (kPushKeyboardElsewhere | kPushTitle));
     // The list itself is a reply, and is never pushed by that name.
     CHECK(PushFeaturesFrom("displays") == 0);
 }
@@ -6785,6 +6787,52 @@ void TestOcclusion() {
     CHECK(said(fresh, nullptr, 50) == 0 && said(fresh, nullptr, 50) == 0);
 }
 
+/// A window that takes the keyboard is said once it has kept it, taken back at
+/// once, and said again to a Mac that has just connected.
+void TestKeyboardHolder() {
+    const HWND thief = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x100));
+    const HWND other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x200));
+    // How many of the next ticks send something, each one that does arriving.
+    const auto sent = [](KeyboardHolder& state, LONG session, HWND holder, int ticks) {
+        int count = 0;
+        for (int i = 0; i < ticks; ++i) {
+            if (NextKeyboardHolder(state, session, holder)) {
+                state.said = state.candidate;
+                ++count;
+            }
+        }
+        return count;
+    };
+    KeyboardHolder state;
+    CHECK(sent(state, 1, nullptr, 50) == 0);
+    // Passing through, on the way to an app that is opening.
+    CHECK(sent(state, 1, thief, 8) == 0);
+    CHECK(sent(state, 1, other, 8) == 0);
+    CHECK(sent(state, 1, nullptr, 5) == 0);
+    // Kept.
+    CHECK(sent(state, 1, thief, 50) == 1 && state.said == thief);
+    // From one to the next, and back.
+    CHECK(sent(state, 1, other, 50) == 1 && state.said == other);
+    CHECK(sent(state, 1, nullptr, 1) == 1 && state.said == nullptr);
+    CHECK(sent(state, 1, nullptr, 50) == 0);
+    // Another connection has been told nothing.
+    CHECK(sent(state, 1, thief, 50) == 1);
+    CHECK(sent(state, 2, thief, 50) == 1);
+    CHECK(sent(state, 3, nullptr, 50) == 0);
+    // Not sent, so still news.
+    KeyboardHolder unsent;
+    int due = 0;
+    for (int i = 0; i < 12; ++i) {
+        due += NextKeyboardHolder(unsent, 1, thief) ? 1 : 0;
+    }
+    CHECK(due == 4);
+
+    CHECK(ShellPlace("Progman") == "the desktop");
+    CHECK(ShellPlace("Shell_TrayWnd") == "the taskbar");
+    CHECK(ShellPlace("Shell_SystemDialog") == "a Windows dialog");
+    CHECK(ShellPlace("MozillaWindowClass").empty());
+}
+
 void TestFullScreen() {
     using namespace solstream;
     const RECT monitor{0, 0, 3024, 1964};
@@ -7149,6 +7197,7 @@ int wmain(int argc, wchar_t** argv) {
     TestDisplayMode();
     TestFullScreen();
     TestOcclusion();
+    TestKeyboardHolder();
     TestResampler();
     TestAudioTree();
     TestDownmix();
