@@ -846,8 +846,12 @@ root.mainloop()
 
 
 def titles(address, token):
-    """What a window is called now is told as it is streamed, and every change after."""
-    print("A window that changes its title", flush=True)
+    """What a window is called now is told as the stream of it begins.
+
+    Not a rename while it is held: that is heard through the host's window
+    loop, and the host here has none.
+    """
+    print("A window renamed before it is streamed", flush=True)
     process = subprocess.Popen([sys.executable, "-c", TITLED])
     control = Control(address, token)
     try:
@@ -891,13 +895,12 @@ def titles(address, token):
         rename("Report")    # after the list was read, and before it is held
         hold(1)
         told("Report")
-        rename("*Report")
-        told("*Report")
         hold(0)
-        rename("Report")
-        hold(1)
+        hold(1)             # told again: what the last stream knew is not this one's
         told("Report")
-        rename("*Report")   # the last thing the hold before this one was told
+        hold(0)
+        rename("*Report")   # while nothing is held
+        hold(1)
         told("*Report")
         hold(0)
     finally:
