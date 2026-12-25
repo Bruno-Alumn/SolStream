@@ -2321,11 +2321,13 @@ std::vector<uint64_t> g_restoring_windows;
 ULONGLONG g_owed_retry_at = 0;
 int g_owed_retries = 0;
 /// Releases whose windows are still being given back, from the slots' emptying
-/// to the last of them. Same lock.
+/// to the last of them, and when the newest began. Same lock.
 int g_release_passes = 0;
+ULONGLONG g_release_pass_at = 0;
 /// A pass over g_left_behind is under way, at startup or on a retry; one at a
-/// time.
+/// time. And when it began.
 std::atomic<bool> g_owed_pass_running{false};
+std::atomic<ULONGLONG> g_owed_pass_at{0};
 constexpr int kClaimRestoreInProgress = -2;
 uint64_t g_lock_generation = 0;   // guarded by g_lock_cs
 
@@ -4058,9 +4060,12 @@ BOOL CALLBACK StrandedProc(HWND window, LPARAM param) {
 bool RestoreToCome(HWND window) {
     const uint64_t id = IdFromWindow(window);
     EnterCriticalSection(&g_lock_cs);
+    const ULONGLONG now = GetTickCount64();
     const bool to_come = solstream::RestoreToCome(
         g_left_behind, g_restoring_windows, id,
-        g_release_passes > 0 || g_owed_retry_at != 0 || g_owed_pass_running.load());
+        g_owed_retry_at != 0
+            || solstream::PassUnderWay(g_release_passes > 0, g_release_pass_at, now)
+            || solstream::PassUnderWay(g_owed_pass_running.load(), g_owed_pass_at.load(), now));
     LeaveCriticalSection(&g_lock_cs);
     return to_come;
 }
@@ -5171,6 +5176,7 @@ std::vector<WindowLock> TakeSlotsForRestore(HWND window = nullptr) {
     }
     if (!released.empty()) {
         ++g_release_passes;    // until RestoreReleasedSlots, which every caller goes on to
+        g_release_pass_at = GetTickCount64();
     }
     LeaveCriticalSection(&g_lock_cs);
     return released;
@@ -5330,9 +5336,11 @@ void RestoreOwedPass() {
 
 /// One pass, then the next try at whatever it could not give back.
 DWORD WINAPI RestoreOwedProc(LPVOID) {
+    g_owed_pass_at = GetTickCount64();
     RestoreOwedPass();
-    g_owed_pass_running = false;
+    // The retry first, as in RestoreReleasedSlots.
     ScheduleOwedRetry(false);
+    g_owed_pass_running = false;
     return 0;
 }
 
@@ -5350,11 +5358,12 @@ void RetryOwedRestoresIfDue() {
     if (!due || g_owed_pass_running.exchange(true)) {
         return;
     }
+    g_owed_pass_at = GetTickCount64();
     Log("[restore] trying again to give back the windows still owed a restore");
     HANDLE thread = CreateThread(nullptr, 0, RestoreOwedProc, nullptr, 0, nullptr);
     if (!thread) {
-        g_owed_pass_running = false;
         ScheduleOwedRetry(false);
+        g_owed_pass_running = false;
         return;
     }
     CloseHandle(thread);
@@ -5388,13 +5397,14 @@ void RestoreWindowsLeftBehind() {
     EnterCriticalSection(&g_lock_cs);
     g_left_behind = record.windows;
     LeaveCriticalSection(&g_lock_cs);
+    g_owed_pass_at = GetTickCount64();
     g_owed_pass_running = true;
     HANDLE thread = CreateThread(nullptr, 0, RestoreOwedProc, nullptr, 0, nullptr);
     if (!thread) {
         // Still written down, and taken by a session that streams it, or by
         // the watcher's next try.
-        g_owed_pass_running = false;
         ScheduleOwedRetry(false);
+        g_owed_pass_running = false;
         return;
     }
     if (WaitForSingleObject(thread, 5000) == WAIT_TIMEOUT) {

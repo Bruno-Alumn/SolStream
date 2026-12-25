@@ -158,6 +158,14 @@ bool RestoreInProgress(const std::vector<uint64_t>& restoring, uint64_t window);
 bool RestoreToCome(const std::vector<OwedWindow>& owed, const std::vector<uint64_t>& restoring,
                    uint64_t window, bool pending);
 
+/// Whether a pass over windows owed a restore that began at `began` can still be
+/// counted on to reach the ones after the one it is at. It asks each window for
+/// at most half a second, but one that answers and then hangs in the middle of
+/// being put back holds the pass for as long as it hangs, and the windows
+/// waiting behind it are better shown on a monitor than kept out of sight.
+constexpr uint64_t kRestorePassPatienceMs = 10000;
+bool PassUnderWay(bool running, uint64_t began, uint64_t now);
+
 /// How long a `lock` or `topmost` waits for an older restore of the same window
 /// to finish, and how often it looks.
 ///

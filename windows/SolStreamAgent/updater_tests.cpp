@@ -6128,6 +6128,11 @@ void TestLeftBehind() {
     CHECK(RestoreToCome(list, restoring, 3, false));
     FinishRestore(list, restoring, 3, 12, RestoreOutcome::Restored);
     CHECK(!RestoreToCome(list, restoring, 3, true));
+    // Nor for ever: a window can hang while it is put back, and the pass with it.
+    CHECK(PassUnderWay(true, 5000, 5000));
+    CHECK(PassUnderWay(true, 5000, 5000 + kRestorePassPatienceMs - 1));
+    CHECK(!PassUnderWay(true, 5000, 5000 + kRestorePassPatienceMs));
+    CHECK(!PassUnderWay(false, 5000, 5000));
 
     // What is still owed is tried again a few times, further apart each time,
     // and then left until the window is streamed again.
