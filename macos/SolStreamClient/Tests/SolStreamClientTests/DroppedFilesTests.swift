@@ -1,6 +1,8 @@
 import AppKit
+import CryptoKit
 import XCTest
 @testable import AgentChannel
+@testable import MediaSession
 @testable import SolStreamClient
 @testable import VideoDecoder
 
@@ -201,6 +203,53 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertFalse(got.contains { FileManager.default.fileExists(atPath: $0.path) })
     }
 
+    /// A Pages document can be a folder, which only shows once it has come:
+    /// "Getting the file…" stayed over the picture for good after that.
+    func testAPromiseThatTurnsOutAFolderLeavesNoNoteBehind() throws {
+        let keys = MediaKeys(hostToClient: SymmetricKey(size: .bits256),
+                             clientToHost: SymmetricKey(size: .bits256),
+                             fixedHostToClient: Data(count: 6), fixedClientToHost: Data(count: 6),
+                             sessionId: 1, hostAuth: Data(), clientAuth: Data())
+        let session = StreamSession(host: "::1", config: StreamConfig(audio: false),
+                                    session: .init(keys: keys, port: 9, streaming: false,
+                                                   message: nil))
+        // Never connected, and never shown.
+        let window = AppWindow(
+            session: session, agent: AgentConnection(host: "::1", port: 9),
+            remote: RemoteWindow(id: 1, pid: 1, title: "A", className: "A", x: 0, y: 0, width: 800,
+                                 height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+            display: RemoteDisplay(name: "D", adapter: "", x: 0, y: 0, width: 1920, height: 1080,
+                                   isPrimary: true, isCaptured: true),
+            tile: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let promise = WritingPromise(name: "Letter.pages", isFolder: true)
+        XCTAssertTrue(window.filesPromised([promise]))
+        XCTAssertEqual(window.shownNote, AppWindow.fetchingText(1))
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        }
+        wait(5) { window.shownNote?.contains("not folders") == true }
+        XCTAssertTrue(window.shownNote?.contains("not folders") == true, window.shownNote ?? "none")
+        wait(9) { window.shownNote == nil }
+        XCTAssertNil(window.shownNote)
+        XCTAssertFalse(AppWindow.isSendingFiles)
+        let folder = try XCTUnwrap(promise.destination)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /// Quitting before the app they come from has written them.
+    func testQuittingDeletesWhatWasPromised() throws {
+        let promise = WritingPromise(name: "film.mov")
+        let coming = try XCTUnwrap(PromisedFiles([promise], isStopped: { false }))
+        let done = expectation(description: "written")
+        coming.receive { _, _ in done.fulfill() }
+        wait(for: [done], timeout: 5)
+        let folder = try XCTUnwrap(promise.destination)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        PromisedFiles.removeAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
     // MARK: - A second window with no room
 
     func testAWindowWithNoRoomIsSaid() {
@@ -230,7 +279,13 @@ private final class SilentPromise: NSFilePromiseReceiver {
 /// Writes `name`, or fails without one.
 private final class WritingPromise: NSFilePromiseReceiver {
     private let name: String?
-    init(name: String?) { self.name = name; super.init() }
+    private let isFolder: Bool
+    private(set) var destination: URL?
+    init(name: String?, isFolder: Bool = false) {
+        self.name = name
+        self.isFolder = isFolder
+        super.init()
+    }
     required init?(pasteboardPropertyList: Any, ofType type: NSPasteboard.PasteboardType) { nil }
     override var fileNames: [String] { [name ?? "failed.txt"] }
     override var fileTypes: [String] { ["public.plain-text"] }
@@ -238,11 +293,16 @@ private final class WritingPromise: NSFilePromiseReceiver {
                                        options: [AnyHashable: Any] = [:],
                                        operationQueue: OperationQueue,
                                        reader: @escaping (URL, Error?) -> Void) {
-        operationQueue.addOperation { [name] in
+        destination = destinationDir
+        operationQueue.addOperation { [name, isFolder] in
             let url = destinationDir.appendingPathComponent(name ?? "failed.txt")
             guard name != nil else { return reader(url, CocoaError(.fileWriteUnknown)) }
             do {
-                try Data("attachment".utf8).write(to: url)
+                if isFolder {
+                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                } else {
+                    try Data("attachment".utf8).write(to: url)
+                }
                 reader(url, nil)
             } catch { reader(url, error) }
         }

@@ -358,11 +358,36 @@ final class AppWindow: NSObject, NSWindowDelegate {
         return min(scale, room.width / size.width, room.height / size.height)
     }
 
+    /// An enlarged picture's scale, kept from when this window was matched to
+    /// the size the application took, for as long as the window stays at it.
+    /// Worked out again from the smaller window, the picture would be enlarged
+    /// less and the window shrink again, a little more at every answer.
+    struct KeptScale: Equatable {
+        let scale: CGFloat
+        /// What it was enlarged from, the window, and its room on the display.
+        let full: CGFloat, size: CGSize, room: CGSize
+
+        /// The scale still, or nil once the window was resized or moved to
+        /// another screen, or its room is another.
+        func held(full: CGFloat, size: CGSize, room: CGSize) -> CGFloat? {
+            full == self.full && room == self.room && abs(size.width - self.size.width) <= 1
+                && abs(size.height - self.size.height) <= 1 ? scale : nil
+        }
+    }
+
+    private var keptScale: KeptScale?
+
     /// The scale this window, as it is now, shows the PC's picture at.
     private func pictureScale(in window: NSWindow, on screen: NSScreen, room: CGRect) -> CGFloat {
-        Self.fittedScale(pixelsPerPoint(on: screen), size: window.contentView?.bounds.size ?? .zero,
-                         room: CGSize(width: room.width, height: room.height - hiddenStrip),
-                         fills: neighbours().isEmpty || window.styleMask.contains(.fullScreen))
+        let full = pixelsPerPoint(on: screen)
+        let size = window.contentView?.bounds.size ?? .zero
+        let fills = neighbours().isEmpty || window.styleMask.contains(.fullScreen)
+        if fills, let kept = keptScale?.held(full: full, size: size, room: room.size) {
+            return kept
+        }
+        return Self.fittedScale(full, size: size,
+                                room: CGSize(width: room.width, height: room.height - hiddenStrip),
+                                fills: fills)
     }
 
     /// How much of the screen a window may take when it opens. Not a limit on
@@ -845,7 +870,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             applySizeLimits(lastPlacement, achieved: shown, scale: scale)
         }
         setTile(tile)
-        matchWindow(to: shown, scale: pictureScale(in: window, on: screen, room: room))
+        matchWindow(to: shown, scale: pictureScale(in: window, on: screen, room: room), room: room)
     }
 
     // MARK: - Window
@@ -1273,7 +1298,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 // Never under a hand that took an edge again while the answer
                 // was on its way.
                 if matchBack, !stripLearnt, !(self.window?.inLiveResize ?? false) {
-                    self.matchWindow(to: shown, scale: asked)
+                    self.matchWindow(to: shown, scale: asked, room: room)
                 }
                 if visible != achieved {
                     Log.info("[window] host window \(Int(achieved.width))x\(Int(achieved.height))"
@@ -1410,6 +1435,14 @@ final class AppWindow: NSObject, NSWindowDelegate {
         return CGSize(width: max(room.width, 1), height: max(room.height - strip, 1))
     }
 
+    /// The window size for a picture of `pixels`, up to a whole point: one
+    /// down, an enlarged window asked for a pixel less than the application
+    /// had, and one that sizes in steps went down a whole step for it.
+    static func points(for pixels: CGSize, scale: CGFloat) -> CGSize {
+        CGSize(width: (pixels.width / scale - 0.01).rounded(.up),
+               height: (pixels.height / scale - 0.01).rounded(.up))
+    }
+
     /// Make this window exactly as tall and wide as the crop it is showing.
     ///
     /// The video layer scales with .resizeAspect, so any difference in shape
@@ -1418,14 +1451,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// the view it is being measured against. Snapping to what the host achieved
     /// keeps the two in step — including when the host refuses a size, which is
     /// common: applications have minimum sizes and some resize in whole rows.
-    func matchWindow(to achieved: CGRect, scale: CGFloat) {
+    func matchWindow(to achieved: CGRect, scale: CGFloat, room: CGRect) {
         // Not in full screen, nor on the way in or out of it: the window is the
         // display's there, and a size the host could reach -- smaller than the
         // Mac's screen -- left a small window inside a black Space.
         guard let window, scale > 0, !window.styleMask.contains(.fullScreen),
               !fullScreenTransition else { return }
-        let target = NSSize(width: (achieved.width / scale).rounded(),
-                            height: (achieved.height / scale).rounded())
+        let target = Self.points(for: achieved.size, scale: scale)
         let current = window.contentView?.bounds.size ?? .zero
         // A point of slack: rounding between points and pixels must not start a
         // resize war between this window and the host.
@@ -1434,6 +1466,11 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
         isMatchingHostSize = true
         window.setContentSize(target)
+        let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
+        keptScale = scale < full
+            ? KeptScale(scale: scale, full: full, size: window.contentView?.bounds.size ?? target,
+                        room: room.size)
+            : nil
         // Cleared on the next turn, not here: AppKit does not promise to deliver
         // windowDidResize synchronously, and a late one would be read as the user
         // dragging — which sends the size straight back to the host and can leave
@@ -1631,6 +1668,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
             if !self.sendFiles(files, cancellation: cancellation, missing: missing,
                                whenDone: coming.remove) {
                 coming.remove()
+                // Said why; "Getting the file…" must not come back after it.
+                self.holdNote(nil, as: .sending)
             }
         }
         return true
@@ -1976,6 +2015,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     private var noteState = TransferNoteState()
+    /// The note over the picture now, for the tests.
+    var shownNote: String? { noteState.shown }
     private var noteExpiry: DispatchWorkItem?
 
     /// A flashed note is news -- a copy ready to paste, a file refused, a

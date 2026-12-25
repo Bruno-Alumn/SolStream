@@ -24,6 +24,16 @@ final class PromisedFiles {
         guard (try? FileManager.default.createDirectory(at: folder,
                                                         withIntermediateDirectories: true)) != nil
         else { return nil }
+        Self.folders.insert(folder)
+    }
+
+    /// The folders not deleted yet. Main thread only.
+    private static var folders: Set<URL> = []
+
+    /// Quitting in the middle of a drop leaves no copy of it behind.
+    static func removeAll() {
+        folders.forEach { try? FileManager.default.removeItem(at: $0) }
+        folders = []
     }
 
     /// How many are to come, as far as is known: a promise can stand for more
@@ -74,5 +84,6 @@ final class PromisedFiles {
     /// with it, or fails.
     func remove() {
         try? FileManager.default.removeItem(at: folder)
+        Self.folders.remove(folder)
     }
 }

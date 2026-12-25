@@ -660,7 +660,10 @@ def open_again(control):
             link.unlink(missing_ok=True)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        with installed("Player", PLAYER, folder) as (link, launch):
+        # Both there before either is opened: the host reads what is installed
+        # at most every ten seconds.
+        with installed("Player", PLAYER, folder) as (link, launch), \
+                installed("Studio", STUDIO, folder) as (_, launch_studio):
             first, took = launch()
             check(first.get("alive"), f"it opens ({took:.1f} s): {first}")
             listed = {w["id"]: w for w in control.ask({"cmd": "windows"}, "windows")["windows"]}
@@ -670,10 +673,9 @@ def open_again(control):
             again, took = launch()
             check(again.get("id") == first["id"] and took < 10,
                   f"opened again, in front already, it is that window ({took:.1f} s)")
-        with installed("Studio", STUDIO, folder) as (link, launch):
-            first, took = launch()
+            first, took = launch_studio()
             check(first.get("alive"), f"one with a window for each start opens ({took:.1f} s)")
-            again, took = launch()
+            again, took = launch_studio()
             check(again.get("alive") and again.get("id") != first["id"],
                   f"opened again, it is the new window, slow as that is ({took:.1f} s)")
 

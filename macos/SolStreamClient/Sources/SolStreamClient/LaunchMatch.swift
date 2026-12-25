@@ -70,7 +70,7 @@ enum LaunchMatch {
     /// `installed`: Paint 3D's window for Paint.
     static func existing(_ name: String, path: String? = nil, in windows: [RemoteWindow],
                          installed: [RemoteApp] = []) -> RemoteWindow? {
-        if let own = windows.first(where: { isOwn($0, path) }) { return own }
+        if let own = own(name, path, in: windows) { return own }
         let longer = installed.map(\.name).filter {
             normalised($0).hasPrefix(normalised(name) + " ")
         }
@@ -96,7 +96,7 @@ enum LaunchMatch {
     /// wants another window of it, not the one on screen.
     static func afterLaunch(_ name: String, path: String? = nil, in windows: [RemoteWindow],
                             knownPIDs: Set<Int>, streamed: Set<UInt64> = []) -> RemoteWindow? {
-        if let own = windows.first(where: { isOwn($0, path) && !streamed.contains($0.id) }) {
+        if let own = own(name, path, in: windows.filter { !streamed.contains($0.id) }) {
             return own
         }
         let windows = windows.filter { $0.appPath == nil }
@@ -104,6 +104,15 @@ enum LaunchMatch {
         return fresh.first { isConfident(title: $0.title, name: name) }
             ?? fresh.first { mentions(title: $0.title, name: name) }
             ?? existing(name, in: windows.filter { !streamed.contains($0.id) })
+    }
+
+    /// The application's window by the host's word: of several, one whose
+    /// title names it, as a main window's does -- Outlook's inbox, not the
+    /// reminders in front of it -- and else the topmost.
+    private static func own(_ name: String, _ path: String?,
+                            in windows: [RemoteWindow]) -> RemoteWindow? {
+        let own = windows.filter { isOwn($0, path) }
+        return own.first { isConfident(title: $0.title, name: name) } ?? own.first
     }
 
     /// Whether the host says the window is the application's at `path`.

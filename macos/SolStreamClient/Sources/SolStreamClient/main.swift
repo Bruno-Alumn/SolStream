@@ -433,6 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Synchronous: the process is about to exit and the host needs to see
         // us go, or it stays busy for every other client.
         session?.stop()
+        PromisedFiles.removeAll()
         // Last, as it holds the quit for a second or two: an update promised
         // for when the stream closes, which is now. The PC is let go first,
         // not left connected to a Mac that is only unpacking.

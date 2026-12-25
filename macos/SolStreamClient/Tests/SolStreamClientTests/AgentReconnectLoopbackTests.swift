@@ -322,10 +322,11 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         let agent = AgentConnection(host: "::1", port: port)
         defer { agent.disconnect() }
         let answered = expectation(description: "windows answered")
-        var titles: [String]?
+        var titles: [String]?, apps: [String?]?
         agent.connect()
         agent.windows { windows in
             titles = windows.map(\.title)
+            apps = windows.map(\.appPath)
             answered.fulfill()
         }
         wait(for: [answered], timeout: 8)
@@ -333,6 +334,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         let after = try XCTUnwrap(seen.get("afterGreeting") as? [String: Any])
         XCTAssertEqual(after["cmd"] as? String, "windows")
         XCTAssertEqual(titles, ["Notepad"])
+        XCTAssertEqual(apps, [#"C:\Notepad.lnk"#], "whose window it is, as the host says")
     }
 
     /// A PC paired at one address, greeting from another under the same name
@@ -1833,7 +1835,7 @@ private final class ScriptedHost {
     static let displays = #"{"type":"displays","displays":[{"name":"\\\\.\\DISPLAY1","adapter":"x","#
         + #""x":0,"y":0,"w":1920,"h":1080,"primary":true,"captured":true}]}"#
     static let windows = #"{"type":"windows","windows":[{"id":1,"pid":2,"title":"Notepad","#
-        + #""class":"C","x":0,"y":0,"w":10,"h":10}]}"#
+        + #""class":"C","app":"C:\\Notepad.lnk","x":0,"y":0,"w":10,"h":10}]}"#
 
     /// A refusal as the agent words it: as every host has always sent it with
     /// neither argument, with the offer of a takeover, or naming the holder.

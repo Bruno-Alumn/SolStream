@@ -132,6 +132,35 @@ final class CanvasCropTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(asked).height / scale, screen.height, accuracy: 0.5)
     }
 
+    /// An application that sizes in steps takes a little less than was asked,
+    /// and the window follows it. It shrank again at every answer after.
+    func testAFilledWindowStopsShrinkingOnceItFits() {
+        let room = CGSize(width: 3840, height: 2160)
+        var size = CGSize(width: 2400, height: 1400)
+        var kept: AppWindow.KeptScale?
+        var sizes: [CGSize] = []
+        for _ in 0..<5 {
+            let scale = kept?.held(full: 2, size: size, room: room)
+                ?? AppWindow.fittedScale(2, size: size, room: room, fills: true)
+            let taken = CGSize(width: (size.width * scale / 50).rounded(.down) * 50,
+                               height: (size.height * scale / 50).rounded(.down) * 50)
+            size = AppWindow.points(for: taken, scale: scale)
+            kept = .init(scale: scale, full: 2, size: size, room: room)
+            sizes.append(size)
+        }
+        XCTAssertGreaterThan(sizes[0].height, 1360)
+        for later in sizes.dropFirst() {
+            XCTAssertEqual(later.width, sizes[0].width, accuracy: 1)
+            XCTAssertEqual(later.height, sizes[0].height, accuracy: 1)
+        }
+        XCTAssertEqual(AppWindow.points(for: CGSize(width: 1601, height: 1200), scale: 2),
+                       CGSize(width: 801, height: 600), "as ever, not enlarged")
+        // Resized, moved to another screen, or with other room: worked out anew.
+        XCTAssertNil(kept?.held(full: 2, size: CGSize(width: 2000, height: 1400), room: room))
+        XCTAssertNil(kept?.held(full: 1, size: size, room: room))
+        XCTAssertNil(kept?.held(full: 2, size: size, room: CGSize(width: 3840, height: 2000)))
+    }
+
     /// Up to the display's size, and beside other windows, nothing changes.
     func testAWindowThatFitsKeepsItsScale() {
         let display = CGSize(width: 3600, height: 2338)

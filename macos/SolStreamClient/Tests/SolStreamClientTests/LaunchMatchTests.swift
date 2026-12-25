@@ -162,6 +162,17 @@ final class LaunchMatchTests: XCTestCase {
                        AppLink(host: "pc", app: spotify), "remembered by the song")
     }
 
+    /// Outlook's reminders are its own too, and in front of the inbox.
+    func testOfAnAppsWindowsTheOneThatNamesItIsTaken() {
+        let path = #"C:\Start\Outlook.lnk"#
+        let windows = [owned("1 Reminder(s)", by: path, id: 1),
+                       owned("Inbox - me - Outlook", by: path, id: 2)]
+        XCTAssertEqual(LaunchMatch.existing("Outlook", path: path, in: windows)?.id, 2)
+        XCTAssertEqual(LaunchMatch.afterLaunch("Outlook", path: path, in: windows,
+                                               knownPIDs: [100])?.id, 2)
+        XCTAssertEqual(LaunchMatch.existing("Outlook", path: path, in: [windows[0]])?.id, 1)
+    }
+
     func testAWindowTheHostSaysIsAnothersIsNotTaken() {
         let other = owned("Spotify", by: #"C:\Start\Editor.lnk"#)
         XCTAssertNil(LaunchMatch.existing(spotify.name, path: spotify.path, in: [other]))
