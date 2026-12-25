@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 import DesignSystem
+@testable import AgentChannel
 @testable import SolStreamClient
 
 /// The notes over a stream window are sentences, and the last of them says
@@ -39,11 +40,15 @@ final class NoteWrapTests: XCTestCase {
         + "Compress), then drop the .zip."
     /// The longest there is: a send that failed part way, with files across
     /// and others left out.
-    private var couldNotSend: String {
-        "Couldn't send \(AppWindow.shortName("a-very-long-file-name-indeed-2026.final.docx")) "
-            + "to the PC. Check that the PC has room and SolStream there is up to date. "
-            + "The 12 files before it are in Downloads\\SolStream on the PC. "
-            + "12 items were left out too: only files can be sent, not folders."
+    private var couldNotSend: [String] {
+        let name = "a-very-long-file-name-indeed-2026.final.docx"
+        return [
+            AppWindow.sentText(received: 118, onClipboard: true,
+                               failed: [(name, AgentConnection.unreadableOnMac), ("b", nil)], leftOut: 12),
+            AppWindow.sentText(received: 118, onClipboard: false,
+                               failed: [(name, AgentConnection.connectionLostMidUpload)], unsent: 12,
+                               leftOut: 12),
+        ]
     }
 
     func testALongNoteWrapsInsteadOfBeingCut() throws {
@@ -63,7 +68,8 @@ final class NoteWrapTests: XCTestCase {
     /// The window can be 320 points wide; the longest note there is still
     /// all on show.
     func testTheLongestNoteFitsTheNarrowestWindow() throws {
-        for text in [secureDesktop, folders, couldNotSend] {
+        for text in [secureDesktop, folders] + couldNotSend
+            + [AppDelegate.notShown(.noRoom, title: String(repeating: "Wide ", count: 20), fullScreen: true)!] {
             let (_, hint, label) = try lay(text, width: 320)
             XCTAssertLessThanOrEqual(hint.frame.width, 320 - 32 + 0.5)
             XCTAssertGreaterThanOrEqual(label.frame.height, needed(label) - 0.5,
