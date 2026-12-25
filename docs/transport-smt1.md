@@ -243,7 +243,10 @@ lost for good and made whole (the second in the last four bytes of the feedback,
 which were always zero); `resend`, on or off; how many ranges were `asked` for,
 datagrams `sent` again and ranges `refused` over a limit; and `pacer late`, how
 far behind its slot a datagram left at worst. The Mac's line at the end of a
-session has damaged, repaired of asked for again, and keyframe requests.
+session has damaged, repaired of asked for again, and keyframe requests, and
+how often its decoder fell a tenth of a second behind and caught up. Pictures
+that wait for the decoder are dropped for a keyframe only once the oldest has
+waited half a second, or the decoder has been behind for a whole one.
 
 ## The nonce, which is the part that must not be wrong
 

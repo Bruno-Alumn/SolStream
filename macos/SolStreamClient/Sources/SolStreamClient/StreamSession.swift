@@ -391,13 +391,15 @@ final class StreamSession {
     private func enqueueVideo(_ annexB: Data, isIdr: Bool) {
         pendingLock.lock()
         let verdict = pending.push(annexB, isIdr: isIdr)
+        let dropped = pending.lastDropped
         let wake = !draining && pending.hasFrames
         if wake { draining = true }
         pendingLock.unlock()
         if verdict == .droppedBacklog {
             // Fallen too far behind to catch up in order: what waited is gone,
             // so nothing built on it decodes until the next IDR, asked for now.
-            Log.error("[decode] fell \(PendingFrames.maxBacklog) frames behind; waiting for an IDR")
+            Log.error("[decode] fell \(dropped.frames) frames behind, the oldest by "
+                      + "\(Int(dropped.waited * 1000)) ms; waiting for an IDR")
             media.holdUntilKeyframe()
         }
         guard wake else { return }
@@ -539,6 +541,7 @@ final class StreamSession {
         // is decoding finishes before the decoder is shut down below.
         pendingLock.lock()
         pending.stop()
+        let (caughtUp, longestWait) = (pending.timesCaughtUp, pending.longestWait)
         pendingLock.unlock()
         watchdog?.cancel()
         watchdog = nil
@@ -579,12 +582,16 @@ final class StreamSession {
         // Damaged is lost for good; repaired is what would have been, before
         // the host sent lost parts again.
         let counters = mediaCounters
+        // The decoder, when it held pictures up and got through them again.
+        let decoderNote = caughtUp == 0 ? ""
+            : ", decoder behind and caught up \(caughtUp) times, at most by "
+                + "\(Int(longestWait * 1000)) ms"
         Log.info("[session] stopped — \(counters.frames) frames, "
                  + "\(counters.dropped) damaged, \(counters.repaired) repaired of "
                  + "\(counters.askedAgain) asked for again, "
                  + "\(counters.keyframesAsked) keyframe requests, "
                  + "round trip \(counters.latencyMs.map { "\($0) ms" } ?? "unknown"), "
-                 + "\(audioFramesPlayed) audio packets" + pointerNote)
+                 + "\(audioFramesPlayed) audio packets" + decoderNote + pointerNote)
     }
 
     deinit {
