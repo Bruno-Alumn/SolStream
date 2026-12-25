@@ -21,6 +21,7 @@ clipboard, so run it on a machine kept for tests, with no other host running.
 
 import argparse
 import base64
+import contextlib
 import ctypes
 import json
 import os
@@ -610,6 +611,20 @@ class Player : Form {
 }
 """
 
+# A window for each time it is started, the second one slow to come.
+STUDIO = """
+using System; using System.Threading; using System.Windows.Forms;
+class Studio : Form {
+    [STAThread] static void Main() {
+        bool first;
+        using (new Mutex(true, "SolStreamTestStudio", out first)) {
+            if (!first) { Thread.Sleep(7000); }
+            Application.Run(new Studio { Text = "A Scene", Width = 500, Height = 300 });
+        }
+    }
+}
+"""
+
 
 def open_again(control):
     """An app whose title doesn't name it is known by its program, and opened again."""
@@ -618,11 +633,15 @@ def open_again(control):
     if not compiler.exists():
         print("  skipped: nothing here to build one with", flush=True)
         return
-    link = pathlib.Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs",
-                        "SolStream Test Player.lnk")
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        source, program = pathlib.Path(folder, "player.cs"), pathlib.Path(folder, "Player.exe")
-        source.write_text(PLAYER)
+
+    @contextlib.contextmanager
+    def installed(name, code, folder):
+        """The program, with a shortcut in the Start Menu, and a way to open it."""
+        link = pathlib.Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs",
+                            f"SolStream Test {name}.lnk")
+        source = pathlib.Path(folder, name + ".cs")
+        program = pathlib.Path(folder, f"SolStreamTest{name}.exe")
+        source.write_text(code)
         subprocess.run([str(compiler), "/nologo", "/target:winexe", f"/out:{program}",
                         "/r:System.Windows.Forms.dll", str(source)], check=True)
         subprocess.run(["powershell", "-NoProfile", "-Command",
@@ -635,6 +654,13 @@ def open_again(control):
                 window = control.ask({"cmd": "launch", "path": str(link)}, "window")
                 return window, time.monotonic() - began
 
+            yield link, launch
+        finally:
+            subprocess.run(["taskkill", "/F", "/IM", program.name], capture_output=True, check=False)
+            link.unlink(missing_ok=True)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        with installed("Player", PLAYER, folder) as (link, launch):
             first, took = launch()
             check(first.get("alive"), f"it opens ({took:.1f} s): {first}")
             listed = {w["id"]: w for w in control.ask({"cmd": "windows"}, "windows")["windows"]}
@@ -644,9 +670,12 @@ def open_again(control):
             again, took = launch()
             check(again.get("id") == first["id"] and took < 10,
                   f"opened again, in front already, it is that window ({took:.1f} s)")
-        finally:
-            subprocess.run(["taskkill", "/F", "/IM", program.name], capture_output=True, check=False)
-            link.unlink(missing_ok=True)
+        with installed("Studio", STUDIO, folder) as (link, launch):
+            first, took = launch()
+            check(first.get("alive"), f"one with a window for each start opens ({took:.1f} s)")
+            again, took = launch()
+            check(again.get("alive") and again.get("id") != first["id"],
+                  f"opened again, it is the new window, slow as that is ({took:.1f} s)")
 
 
 def web_app(control):

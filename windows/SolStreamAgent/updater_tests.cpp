@@ -6150,8 +6150,10 @@ void TestOwnedPrograms() {
         {L"C:\\Office\\tool.exe", false},                 // two entries start it
         {L"c:\\office\\TOOL.exe", true},
         {L"", false},
+        {L"C:\\New\\Surf\\surf.exe", false},              // a browser, by its proxy
+        {L"C:\\New\\Surf\\surf_proxy.exe", true},
     });
-    CHECK(owned.size() == 7);
+    CHECK(owned.size() == 9);
     CHECK(owned[0] == L"c:\\apps\\spotify.exe");
     CHECK(owned[1] == L"spotifyab.spotifymusic_zpdnekdrzrea0!spotify");
     for (size_t i = 2; i < owned.size(); ++i) {

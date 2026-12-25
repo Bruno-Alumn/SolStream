@@ -1852,7 +1852,19 @@ InstallOptions InstalledOptions() {
 }
 
 bool AlreadyInstalled() {
-    return GetFileAttributesW(InstalledExe(InstallDirectory()).c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (GetFileAttributesW(InstalledExe(InstallDirectory()).c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    // Its entry in Settings > Apps too. A program still running when it was
+    // uninstalled leaves its file until the next restart, with the shortcuts
+    // gone, and installing again then gave none: it looked like a choice.
+    HKEY key = nullptr;
+    const LSTATUS opened = RegOpenKeyExW(HKEY_LOCAL_MACHINE, kUninstallKey, 0,
+                                         KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
+    if (key) {
+        RegCloseKey(key);
+    }
+    return opened != ERROR_FILE_NOT_FOUND;
 }
 
 InstallOptions KeepingInstalled(const InstallOptions& said, const InstallOptions& installed) {

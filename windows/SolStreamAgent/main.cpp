@@ -58,6 +58,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -1441,10 +1442,12 @@ solstream::StartedProgram StartedBy(const AppEntry& app) {
     solstream::StartedProgram started;
     IShellLinkW* link = nullptr;
     IPersistFile* file = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+    const bool loaded =
+        SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_IShellLinkW, (void**) &link))
         && SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void**) &file))
-        && SUCCEEDED(file->Load(app.path.c_str(), STGM_READ))) {
+        && SUCCEEDED(file->Load(app.path.c_str(), STGM_READ));
+    if (loaded) {
         wchar_t raw[1024] = {}, target[1024] = {}, arguments[INFOTIPSIZE] = {};
         if (link->GetPath(raw, 1024, nullptr, SLGP_RAWPATH) == S_OK) {
             const DWORD length = ExpandEnvironmentStringsW(raw, target, 1024);
@@ -1460,7 +1463,11 @@ solstream::StartedProgram StartedBy(const AppEntry& app) {
     if (link) {
         link->Release();
     }
-    read[app.path] = Read{app.written, started};
+    // Not one that couldn't be opened just now: an installer or a virus scan
+    // has it, and the next walk may read it.
+    if (loaded) {
+        read[app.path] = Read{app.written, started};
+    }
     return started;
 }
 
@@ -1569,10 +1576,12 @@ std::wstring PackagedAppId(HANDLE process) {
 /// neither names the application.
 ///
 /// From the list as it was last made, however long ago: `windows` is asked
-/// for at every change on the PC, and what is installed changes far less.
+/// for at every change on the PC, and what is installed changes far less. Not
+/// made for this either: the first walk can take longer than the Mac waits for
+/// `windows`, and it asks for `apps`, which it waits longer for, right after.
 std::wstring AppOfProcess(DWORD pid) {
-    if (g_advertised_at == 0) {
-        AdvertisedApps();
+    if (g_apps_by_program.empty()) {
+        return {};
     }
     HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
     if (!process) {
@@ -1782,6 +1791,25 @@ bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, DWORD& launche
 
 bool HeldWindow(HWND window, bool* any);
 
+/// The window an application on the list has open, one that isn't streamed
+/// yet if there is one; null when it has none, or that can't be said for sure.
+HWND WindowOfApp(const std::wstring& path) {
+    const std::wstring asked_for = FoldCase(path);
+    HWND held = nullptr;
+    for (const OpenWindow& window : OpenUserWindows()) {
+        if (FoldCase(AppOfProcess(window.pid)) != asked_for) {
+            continue;
+        }
+        if (!HeldWindow(window.handle, nullptr)) {
+            return window.handle;
+        }
+        if (!held) {
+            held = window.handle;
+        }
+    }
+    return held;
+}
+
 uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
                                 LaunchTrouble& trouble) {
     std::set<HWND> before;
@@ -1797,6 +1825,16 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
     if (!ShellExecuteBounded(path, std::min<DWORD>(timeout_ms, 10000), launched_pid, trouble)) {
         return 0;
     }
+
+    // Kept open, so that whether it still runs is asked of this process and
+    // not of a later one given its id.
+    struct Closer {
+        void operator()(HANDLE handle) const { CloseHandle(handle); }
+    };
+    const std::unique_ptr<void, Closer> launched(
+        launched_pid ? OpenProcess(SYNCHRONIZE, FALSE, launched_pid) : nullptr);
+    // One this may not look at counts as running: the wait is only longer.
+    const bool unknown = launched_pid && !launched && GetLastError() == ERROR_ACCESS_DENIED;
 
     // From the request, not from here: the launch above can take seconds, and
     // the Mac allows timeout_ms and a few seconds more for the whole answer.
@@ -1880,17 +1918,19 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
             }
             // Or nothing changed at all, because it was open and in front
             // already: the application last streamed usually still is. The
-            // wait then ran to its end and found nothing.
-            const std::wstring asked_for = FoldCase(path);
-            for (const OpenWindow& window : OpenUserWindows()) {
-                if (FoldCase(AppOfProcess(window.pid)) == asked_for) {
-                    Log("[agent] no new window; taking the one it has open already");
-                    return IdFromWindow(window.handle);
-                }
+            // wait then ran to its end and found nothing. Only once what was
+            // started has ended, though, having handed over to the copy that
+            // runs: one still going may be slow to show a window of its own,
+            // as a second Blender is, and it was answered for with the first.
+            const bool running = unknown
+                || (launched && WaitForSingleObject(launched.get(), 0) == WAIT_TIMEOUT);
+            if (HWND open = running ? nullptr : WindowOfApp(path)) {
+                Log("[agent] no new window; taking the one it has open already");
+                return IdFromWindow(open);
             }
         }
     }
-    for (HWND window : {fallback, launcher}) {
+    for (HWND window : {fallback, launcher, WindowOfApp(path)}) {
         if (window && IsWindow(window) && IsUserWindow(window)) {
             return IdFromWindow(window);
         }

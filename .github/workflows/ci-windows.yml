@@ -109,6 +109,12 @@ jobs:
           $version = Get-Content VERSION -TotalCount 1
           python tests/windows/access_test.py --exe "dist\SolStreamSetup-$version.exe"
 
+      # Last, as it installs SolStream here and removes it again.
+      - name: Install over an install
+        run: |
+          $version = Get-Content VERSION -TotalCount 1
+          ./tests/windows/setup_test.ps1 -Setup "dist\SolStreamSetup-$version.exe"
+
   windows-cross:
     name: Windows host (mingw syntax check)
     runs-on: ubuntu-latest
