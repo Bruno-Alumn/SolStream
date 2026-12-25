@@ -141,8 +141,11 @@ final class AudioRingBufferTests: XCTestCase {
 
         let out = read(ring.available, from: ring)
         XCTAssertGreaterThan(ring.framesDropped, 0)
-        // Whatever survived must be a suffix of what went in, i.e. the newest.
-        XCTAssertEqual(out, Array(newest.suffix(out.count)))
+        // Whatever survived must be a suffix of what went in, i.e. the newest,
+        // but for the 2 ms at its start that fade in from what was dropped.
+        let kept = out.count - 2 * 96
+        XCTAssertGreaterThan(kept, 0)
+        XCTAssertEqual(Array(out.suffix(kept)), Array(newest.suffix(kept)))
     }
 
     /// Latency must be bounded rather than only capped: crossing the ceiling
@@ -498,6 +501,40 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertEqual(AudioRingBuffer.primedAt(prefill: 2400, read: 1024, ceiling: 11520), 2400)
         XCTAssertEqual(AudioRingBuffer.primedAt(prefill: 2400, read: 4096, ceiling: 11520), 6496)
         XCTAssertEqual(AudioRingBuffer.primedAt(prefill: 2400, read: 16384, ceiling: 11520), 11520)
+    }
+
+    /// A tone, trimmed a step at a time while it plays, has no jump in it: two
+    /// milliseconds cut out as they were left a click with every packet.
+    func testTrimmingABacklogDoesNotClick() {
+        let ring = AudioRingBuffer(capacityMilliseconds: 500, targetMilliseconds: 50,
+                                   ceilingMilliseconds: 120)
+        var frame = 0
+        func tone(ms: Int) -> [Int16] {
+            var samples: [Int16] = []
+            for _ in 0..<(48 * ms) {
+                let value = Int16(8000 * sin(2 * Double.pi * 440 * Double(frame) / 48000))
+                samples += [value, -value]
+                frame += 1
+            }
+            return samples
+        }
+        write(tone(ms: 115), to: ring)
+        var heard: [Int16] = []
+        // Two packets now and then before the device reads, as Wi-Fi brings
+        // them, so that one trim lands on another.
+        for turn in 0..<60 {
+            write(tone(ms: 5), to: ring)
+            if turn % 3 == 0 { write(tone(ms: 5), to: ring) }
+            heard += read(480, from: ring)
+            if turn % 3 == 0 { heard += read(480, from: ring) }
+        }
+        XCTAssertGreaterThan(ring.framesDropped, 48 * 50)
+        var worst = 0
+        for index in 2..<heard.count {
+            worst = max(worst, abs(Int(heard[index]) - Int(heard[index - 2])))
+        }
+        // The tone's own steepest step is 461.
+        XCTAssertLessThan(worst, 700)
     }
 
     /// Sound lost for longer than the cushion lasts was heard as silence

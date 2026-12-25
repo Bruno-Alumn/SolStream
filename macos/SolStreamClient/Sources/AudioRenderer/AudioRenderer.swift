@@ -1028,13 +1028,13 @@ final class AudioRingBuffer {
         if filled > ceiling { trimming = true }
         if trimming {
             if filled > 2 * ceiling, !startingOver {
-                discardOldest(filled - target)
+                discardOldest(filled - target, blending: true)
             } else if filled > target {
                 // Two fifths of what came, while a slow start is caught up
                 // with: two milliseconds of each long packet left the sound
                 // behind the picture for up to twenty seconds.
                 let step = startingOver ? max(trimStep, count * 2 / 5) : trimStep
-                discardOldest(min(filled - target, step))
+                discardOldest(min(filled - target, step), blending: true)
             }
             if filled <= target { trimming = false }
         }
@@ -1151,14 +1151,35 @@ final class AudioRingBuffer {
 
     /// Drop the oldest audio, always in whole frames so the L,R interleave keeps
     /// its parity. Call with the lock held.
-    private func discardOldest(_ samples: Int) {
+    /// - Parameter blending: fade from what is dropped into what is kept. Cut
+    ///   out as it was, two milliseconds left a step in the wave where the
+    ///   ends met: a click, with every packet until the backlog was gone.
+    private func discardOldest(_ samples: Int, blending: Bool = false) {
         var amount = samples
         if amount % 2 != 0 { amount += 1 }   // round up to a whole frame
         amount = min(amount, filled)
         amount -= amount % 2                  // and stay on the frame boundary
         guard amount > 0 else { return }
+        if blending { blendDropped(amount) }
         tail = (tail + amount) % capacity
         filled -= amount
         framesDropped &+= UInt64(amount / 2)
+    }
+
+    /// Fade the start of what is kept in from the start of the `dropped`
+    /// samples before it. The first frame kept is then the first one dropped,
+    /// which is what comes next after the last one played -- so a second trim
+    /// before the device has read joins up as well. Call with the lock held.
+    private func blendDropped(_ dropped: Int) {
+        let frames = min(trimStep, dropped, filled - dropped) / 2
+        guard frames > 1 else { return }
+        for frame in 0..<frames {
+            for channel in 0..<2 {
+                let from = (tail + frame * 2 + channel) % capacity
+                let to = (from + dropped) % capacity
+                storage[to] = Int16((Int(storage[from]) * (frames - frame)
+                                     + Int(storage[to]) * frame) / frames)
+            }
+        }
     }
 }
