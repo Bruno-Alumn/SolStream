@@ -64,10 +64,22 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           choco pack packaging/chocolatey/solstream.nuspec --outputdirectory dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Install from the package
-        # The defaults, which leave out the virtual display.
+      - name: Leave a newer SolStream alone
+        # As one that has updated itself looks to an older package.
         run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SolStream'
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key DisplayVersion '999.0.0'
           choco install solstream --source "$PWD\dist" --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $env:ProgramFiles 'SolStream\SolStream.exe'
+          if (Test-Path $exe) { Write-Error "an older package was installed over a newer SolStream"; exit 1 }
+          Remove-Item $key
+      - name: Install from the package
+        # The defaults, which leave out the virtual display. Chocolatey takes it
+        # for installed already, so with --force.
+        run: |
+          choco install solstream --source "$PWD\dist" --yes --no-progress --force
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Join-Path $env:ProgramFiles 'SolStream\SolStream.exe'
           if (-not (Test-Path $exe)) { Write-Error "no $exe after the install"; exit 1 }
