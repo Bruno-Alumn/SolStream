@@ -88,6 +88,9 @@ final class AppPickerTests: XCTestCase {
         // Calculator, listed under itself and then under its frame.
         XCTAssertFalse(another("ApplicationFrameWindow", 40,
                                now: listed("ApplicationFrameWindow", pid: 52)))
+        // A console whose first program has ended, with another still running.
+        XCTAssertFalse(another("ConsoleWindowClass", 40,
+                               now: listed("ConsoleWindowClass", pid: 52)))
         XCTAssertFalse(another("Notepad", 0, now: listed("Notepad", pid: 52)), "unknown before")
         XCTAssertFalse(another("", 40, now: listed("Notepad", pid: 40)), "class unknown before")
     }

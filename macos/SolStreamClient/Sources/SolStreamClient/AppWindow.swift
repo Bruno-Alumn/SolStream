@@ -250,10 +250,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     ///
     /// A window never changes class. The process tells two windows of one class
     /// apart, but not a Store app's, which Windows lists under the app or under
-    /// the frame it runs in, from one moment to the next.
+    /// the frame it runs in, from one moment to the next; nor a console's,
+    /// which it lists under one of the programs running in it, and under
+    /// another once that one has ended.
     static func isAnotherWindow(windowClass: String, pid: Int, now: RemoteWindow) -> Bool {
         if !windowClass.isEmpty, !now.className.isEmpty, now.className != windowClass { return true }
-        return windowClass != "ApplicationFrameWindow" && pid != 0 && now.pid != 0 && now.pid != pid
+        return !["ApplicationFrameWindow", "ConsoleWindowClass"].contains(windowClass) && pid != 0 && now.pid != 0 && now.pid != pid
     }
 
     /// End the session because the application has gone on the host.

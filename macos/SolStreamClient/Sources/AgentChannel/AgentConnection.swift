@@ -1124,7 +1124,8 @@ public final class AgentConnection {
             let now = ProcessInfo.processInfo.systemUptime
             guard let self, self.sessionUp, self.connection != nil,
                   self.token?.isEmpty == false,
-                  let head = self.pending.first, head.timeout <= Self.quickTimeout,
+                  let head = self.pending.first,
+                  self.pending.allSatisfy({ $0.timeout <= Self.quickTimeout }),
                   now - max(head.sentAt, self.lastHeardAt) >= seconds else {
                 DispatchQueue.main.async { completion(false) }
                 return
@@ -1133,6 +1134,10 @@ public final class AgentConnection {
                       + "\(Int(now - max(head.sentAt, self.lastHeardAt))) s, and the stream is "
                       + "silent; connecting again")
             self.dropConnection(AgentError.timedOut, after: 0)
+            // With no path at all, the moment there is one again is known,
+            // however long it takes; `openConnection`'s own watch over the
+            // path went with the socket.
+            self.reconnectWhenThePathReturns()
             DispatchQueue.main.async { completion(true) }
         }
     }

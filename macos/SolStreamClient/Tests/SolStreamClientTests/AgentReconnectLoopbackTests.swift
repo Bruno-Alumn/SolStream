@@ -1381,8 +1381,9 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         let agent = AgentConnection(host: "::1", port: port, token: Self.token)
         defer { agent.disconnect() }
         connectAndWaitForGreeting(agent)
-        agent.apps { _ in }
+        // Behind a question that is out already, too.
         agent.probe()
+        agent.apps { _ in }
         Thread.sleep(forTimeInterval: 1.1)
         XCTAssertFalse(isDropped(agent, after: 1))
         XCTAssertEqual(host.connections, 1)

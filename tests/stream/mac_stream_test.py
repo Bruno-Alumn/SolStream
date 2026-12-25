@@ -7,7 +7,7 @@ arguments main.swift keeps for tests, and checks what the app says on the wire
 and shows on the screen: the token's proof and the sealed channel, the app
 launched and its window placed, the picture (its own screenshot, the right
 colour in the right place), its connection dropped once and taken back by name,
-the network gone for four seconds and for eight,
+the network gone for four seconds and for nine,
 lost pieces of pictures asked for again (and, from
 an older PC, a keyframe instead), its pointer sent and repeated until it
 is acknowledged, its pings, polls and reports, and that it says goodbye and
@@ -41,7 +41,7 @@ from stand_in_host import APP_NAME, AREAS, DESKTOP, VIRTUAL, StandInHost
 
 # From the app's start to its screenshot, after which it quits. The steps before
 # it take about forty; each waits for what it needs and not for the clock.
-SCREENSHOT_AFTER = 52
+SCREENSHOT_AFTER = 54
 POINTER = 0.75          # where --test-input puts it, across the picture and down it
 
 
@@ -181,8 +181,8 @@ def test(host, app, screenshot):
     check(host.stream is stream and host.channel is second,
           "the same stream goes on, over the same connection")
 
-    step("The network gone for eight seconds")
-    host.go_away(8)
+    step("The network gone for nine seconds")
+    host.go_away(9)
     back = time.monotonic()
     host.run(lambda: host.stream not in (None, stream) and host.stream.shown >= 10, 5,
              "pictures again", alive)
@@ -211,6 +211,7 @@ def test(host, app, screenshot):
     step("Quitting")
     host.run(lambda: not alive(), 20, "the app quitting by itself")
     late = {n: event["late"] for n, event in stream.input.items() if event["late"]}
+    check(len(host.streams) == 3, f"no stream was started twice: {len(host.streams)}")
     check(not late, f"nothing acknowledged was sent again: {late}")
     check(app.returncode == 0, f"it quits by itself, with code {app.returncode}")
     try:

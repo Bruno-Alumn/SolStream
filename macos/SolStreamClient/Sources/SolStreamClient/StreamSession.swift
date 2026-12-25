@@ -356,6 +356,11 @@ final class StreamSession {
                 // same as it going quiet, and the second is the network's.
                 guard let self else { return }
                 self.wentSilent = reason == .silent
+                // It has said its last. Left running, the watchdog counted
+                // on and asked for a restart of its own, over a channel only
+                // just connecting.
+                self.watchdog?.cancel()
+                self.watchdog = nil
                 self.onPhase?(.failed(StreamSession.endedMessage(reason,
                                                                  reopens: self.retryReopensApp,
                                                                  port: self.mediaPort)))
@@ -740,6 +745,9 @@ struct LivenessWatch {
     /// without any of it, and it is not a picture that is missing but the
     /// network, or the PC.
     static let silence: TimeInterval = 1.0
+    /// However often the host has gone quiet in between, this long with no
+    /// picture is a stream that is lost.
+    static let longestStall: TimeInterval = 15
 
     enum Action: Equatable {
         /// Nothing to say.
@@ -803,7 +811,7 @@ struct LivenessWatch {
         }
         wasUnheard = false
 
-        if keyframeRequests < Self.maxKeyframeRequests {
+        if keyframeRequests < Self.maxKeyframeRequests, stalled < Self.longestStall {
             keyframeRequests += 1
             return .stalled(seconds: stalled, request: keyframeRequests)
         }

@@ -1893,6 +1893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.reconnectTrouble.cameBack()
             self.clipboard?.hostCameBack()
+            let lost = self.session
             // The windows are placed again once it is known that they are still
             // the ones streamed; see `isAnotherWindow`. No list is no news: the
             // PC says of each by itself whether it is alive.
@@ -1916,6 +1917,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // so the picture is gone even though the windows came back.
                     // Ask again, when there is a window left to show it in.
                     guard stillThere else { return }
+                    // Unless it is back already: a restart under way when the
+                    // channel dropped is held until it is up, and goes ahead
+                    // of the list asked for here.
+                    guard self.session == nil || self.session === lost else { return }
                     self.mediaRecoveryAttempts = 0
                     self.recoverMedia(host: host, agent: agent)
                 }
@@ -2221,8 +2226,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// How long the agent channel has to have left a question unanswered, once
     /// the stream has ended for want of a word from the PC. The question was
-    /// put after a second of that silence; see `AgentConnection.probe`.
-    private static let channelSilence: TimeInterval = 3
+    /// put one to two and a half seconds into that silence, and the stream ends
+    /// after five; see `AgentConnection.probe`.
+    private static let channelSilence: TimeInterval = 2
 
     /// The media session is over: restarted, or the windows say why not.
     private func streamFailed(_ message: String, agent: AgentConnection?, host: String) {

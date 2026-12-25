@@ -61,6 +61,14 @@ final class LivenessWatchTests: XCTestCase {
         ])
     }
 
+    /// Heard now and then, and never for long enough to send a picture.
+    func testAHostHeardNowAndThenIsNotWaitedForForEver() {
+        let said = run(until: 30, silent: { Int($0) % 3 != 0 }) { t in
+            t < 2 ? UInt64(t * 60) : 120
+        }.map(\.1)
+        XCTAssertEqual(said.last, .lost(seconds: 15.5))
+    }
+
     func testPicturesAfterASilenceAreReported() {
         let said = run(until: 8, silent: { $0 >= 3 && $0 < 6 }) { t in
             t < 2 || t >= 6 ? 1000 + UInt64(t * 60) : 1120
