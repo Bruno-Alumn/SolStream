@@ -158,7 +158,9 @@ On the Mac: reassembly by byte offset; a picture with a gap asked about and wait
 for, within limits worked out from the round trip, or with an older host closed
 25 ms after its LAST fragment; VideoToolbox for decode, AudioToolbox for Opus and AudioUnit for
 playback, and a 10 ms timer that
-repeats unacknowledged input until the host's ack covers it.
+repeats unacknowledged input: the newest events until the host's ack covers
+them or 300 ms pass with nothing new, and the last event of each key and button,
+with the pointer's place before a button's, for up to five seconds.
 
 ## Discovery — UDP 47629
 

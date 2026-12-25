@@ -141,10 +141,10 @@ public final class MediaClient {
     private var unacked: [(seq: UInt32, blob: Data)] = []
     private var inputAck: UInt32 = 0
     private var lastInputSentAt: UInt64 = 0
-    /// When each release still owed was first kept beyond the newest events,
+    /// When each event still carried was first kept beyond the newest ones,
     /// or past a give-up, by sequence; see `inputBatch`. Guarded by
     /// `stateLock`.
-    private var releasesKeptSince: [UInt32: UInt64] = [:]
+    private var inputKeptSince: [UInt32: UInt64] = [:]
 
     private var needKeyframe = false
     /// Set by damage, cleared by the IDR that repairs it. While it is set,
@@ -572,9 +572,9 @@ public final class MediaClient {
         nextSeq &+= 1
         unacked.append((seq, blob))
         let now = DispatchTime.now().uptimeNanoseconds
-        let out = Self.inputBatch(unacked, keptSince: releasesKeptSince, now: now)
+        let out = Self.inputBatch(unacked, keptSince: inputKeptSince, now: now)
         unacked = out.unacked
-        releasesKeptSince = out.keptSince
+        inputKeptSince = out.keptSince
         lastInputSentAt = now
         stateLock.unlock()
         sendInputBatch(out.batch, whole: out.whole)
@@ -583,24 +583,29 @@ public final class MediaClient {
     /// How many of the newest events every input datagram carries.
     static let inputWindow = 8
     /// How many of the newest events are kept for the host to acknowledge,
-    /// beside the releases still owed.
+    /// beside those still owed.
     static let inputTail = 32
 
     /// What an input datagram carries, and what of the unacknowledged input
     /// is kept for the next one.
     ///
-    /// The newest `inputWindow` events, behind every release still owed from
-    /// before them -- see `SMTInput.releasesStillOwed`. A release used to be
-    /// carried only while it was among the newest eight, and kept only while
-    /// it was among the newest thirty-two, and a mouse sends a hundred moves a
-    /// second: let go of W in a network gap while still aiming, and W-up was
-    /// gone from every datagram, then from this Mac, before the gap was over.
-    /// The host never heard it, and the character walked on until W was
-    /// pressed again. Now each is carried for `releaseKeepNanos` from when it
-    /// first fell behind the newest events -- not for ever, because a release
-    /// the host already has goes unacknowledged for as long as some older
-    /// event it never got holds its acknowledgement back -- and is kept until
-    /// then, however much input comes after it.
+    /// The newest `inputWindow` events, behind what is still owed from before
+    /// them -- how each key and button now stands, see `SMTInput.stillOwed`.
+    /// That used to be carried only while it was among the newest eight, and
+    /// kept only while it was among the newest thirty-two, and a mouse sends a
+    /// hundred moves a second: let go of W in a network gap while still
+    /// aiming, and W-up was gone from every datagram, then from this Mac,
+    /// before the gap was over. The host never heard it, and the character
+    /// walked on until W was pressed again; press the button and drag, and
+    /// the PC saw only the pointer move. Now each is carried for `owedNanos`
+    /// from when it first fell behind the newest events -- not for ever,
+    /// because one the host already has goes unacknowledged for as long as
+    /// some older event it never got holds its acknowledgement back -- and is
+    /// kept until then, however much input comes after it.
+    ///
+    /// Between the two, any other key, button or text (`SMTInput.saidOnce`)
+    /// is carried for `saidNanos` while it is in the tail, so that a click the
+    /// mouse moves on from at once is not lost to eight moves either.
     ///
     /// In sequence order, and cut to one datagram; see `fitted`. Pure, so the
     /// rule can be tested without a session or a clock.
@@ -608,26 +613,28 @@ public final class MediaClient {
                            keptSince: [UInt32: UInt64], now: UInt64)
         -> (batch: [(seq: UInt32, blob: Data)], unacked: [(seq: UInt32, blob: Data)],
             keptSince: [UInt32: UInt64], whole: Bool) {
-        let owed = Set(SMTInput.releasesStillOwed(pending).map(\.seq))
+        let owed = Set(SMTInput.stillOwed(pending).map(\.seq))
+        let said = Set(SMTInput.saidOnce(Array(pending.suffix(inputTail))).map(\.seq))
         let windowStart = max(0, pending.count - inputWindow)
         let tailStart = max(0, pending.count - inputTail)
         var batch: [(seq: UInt32, blob: Data)] = []
         var kept: [(seq: UInt32, blob: Data)] = []
         var since: [UInt32: UInt64] = [:]
         for (index, event) in pending.enumerated() {
-            let isOwed = owed.contains(event.seq)
+            let keepFor = owed.contains(event.seq) ? owedNanos
+                : said.contains(event.seq) ? saidNanos : 0
             if index >= windowStart {
                 // Among the newest, so carried anyway. One kept past a
                 // give-up keeps its time, for when it falls behind again.
-                if isOwed, let first = keptSince[event.seq] { since[event.seq] = first }
+                if keepFor > 0, let first = keptSince[event.seq] { since[event.seq] = first }
                 batch.append(event)
                 kept.append(event)
                 continue
             }
             var carried = false
-            if isOwed {
+            if keepFor > 0 {
                 let first = keptSince[event.seq] ?? now
-                carried = now <= first || now - first < releaseKeepNanos
+                carried = now <= first || now - first < keepFor
                 // An expired one still in the tail keeps its time too, or
                 // the next datagram would start its five seconds again.
                 if carried || index >= tailStart { since[event.seq] = first }
@@ -643,11 +650,11 @@ public final class MediaClient {
     }
 
     /// `batch`, cut to what one datagram holds. It fits with room to spare:
-    /// the newest eight events are under a hundred bytes, and a release for
-    /// every key on a keyboard about a thousand more. Should it ever not -- a
-    /// text event can be 260 bytes -- the oldest of what is not a release
-    /// still owed goes first, then the oldest release, and never the newest
-    /// event; `sendInputBatch` would otherwise send none of it.
+    /// thirty-two events are some four hundred bytes, and one for every key
+    /// on a keyboard about a thousand more. Should it ever not -- a text event
+    /// can be 260 bytes -- the oldest of what is not still owed goes first,
+    /// then the oldest of what is, and never the newest event;
+    /// `sendInputBatch` would otherwise send none of it.
     static func fitted(_ batch: [(seq: UInt32, blob: Data)],
                        owed: Set<UInt32>) -> [(seq: UInt32, blob: Data)] {
         var events = batch
@@ -660,26 +667,30 @@ public final class MediaClient {
         return events
     }
 
-    /// How long a release is kept, and repeated, once the host has stopped
-    /// acknowledging: long enough to outlast a Wi-Fi roam, and as long as this
+    /// How long the last event for a key or button is kept, and repeated, once
+    /// the host has stopped acknowledging: long enough to outlast a Wi-Fi roam, and as long as this
     /// side waits on a silent host before ending the session -- after which
     /// the host lets go of everything the session held anyway.
-    static let releaseKeepNanos: UInt64 = 5_000_000_000
+    static let owedNanos: UInt64 = 5_000_000_000
+    /// How long any other key, button or text goes on being carried behind
+    /// the newest events. As long as the repeat timer waits for a host that
+    /// says nothing: a click that lands later than that is no longer wanted.
+    static let saidNanos: UInt64 = 300_000_000
 
     /// What of the unacknowledged input outlives a give-up, and since when
     /// each of it has been kept.
     ///
-    /// The releases still owed -- see `SMTInput.releasesStillOwed` -- each
-    /// until `releaseKeepNanos` after it was first kept. Pure, so the rule
+    /// What is still owed -- see `SMTInput.stillOwed` -- each until
+    /// `owedNanos` after it was first kept. Pure, so the rule
     /// can be tested without a session or a clock.
     static func keptPastGivingUp(_ pending: [(seq: UInt32, blob: Data)],
                                  keptSince: [UInt32: UInt64], now: UInt64)
         -> (events: [(seq: UInt32, blob: Data)], keptSince: [UInt32: UInt64]) {
         var events: [(seq: UInt32, blob: Data)] = []
         var since: [UInt32: UInt64] = [:]
-        for event in SMTInput.releasesStillOwed(pending) {
+        for event in SMTInput.stillOwed(pending) {
             let first = keptSince[event.seq] ?? now
-            guard now <= first || now - first < releaseKeepNanos else { continue }
+            guard now <= first || now - first < owedNanos else { continue }
             events.append(event)
             since[event.seq] = first
         }
@@ -693,7 +704,7 @@ public final class MediaClient {
     /// is sent again, every tick. After that, a host that will not
     /// acknowledge is a host that is not listening, and holding the events
     /// forever would repeat them into a session that has moved on -- all but
-    /// the releases still owed, which are sent every tenth tick, every one of
+    /// what is still owed, which is sent every tenth tick, every one of
     /// them, until the host has them or they are five seconds old. Pure, so
     /// the timer's rule can be tested without a timer.
     static func repeatStep(_ unacked: [(seq: UInt32, blob: Data)], inputAck: UInt32,
@@ -715,8 +726,8 @@ public final class MediaClient {
 
     /// Header flag: nothing below this datagram's first sequence will be sent
     /// again. Every batch goes in sequence order, and what is older than its
-    /// first event has been given up -- fallen out of the window, or a release
-    /// past its five seconds -- so the host may count those as done. Without
+    /// first event has been given up -- fallen out of the window and past the
+    /// time it was still carried for -- so the host may count those as done. Without
     /// it, one loss the window never repeated was a hole its count-up
     /// acknowledgement could never step over, for the rest of the session.
     static let inputFloorFlag: UInt8 = 0x01
@@ -797,14 +808,14 @@ public final class MediaClient {
             // typed. This timer is the thing that makes that impossible.
             //
             // And gives up 300 ms after the last new event, keeping only the
-            // releases still owed: see `repeatStep`.
+            // what is still owed: see `repeatStep`.
             self.stateLock.lock()
             let step = Self.repeatStep(self.unacked, inputAck: self.inputAck,
                                        sinceSentMs: Self.millis(since: self.lastInputSentAt),
-                                       keptSince: self.releasesKeptSince, tick: ticks,
+                                       keptSince: self.inputKeptSince, tick: ticks,
                                        now: DispatchTime.now().uptimeNanoseconds)
             self.unacked = step.unacked
-            self.releasesKeptSince = step.keptSince
+            self.inputKeptSince = step.keptSince
             self.stateLock.unlock()
             if !step.repeats.isEmpty { self.sendInputBatch(step.repeats, whole: step.whole) }
 

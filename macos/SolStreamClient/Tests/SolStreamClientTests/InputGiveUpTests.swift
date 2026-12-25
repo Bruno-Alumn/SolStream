@@ -3,8 +3,8 @@ import XCTest
 
 /// What of the unacknowledged input outlives the moment MediaClient stops
 /// repeating a host that is not answering, and newer input pushing it out of
-/// every datagram: the releases still owed, so a key let go of during a Wi-Fi
-/// roam is not left held on the PC.
+/// every datagram: how each key and button now stands, so a key let go of
+/// during a Wi-Fi roam is not left held on the PC, nor a drag never started.
 final class InputGiveUpTests: XCTestCase {
     private let wDown = SMTInput.scanKey(code: 0x11, pressed: true, modifiers: [])
     private let wUp = SMTInput.scanKey(code: 0x11, pressed: false, modifiers: [])
@@ -13,6 +13,10 @@ final class InputGiveUpTests: XCTestCase {
     private let leftDown = SMTInput.mouseButton(.left, pressed: true)
     private let leftUp = SMTInput.mouseButton(.left, pressed: false)
     private let move = SMTInput.mouseMoveRelative(deltaX: 3, deltaY: 1)
+
+    private func point(_ x: Int) -> Data {
+        SMTInput.mouseMoveAbsolute(x: x, y: 10, referenceWidth: 1000, referenceHeight: 1000)
+    }
 
     private func seqs(_ events: [(seq: UInt32, blob: Data)]) -> [UInt32] { events.map(\.seq) }
 
@@ -39,22 +43,35 @@ final class InputGiveUpTests: XCTestCase {
         XCTAssertNil(SMTInput.holdTarget(of: Data()))
     }
 
-    /// W let go of and the button let go of are owed; a press, a move, and a
-    /// key pressed again since are not.
-    func testOnlyTheReleasesStillOwedAreKept() {
+    /// The last event for each key and button is owed, the press of A still
+    /// held as much as the releases; a move, and the presses let go of since,
+    /// are not.
+    func testTheLastEventForEachKeyAndButtonIsOwed() {
         let events: [(seq: UInt32, blob: Data)] = [
             (1, leftDown), (2, wDown), (3, move), (4, wUp), (5, aDown), (6, leftUp),
         ]
-        XCTAssertEqual(seqs(SMTInput.releasesStillOwed(events)), [4, 6])
+        XCTAssertEqual(seqs(SMTInput.stillOwed(events)), [4, 5, 6])
     }
 
     /// A release with a newer press of the same key after it is not owed: sent
     /// late, it would let go of a key the hand is holding.
     func testAReleaseSupersededByAPressIsNotKept() {
         let events: [(seq: UInt32, blob: Data)] = [(1, wUp), (2, wDown)]
-        XCTAssertTrue(SMTInput.releasesStillOwed(events).isEmpty)
+        XCTAssertEqual(seqs(SMTInput.stillOwed(events)), [2])
         let again: [(seq: UInt32, blob: Data)] = [(1, wUp), (2, wDown), (3, wUp)]
-        XCTAssertEqual(seqs(SMTInput.releasesStillOwed(again)), [3])
+        XCTAssertEqual(seqs(SMTInput.stillOwed(again)), [3])
+    }
+
+    /// With a button goes the place the pointer was sent to last before it,
+    /// and only that one. A key acts where the keyboard is, and takes none.
+    func testAButtonTakesThePointersPlaceWithIt() {
+        let events: [(seq: UInt32, blob: Data)] = [
+            (1, point(1)), (2, point(2)), (3, leftDown), (4, point(3)), (5, point(4)), (6, wDown),
+        ]
+        XCTAssertEqual(seqs(SMTInput.stillOwed(events)), [2, 3, 6])
+        XCTAssertEqual(seqs(SMTInput.stillOwed(events + [(7, leftUp), (8, point(5))])), [5, 6, 7])
+        XCTAssertEqual(seqs(SMTInput.saidOnce(events + [(7, leftUp), (8, point(5))])), [2, 3, 5, 6, 7])
+        XCTAssertEqual(seqs(SMTInput.stillOwed([(3, leftDown)])), [3], "the host has the place")
     }
 
     /// Kept, and repeated, for five seconds from when each was first kept,
@@ -66,13 +83,13 @@ final class InputGiveUpTests: XCTestCase {
         XCTAssertEqual(seqs(kept.events), [8])
         XCTAssertEqual(kept.keptSince, [8: start])
 
-        let later = start + MediaClient.releaseKeepNanos - 1
+        let later = start + MediaClient.owedNanos - 1
         kept = MediaClient.keptPastGivingUp(kept.events, keptSince: kept.keptSince, now: later)
         XCTAssertEqual(seqs(kept.events), [8], "the stamp moved, so it would be kept for ever")
         XCTAssertEqual(kept.keptSince, [8: start])
 
         kept = MediaClient.keptPastGivingUp(kept.events, keptSince: kept.keptSince,
-                                            now: start + MediaClient.releaseKeepNanos)
+                                            now: start + MediaClient.owedNanos)
         XCTAssertTrue(kept.events.isEmpty)
         XCTAssertTrue(kept.keptSince.isEmpty)
     }
@@ -83,14 +100,14 @@ final class InputGiveUpTests: XCTestCase {
         let start: UInt64 = 2_000_000_000
         let pending: [(seq: UInt32, blob: Data)] = [(3, wUp), (10, leftUp)]
         let kept = MediaClient.keptPastGivingUp(pending, keptSince: [3: start],
-                                                now: start + MediaClient.releaseKeepNanos)
+                                                now: start + MediaClient.owedNanos)
         XCTAssertEqual(seqs(kept.events), [10])
-        XCTAssertEqual(kept.keptSince, [10: start + MediaClient.releaseKeepNanos])
+        XCTAssertEqual(kept.keptSince, [10: start + MediaClient.owedNanos])
     }
 
     /// Nothing owed, nothing kept: the give-up empties the tail as it did.
-    func testWithNoReleaseOwedNothingIsKept() {
-        let pending: [(seq: UInt32, blob: Data)] = [(1, move), (2, aDown)]
+    func testWithNothingOwedNothingIsKept() {
+        let pending: [(seq: UInt32, blob: Data)] = [(1, move), (2, SMTInput.text("a")[0])]
         let kept = MediaClient.keptPastGivingUp(pending, keptSince: [:], now: 5)
         XCTAssertTrue(kept.events.isEmpty)
     }
@@ -125,9 +142,13 @@ final class InputGiveUpTests: XCTestCase {
         for n in 1...40 {
             let batch = sender.send(move, at: start + UInt64(n) * 10_000_000)
             XCTAssertTrue(batch.contains(2), "W-up was not sent with move \(n)")
-            // W-up, then the newest eight, in sequence order.
+            // W-up, then the newest eight, in sequence order; and W-down, for
+            // as long as it is in the tail and within its 300 ms.
             let newest = Array((sender.nextSeq > 8 ? sender.nextSeq - 8 : 1) ..< sender.nextSeq)
-            XCTAssertEqual(batch, newest.contains(2) ? newest : [2] + newest)
+            let down: [UInt32] = n <= 30 ? [1] : []
+            XCTAssertEqual(batch, (down + [2] + newest).reduce(into: []) {
+                if !$0.contains($1) { $0.append($1) }
+            }, "move \(n)")
         }
         XCTAssertTrue(sender.unacked.contains { $0.seq == 2 }, "W-up was trimmed away")
         XCTAssertFalse(sender.unacked.contains { $0.seq == 1 }, "W-down was kept past the tail")
@@ -144,15 +165,15 @@ final class InputGiveUpTests: XCTestCase {
         _ = sender.send(wUp, at: 0)
         for _ in 1...8 { _ = sender.send(move, at: 1) }
         XCTAssertEqual(sender.keptSince[1], 1)
-        let justBefore = sender.send(move, at: MediaClient.releaseKeepNanos)
+        let justBefore = sender.send(move, at: MediaClient.owedNanos)
         XCTAssertTrue(justBefore.contains(1))
-        let after = sender.send(move, at: 1 + MediaClient.releaseKeepNanos)
+        let after = sender.send(move, at: 1 + MediaClient.owedNanos)
         XCTAssertFalse(after.contains(1), "carried past its five seconds")
         // Still in the tail, so still kept, with its time: not carried again.
         XCTAssertTrue(sender.unacked.contains { $0.seq == 1 })
         XCTAssertEqual(sender.keptSince[1], 1)
         // And let go of when the tail moves on.
-        for _ in 1...32 { _ = sender.send(move, at: 2 * MediaClient.releaseKeepNanos) }
+        for _ in 1...32 { _ = sender.send(move, at: 2 * MediaClient.owedNanos) }
         XCTAssertFalse(sender.unacked.contains { $0.seq == 1 })
         XCTAssertNil(sender.keptSince[1])
     }
@@ -163,10 +184,54 @@ final class InputGiveUpTests: XCTestCase {
         var sender = Sender()
         _ = sender.send(wUp, at: 0)
         for _ in 1...10 { _ = sender.send(move, at: 0) }
-        XCTAssertTrue(sender.send(move, at: 0).contains(1))
-        let batch = sender.send(wDown, at: 0)
+        XCTAssertTrue(sender.send(move, at: MediaClient.saidNanos).contains(1))
+        let batch = sender.send(wDown, at: MediaClient.saidNanos)
         XCTAssertFalse(batch.contains(1))
-        XCTAssertNil(sender.keptSince[1])
+    }
+
+    /// The button pressed and held while the mouse goes on: a drag. The press
+    /// was in none after the eighth move, so a short loss left the PC with a
+    /// pointer moving over the text instead of selecting it. With it goes
+    /// where it was pressed.
+    func testAHeldPressFollowedByFortyMovesIsStillSentAndKept() {
+        var sender = Sender()
+        _ = sender.send(point(1), at: 0)
+        _ = sender.send(point(2), at: 0)
+        _ = sender.send(leftDown, at: 0)
+        for n in 1...40 {
+            let batch = sender.send(point(2 + n), at: UInt64(n) * 10_000_000)
+            XCTAssertEqual(batch.filter { $0 <= 3 }, n <= 5 ? [1, 2, 3] : [2, 3], "move \(n)")
+        }
+        // Let go of: how the button stands now is the release, at its place.
+        let batch = sender.send(leftUp, at: 41 * 10_000_000)
+        XCTAssertFalse(batch.contains(3))
+        for n in 1...20 {
+            let after = sender.send(point(50 + n), at: UInt64(41 + n) * 10_000_000)
+            XCTAssertTrue(after.contains(43) && after.contains(44), "move \(n)")
+        }
+    }
+
+    /// A click the mouse moves on from at once: both halves and the place, for
+    /// 300 ms. Eight moves used to leave a lone release.
+    func testAQuickClickIsCarriedWhole() {
+        var sender = Sender()
+        for blob in [point(1), leftDown, leftUp] { _ = sender.send(blob, at: 0) }
+        for n in 1...12 {
+            let batch = sender.send(point(1 + n), at: UInt64(n) * 8_000_000)
+            XCTAssertTrue(batch.starts(with: [1, 2, 3]), "move \(n)")
+        }
+        // Later than that it is not clicked: only that the button is up.
+        let late = sender.send(point(20), at: MediaClient.saidNanos + 12 * 8_000_000)
+        XCTAssertEqual(late.prefix(3), [1, 3, 9])
+    }
+
+    /// Typed text is said once too, and no key press makes up for it.
+    func testTextIsCarriedBehindTheNewest() {
+        var sender = Sender()
+        _ = sender.send(SMTInput.text("é")[0], at: 0)
+        for _ in 1...20 { XCTAssertEqual(sender.send(move, at: 1).first, 1) }
+        for _ in 1...20 { _ = sender.send(move, at: 1) }
+        XCTAssertFalse(sender.unacked.contains { $0.seq == 1 }, "kept past the tail")
     }
 
     /// More releases owed than the eight newest events: every one is carried.
@@ -180,8 +245,9 @@ final class InputGiveUpTests: XCTestCase {
             _ = sender.send(SMTInput.scanKey(code: key, pressed: false, modifiers: []), at: 0)
         }
         let releases = Array(UInt32(keys.count + 1)...UInt32(2 * keys.count))
-        let batch = sender.send(move, at: 0)
-        XCTAssertEqual(batch, releases + [batch.last!], "a release was left out")
+        _ = sender.send(move, at: 0)
+        let batch = sender.send(move, at: MediaClient.saidNanos)
+        XCTAssertEqual(batch.filter { $0 <= releases.last! }, releases, "a release was left out")
     }
 
     /// A datagram too big for the link loses its oldest text first, never a
@@ -253,7 +319,7 @@ final class InputGiveUpTests: XCTestCase {
     }
 
     /// After the give-up, the release survives and goes every tenth tick; the
-    /// press and the move are gone.
+    /// press before it and the move are gone.
     func testAReleaseSurvivesTheGiveUpAndRepeatsEveryTenthTick() {
         let pending: [(seq: UInt32, blob: Data)] = [(7, aDown), (8, aUp), (9, move)]
         let result = run(pending, ticks: 1...30, sinceSentMs: 301)
@@ -263,9 +329,16 @@ final class InputGiveUpTests: XCTestCase {
 
     /// With nothing owed, the give-up sends nothing more and keeps nothing.
     func testTheGiveUpWithNothingOwedGoesQuiet() {
-        let result = run([(1, move), (2, aDown)], ticks: 1...20, sinceSentMs: 301)
+        let result = run([(1, move), (2, SMTInput.text("a")[0])], ticks: 1...20, sinceSentMs: 301)
         XCTAssertTrue(result.unacked.isEmpty)
         XCTAssertTrue(result.sentOn.isEmpty)
+    }
+
+    /// A button still held when the host stops answering is sent on, at the
+    /// place it was pressed: a drag begun in a Wi-Fi roam.
+    func testAHeldPressSurvivesTheGiveUp() {
+        let result = run([(1, point(1)), (2, leftDown), (3, point(2))], ticks: 1...10, sinceSentMs: 301)
+        XCTAssertEqual(result.sentOn, [10: [1, 2]])
     }
 
     /// Every release kept past the give-up is sent, not the newest eight of
@@ -287,7 +360,7 @@ final class InputGiveUpTests: XCTestCase {
         XCTAssertEqual(step.repeats.map(\.seq), [8])
         step = MediaClient.repeatStep(step.unacked, inputAck: 0, sinceSentMs: 301,
                                       keptSince: step.keptSince, tick: 20,
-                                      now: start + MediaClient.releaseKeepNanos)
+                                      now: start + MediaClient.owedNanos)
         XCTAssertTrue(step.unacked.isEmpty)
         XCTAssertTrue(step.repeats.isEmpty)
     }
