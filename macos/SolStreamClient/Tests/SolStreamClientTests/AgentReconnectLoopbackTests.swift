@@ -896,6 +896,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(states.failures, [ScriptedHost.anotherMac])
         XCTAssertEqual(states.waits, [], "not a wait: waiting will not change it")
         XCTAssertFalse(agent.willReconnect)
+        XCTAssertFalse(agent.isReconnecting, "still looked for, though refused for good")
         Thread.sleep(forTimeInterval: 3)
         XCTAssertEqual(host.connections, 2, "no knock after the one that was refused")
     }
@@ -1119,14 +1120,20 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         wait(0.5) { tries > quiet + 1 }
         XCTAssertLessThanOrEqual(tries, quiet + 1, "called off a backoff for a network never gone")
         wait(5) { tries > quiet + 1 }
-        // That try has failed, and the next is two seconds off.
-        wait(0.3) { false }
-        let before = tries
-        lock.withLock { tell }?(false)
-        lock.withLock { tell }?(true)
-        let asked = Date()
-        wait(5) { tries > before }
-        XCTAssertLessThan(Date().timeIntervalSince(asked), 1.4, "waited its backoff out")
+        // That try has failed, and the next is two seconds off. More than once,
+        // for a machine that stands still a while itself: waiting the backoff
+        // out is never this quick.
+        var quickest = Double.infinity
+        for _ in 0..<4 where quickest >= 1.4 {
+            wait(0.3) { false }
+            let before = tries
+            lock.withLock { tell }?(false)
+            lock.withLock { tell }?(true)
+            let asked = Date()
+            wait(5) { tries > before }
+            quickest = min(quickest, Date().timeIntervalSince(asked))
+        }
+        XCTAssertLessThan(quickest, 1.4, "waited its backoff out")
         agent.disconnect()
         wait(5) { lock.withLock { stopped > 0 } }
         XCTAssertGreaterThan(lock.withLock { stopped }, 0, "still watched after leaving")

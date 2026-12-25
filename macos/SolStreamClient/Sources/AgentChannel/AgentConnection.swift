@@ -1064,11 +1064,12 @@ public final class AgentConnection {
     private var reconnectingMirror = false
 
     /// Whether this connection has been lost and is being tried again, each
-    /// failure followed by another try -- not a first one, which waits.
+    /// failure followed by another try -- not a first one, which waits, nor
+    /// one the host has refused for good.
     public var isReconnecting: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return reconnectingMirror
+        return reconnectingMirror && wantsConnectionMirror
     }
     private var reconnectPending = false
 
