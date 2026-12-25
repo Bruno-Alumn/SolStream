@@ -134,4 +134,53 @@ final class LaunchMatchTests: XCTestCase {
         XCTAssertEqual(LaunchMatch.afterLaunch("Notepad", in: windows, knownPIDs: [10],
                                                streamed: [1])?.id, 2)
     }
+
+    // MARK: - What the host says
+
+    private func owned(_ title: String, by path: String?, id: UInt64 = 1) -> RemoteWindow {
+        var window = window(title, id: id)
+        window.appPath = path
+        return window
+    }
+
+    private let spotify = RemoteApp(name: "Spotify", path: #"C:\Start\Spotify.lnk"#)
+
+    /// A player's title is the song. Picking it again while it was open found
+    /// no window, started it, and waited for one that never came.
+    func testTheHostsWordIsTakenWhateverTheTitle() {
+        let windows = [owned("Inbox - Mail", by: nil, id: 1),
+                       owned("Daft Punk - One More Time", by: #"c:\start\SPOTIFY.lnk"#, id: 2)]
+        XCTAssertEqual(LaunchMatch.existing(spotify.name, path: spotify.path, in: windows)?.id, 2)
+        XCTAssertEqual(LaunchMatch.afterLaunch(spotify.name, path: spotify.path, in: windows,
+                                               knownPIDs: [100])?.id, 2)
+        // Streamed already, and Add App wants another.
+        XCTAssertNil(LaunchMatch.afterLaunch(spotify.name, path: spotify.path, in: windows,
+                                             knownPIDs: [100], streamed: [2]))
+        // A host from before this says nothing.
+        XCTAssertNil(LaunchMatch.existing(spotify.name, path: spotify.path, in: [windows[0]]))
+        XCTAssertEqual(AppLink.of(.running(windows[1]), host: "pc", apps: [spotify]),
+                       AppLink(host: "pc", app: spotify), "remembered by the song")
+    }
+
+    func testAWindowTheHostSaysIsAnothersIsNotTaken() {
+        let other = owned("Spotify", by: #"C:\Start\Editor.lnk"#)
+        XCTAssertNil(LaunchMatch.existing(spotify.name, path: spotify.path, in: [other]))
+        XCTAssertNil(LaunchMatch.afterLaunch(spotify.name, path: spotify.path, in: [other],
+                                             knownPIDs: [1]))
+    }
+
+    /// Paint 3D's window is not Paint's, with Paint 3D installed; "Spotify
+    /// Premium" is still Spotify's.
+    func testALongerNameInstalledKeepsItsWindow() {
+        let installed = ["Paint", "Paint 3D", "Teams", "Microsoft Teams", "Spotify"]
+            .map { RemoteApp(name: $0, path: $0) }
+        func found(_ name: String, _ title: String) -> Bool {
+            LaunchMatch.existing(name, path: name, in: [window(title)], installed: installed) != nil
+        }
+        XCTAssertFalse(found("Paint", "Paint 3D"))
+        XCTAssertTrue(found("Paint 3D", "Paint 3D"))
+        XCTAssertTrue(found("Paint", "Untitled - Paint"))
+        XCTAssertTrue(found("Spotify", "Spotify Premium"))
+        XCTAssertTrue(found("Teams", "Chat | Microsoft Teams"))
+    }
 }

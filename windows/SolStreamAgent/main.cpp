@@ -1258,6 +1258,8 @@ struct AppEntry {
     // The .lnk or .url itself, or shell:AppsFolder\<AppUserModelID> for an
     // application from the Store; ShellExecute resolves either.
     std::wstring path;
+    // When a .lnk was last written; zero for the others.
+    FILETIME written{};
 };
 
 /// Walk a Start Menu tree collecting shortcuts.
@@ -1308,7 +1310,7 @@ void ScanShortcuts(const std::wstring& dir, std::vector<AppEntry>& out, int dept
         if (lowered.find(L"uninstall") != std::wstring::npos) {
             continue;
         }
-        out.push_back(AppEntry{ToUtf8(stem), full});
+        out.push_back(AppEntry{ToUtf8(stem), full, found.ftLastWriteTime});
     } while (FindNextFileW(handle, &found));
     FindClose(handle);
 }
@@ -1356,7 +1358,7 @@ void ScanPackagedApps(std::vector<AppEntry>& out) {
                 && name && *name
                 // As for shortcuts: never an uninstaller by accident.
                 && FoldCase(name).find(L"uninstall") == std::wstring::npos) {
-                out.push_back(AppEntry{ToUtf8(name), kAppsFolderPrefix + std::wstring(id)});
+                out.push_back(AppEntry{ToUtf8(name), kAppsFolderPrefix + std::wstring(id), {}});
                 ++kept;
             }
             CoTaskMemFree(name);
@@ -1414,6 +1416,76 @@ std::vector<AppEntry> EnumerateApps() {
     return apps;
 }
 
+/// What an application on the list starts. A shortcut is read, not resolved:
+/// resolving looks for a target that has moved, on the network if it was there,
+/// and can put a dialog up. Needs COM on this thread.
+solstream::StartedProgram StartedBy(const AppEntry& app) {
+    if (IsAppsFolderPath(app.path)) {
+        return {app.path.substr(wcslen(kAppsFolderPrefix)), false};
+    }
+    if (app.path.size() <= 4 || _wcsicmp(app.path.c_str() + app.path.size() - 4, L".lnk") != 0) {
+        return {};
+    }
+    // Kept from one walk to the next, each until its shortcut is written
+    // again: there are a few hundred, and the list is made every ten seconds
+    // while the Mac's picker is up. No lock: see AdvertisedApps.
+    struct Read {
+        FILETIME written;
+        solstream::StartedProgram started;
+    };
+    static std::map<std::wstring, Read> read;
+    const auto known = read.find(app.path);
+    if (known != read.end() && CompareFileTime(&known->second.written, &app.written) == 0) {
+        return known->second.started;
+    }
+    solstream::StartedProgram started;
+    IShellLinkW* link = nullptr;
+    IPersistFile* file = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_IShellLinkW, (void**) &link))
+        && SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void**) &file))
+        && SUCCEEDED(file->Load(app.path.c_str(), STGM_READ))) {
+        wchar_t raw[1024] = {}, target[1024] = {}, arguments[INFOTIPSIZE] = {};
+        if (link->GetPath(raw, 1024, nullptr, SLGP_RAWPATH) == S_OK) {
+            const DWORD length = ExpandEnvironmentStringsW(raw, target, 1024);
+            if (length > 4 && length <= 1024 && _wcsicmp(target + length - 5, L".exe") == 0) {
+                started.program = target;
+            }
+        }
+        started.arguments = FAILED(link->GetArguments(arguments, INFOTIPSIZE)) || *arguments;
+    }
+    if (file) {
+        file->Release();
+    }
+    if (link) {
+        link->Release();
+    }
+    read[app.path] = Read{app.written, started};
+    return started;
+}
+
+/// The applications on the list by what they start, for telling whose an open
+/// window is: OwnedPrograms' keys, and each application's path on the list.
+std::map<std::wstring, std::wstring> AppsByProgram(const std::vector<AppEntry>& apps) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::vector<solstream::StartedProgram> started;
+    started.reserve(apps.size());
+    for (const AppEntry& app : apps) {
+        started.push_back(StartedBy(app));
+    }
+    if (SUCCEEDED(com)) {
+        CoUninitialize();
+    }
+    const std::vector<std::wstring> owned = solstream::OwnedPrograms(started);
+    std::map<std::wstring, std::wstring> by_program;
+    for (size_t i = 0; i < apps.size(); ++i) {
+        if (!owned[i].empty()) {
+            by_program[owned[i]] = apps[i].path;
+        }
+    }
+    return by_program;
+}
+
 /// Is this one of the applications the agent itself advertised?
 ///
 /// `launch` used to run whatever path arrived on the wire, which made the agent
@@ -1440,6 +1512,7 @@ std::vector<AppEntry> EnumerateApps() {
 /// No lock: commands are served one at a time, on one thread.
 std::vector<AppEntry> g_advertised_apps;
 std::set<std::wstring> g_advertised_paths;
+std::map<std::wstring, std::wstring> g_apps_by_program;
 ULONGLONG g_advertised_at = 0;
 constexpr ULONGLONG kAdvertisedTtlMs = 10000;
 
@@ -1452,6 +1525,7 @@ const std::vector<AppEntry>& AdvertisedApps() {
         for (const AppEntry& app : g_advertised_apps) {
             g_advertised_paths.insert(FoldCase(app.path));
         }
+        g_apps_by_program = AppsByProgram(g_advertised_apps);
         g_advertised_at = now;
     }
     return g_advertised_apps;
@@ -1469,6 +1543,66 @@ bool IsAdvertisedApp(const std::wstring& path) {
     }
     AdvertisedApps();
     return g_advertised_paths.count(folded) != 0;
+}
+
+/// The program a process runs, its whole path; empty when Windows will not say.
+std::wstring ProgramPath(HANDLE process) {
+    wchar_t path[1024] = {};
+    DWORD length = 1024;
+    return QueryFullProcessImageNameW(process, 0, path, &length) ? path : std::wstring();
+}
+
+/// A Store application's process's AppUserModelID; empty for any other.
+std::wstring PackagedAppId(HANDLE process) {
+    // By name: Windows 8 has it, and the cross build's import library may not.
+    using Ask = LONG(WINAPI*)(HANDLE, UINT32*, PWSTR);
+    static const Ask ask = reinterpret_cast<Ask>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetApplicationUserModelId")));
+    wchar_t id[256] = {};
+    UINT32 length = 256;
+    return ask && ask(process, &length, id) == ERROR_SUCCESS ? id : std::wstring();
+}
+
+/// The application on the list whose window a process's is, as `apps` names
+/// it, or empty when that can't be said for sure. By the program and not by
+/// the title: a player's title is the song, an editor's the document, and
+/// neither names the application.
+///
+/// From the list as it was last made, however long ago: `windows` is asked
+/// for at every change on the PC, and what is installed changes far less.
+std::wstring AppOfProcess(DWORD pid) {
+    if (g_advertised_at == 0) {
+        AdvertisedApps();
+    }
+    HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!process) {
+        return {};
+    }
+    const std::wstring program = ProgramPath(process);
+    const std::wstring id = PackagedAppId(process);
+    CloseHandle(process);
+    if (program.empty() || solstream::IsSharedProgram(program)) {
+        return {};
+    }
+    for (const std::wstring& key : {FoldCase(id), FoldCase(program)}) {
+        const auto app = key.empty() ? g_apps_by_program.end() : g_apps_by_program.find(key);
+        if (app != g_apps_by_program.end()) {
+            return app->second;
+        }
+    }
+    return {};
+}
+
+/// Whether a window is a game launcher's own -- Steam's library, its
+/// "Launching…" -- and not the game a link to it was opened for.
+bool IsLaunchersWindow(DWORD pid) {
+    HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!process) {
+        return false;
+    }
+    const std::wstring program = ProgramPath(process);
+    CloseHandle(process);
+    return solstream::IsGameLauncher(program);
 }
 
 /// Start an application and return the window it opens.
@@ -1670,6 +1804,13 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
     const ULONGLONG deadline = asked_at + timeout_ms;
     HWND fallback = nullptr;
     ULONGLONG fallback_seen = 0;
+    // A game's link goes to its launcher, whose window is not the game's: it
+    // was answered with after three seconds, and the game opened with nobody
+    // attached to it. Kept for the end of the wait, when it may be asking for
+    // something: a sign-in, an update.
+    const bool through_launcher =
+        path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".url") == 0;
+    HWND launcher = nullptr;
     while (GetTickCount64() < deadline) {
         Sleep(250);
         // The first new window may be a splash screen or an updater's, closed
@@ -1683,6 +1824,10 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
         }
         for (const OpenWindow& window : OpenUserWindows()) {
             if (before.count(window.handle)) {
+                continue;
+            }
+            if (through_launcher && IsLaunchersWindow(window.pid)) {
+                launcher = window.handle;
                 continue;
             }
             if (launched_pid && window.pid == launched_pid) {
@@ -1712,22 +1857,45 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
         // genuinely new window still wins if one is on its way.
         if (!fallback && GetTickCount64() - start > 4000) {
             const HWND foreground = GetForegroundWindow();
+            DWORD foreground_pid = 0;
+            if (foreground) {
+                GetWindowThreadProcessId(foreground, &foreground_pid);
+            }
             // Unless the Mac's own click explains it. The other stream
             // windows stay usable during a launch, and a click into one
             // brings it to the front on the PC: a slow start was answered
             // with that window, and the application that was asked for
             // opened a moment later with nobody attached to it. Waited on
             // further instead.
-            if (foreground && foreground != foreground_before && IsUserWindow(foreground)
+            if (through_launcher && IsLaunchersWindow(foreground_pid)) {
+                if (foreground != foreground_before && IsUserWindow(foreground)) {
+                    launcher = foreground;
+                }
+            } else if (foreground && foreground != foreground_before && IsUserWindow(foreground)
                 && !solstream::ForegroundIsMacsOwnDoing(HeldWindow(foreground, nullptr),
                                                         solstream::g_mac_press_at.load(),
                                                         asked_at)) {
                 Log("[agent] no new window; taking the newly focused one instead");
                 return IdFromWindow(foreground);
             }
+            // Or nothing changed at all, because it was open and in front
+            // already: the application last streamed usually still is. The
+            // wait then ran to its end and found nothing.
+            const std::wstring asked_for = FoldCase(path);
+            for (const OpenWindow& window : OpenUserWindows()) {
+                if (FoldCase(AppOfProcess(window.pid)) == asked_for) {
+                    Log("[agent] no new window; taking the one it has open already");
+                    return IdFromWindow(window.handle);
+                }
+            }
         }
     }
-    return fallback && IsWindow(fallback) && IsUserWindow(fallback) ? IdFromWindow(fallback) : 0;
+    for (HWND window : {fallback, launcher}) {
+        if (window && IsWindow(window) && IsUserWindow(window)) {
+            return IdFromWindow(window);
+        }
+    }
+    return 0;
 }
 
 // ── Clipboard ────────────────────────────────────────────────────────────────
@@ -5333,6 +5501,8 @@ std::string WindowsJson(const std::vector<WindowInfo>& windows) {
     // unaware window answers 96 wherever it is.
     // 0 when there is no capture display.
     const UINT capture_dpi = MonitorDpi(MonitorFromDeviceName(CaptureDisplay()));
+    // Asked once a process: many have several windows.
+    std::map<DWORD, std::wstring> app_of;
     for (size_t i = 0; i < windows.size(); ++i) {
         const WindowInfo& window = windows[i];
         std::string entry = i ? "," : "";
@@ -5341,6 +5511,13 @@ std::string WindowsJson(const std::vector<WindowInfo>& windows) {
         entry += ",\"pid\":" + std::to_string(window.pid);
         entry += ",\"title\":\"" + JsonEscape(window.title) + "\"";
         entry += ",\"class\":\"" + JsonEscape(window.class_name) + "\"";
+        if (!app_of.count(window.pid)) {
+            app_of[window.pid] = AppOfProcess(window.pid);
+        }
+        // The path `apps` gives the application this window is, when that is sure.
+        if (!app_of[window.pid].empty()) {
+            entry += ",\"app\":\"" + JsonEscape(ToUtf8(app_of[window.pid])) + "\"";
+        }
         entry += ",\"x\":" + std::to_string(window.client.left);
         entry += ",\"y\":" + std::to_string(window.client.top);
         entry += ",\"w\":" + std::to_string(window.client.right - window.client.left);

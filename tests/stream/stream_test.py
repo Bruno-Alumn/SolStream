@@ -593,6 +593,62 @@ def minimised(control, window):
         control.ask({"cmd": "lock", "on": 0, **this}, "locked")
 
 
+# One window at most, as a music player or a chat has it, and its title what it
+# shows: started again, it brings that window forward and ends.
+PLAYER = """
+using System; using System.Runtime.InteropServices; using System.Threading; using System.Windows.Forms;
+class Player : Form {
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string type, string title);
+    [STAThread] static void Main() {
+        bool first;
+        using (new Mutex(true, "SolStreamTestPlayer", out first)) {
+            if (!first) { SetForegroundWindow(FindWindow(null, "One More Song")); return; }
+            Application.Run(new Player { Text = "One More Song", Width = 500, Height = 300 });
+        }
+    }
+}
+"""
+
+
+def open_again(control):
+    """An app whose title doesn't name it is known by its program, and opened again."""
+    print("An app open already", flush=True)
+    compiler = pathlib.Path(os.environ["SystemRoot"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+    if not compiler.exists():
+        print("  skipped: nothing here to build one with", flush=True)
+        return
+    link = pathlib.Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs",
+                        "SolStream Test Player.lnk")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        source, program = pathlib.Path(folder, "player.cs"), pathlib.Path(folder, "Player.exe")
+        source.write_text(PLAYER)
+        subprocess.run([str(compiler), "/nologo", "/target:winexe", f"/out:{program}",
+                        "/r:System.Windows.Forms.dll", str(source)], check=True)
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "$l = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK); "
+                        "$l.TargetPath = $env:PROGRAM; $l.Save()"], check=True,
+                       env={**os.environ, "LINK": str(link), "PROGRAM": str(program)})
+        try:
+            def launch():
+                began = time.monotonic()
+                window = control.ask({"cmd": "launch", "path": str(link)}, "window")
+                return window, time.monotonic() - began
+
+            first, took = launch()
+            check(first.get("alive"), f"it opens ({took:.1f} s): {first}")
+            listed = {w["id"]: w for w in control.ask({"cmd": "windows"}, "windows")["windows"]}
+            window = listed.get(first["id"], {})
+            check(window.get("title") == "One More Song" and window.get("app") == str(link),
+                  f"its window is known for its own: {window}")
+            again, took = launch()
+            check(again.get("id") == first["id"] and took < 10,
+                  f"opened again, in front already, it is that window ({took:.1f} s)")
+        finally:
+            subprocess.run(["taskkill", "/F", "/IM", program.name], capture_output=True, check=False)
+            link.unlink(missing_ok=True)
+
+
 def web_app(control):
     """Quitting a web app closes it, and not the browser that runs it.
 
@@ -638,6 +694,7 @@ def web_app(control):
             until(lambda: listed("SolStreamWebApp"), "the web app's window never appeared")
             tabs, app = listed("SolStreamTabs"), listed("SolStreamWebApp")
             check(process(tabs) == process(app) != 0, "Edge runs both in one process")
+            check("app" not in tabs and "app" not in app, "and neither is said to be Edge's own")
             answer = control.ask({"cmd": "quit", "id": app["id"]}, "quit")
             check(answer.get("ok") and answer.get("windows") == 1, f"one window is closed: {answer}")
             until(lambda: not listed("SolStreamWebApp"), "the web app never closed")
@@ -875,6 +932,7 @@ def test(host_exe, address, token, artifacts, target):
     control.ask({"cmd": "media", "op": "stop"}, "media")
     minimised(control, window)
     web_app(control)
+    open_again(control)
     control.close()
     time.sleep(1)
     displays_change(address, token)

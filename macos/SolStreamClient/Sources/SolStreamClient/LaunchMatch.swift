@@ -3,9 +3,10 @@ import AgentChannel
 
 /// Which open window, if any, is an installed application's own.
 ///
-/// The host knows an installed application by its Start Menu name alone --
-/// its windows carry a title, a class and a process id, but not the program
-/// they belong to -- and those names are short: "Mail", "Photos", "Word".
+/// The host says so itself where it is sure, by the program the window runs
+/// (`RemoteWindow.appPath`). The rest is by the title: for a host from before
+/// that, and for what it is not sure of. All there is then is the
+/// application's Start Menu name, and those are short: "Mail", "Photos", "Word".
 /// Taking any window whose title merely contained the name attached to a
 /// Gmail tab for Mail and to Notepad++ for Notepad, and the application asked
 /// for could not be opened at all while the other window was up.
@@ -61,7 +62,22 @@ enum LaunchMatch {
     /// the one window that mentions it, if only one does. Nil, and then it is
     /// launched: launching what was already open costs a wait, and attaching
     /// to the wrong window streams the wrong application.
-    static func existing(_ name: String, in windows: [RemoteWindow]) -> RemoteWindow? {
+    ///
+    /// `path` is the application's as the host lists it. A window the host
+    /// says is its own is, whatever the title: a player's is the song, and
+    /// picking the player again waited half a minute and gave up. One it says
+    /// is another's is not, nor one whose title fits a longer name among the
+    /// `installed`: Paint 3D's window for Paint.
+    static func existing(_ name: String, path: String? = nil, in windows: [RemoteWindow],
+                         installed: [RemoteApp] = []) -> RemoteWindow? {
+        if let own = windows.first(where: { isOwn($0, path) }) { return own }
+        let longer = installed.map(\.name).filter {
+            normalised($0).hasPrefix(normalised(name) + " ")
+        }
+        let windows = windows.filter { window in
+            window.appPath == nil
+                && !longer.contains { isConfident(title: window.title, name: $0) }
+        }
         if let sure = windows.first(where: { isConfident(title: $0.title, name: name) }) {
             return sure
         }
@@ -78,12 +94,22 @@ enum LaunchMatch {
     /// called new. Failing that, what `existing` would take, among the windows
     /// not in `streamed`: Add App asking for an app that is streamed already
     /// wants another window of it, not the one on screen.
-    static func afterLaunch(_ name: String, in windows: [RemoteWindow],
+    static func afterLaunch(_ name: String, path: String? = nil, in windows: [RemoteWindow],
                             knownPIDs: Set<Int>, streamed: Set<UInt64> = []) -> RemoteWindow? {
+        if let own = windows.first(where: { isOwn($0, path) && !streamed.contains($0.id) }) {
+            return own
+        }
+        let windows = windows.filter { $0.appPath == nil }
         let fresh = knownPIDs.isEmpty ? [] : windows.filter { !knownPIDs.contains($0.pid) }
         return fresh.first { isConfident(title: $0.title, name: name) }
             ?? fresh.first { mentions(title: $0.title, name: name) }
             ?? existing(name, in: windows.filter { !streamed.contains($0.id) })
+    }
+
+    /// Whether the host says the window is the application's at `path`.
+    static func isOwn(_ window: RemoteWindow, _ path: String?) -> Bool {
+        guard let path, let owner = window.appPath else { return false }
+        return owner.caseInsensitiveCompare(path) == .orderedSame
     }
 
     // MARK: - Reading a title

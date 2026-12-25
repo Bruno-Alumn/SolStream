@@ -1160,7 +1160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent.windows { [weak self] windows in
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    if let existing = LaunchMatch.existing(app.name, in: windows) {
+                    if let existing = LaunchMatch.existing(app.name, path: app.path, in: windows,
+                                                           installed: self.pickerApps) {
                         Log.info("[app] \"\(app.name)\" is already open; attaching to "
                                  + "\"\(existing.title)\"")
                         self.attach(existing, host: host, agent: agent)
@@ -1218,7 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     agent.windows { windows in
                         DispatchQueue.main.async {
                             guard let existing = LaunchMatch.afterLaunch(
-                                app.name, in: windows, knownPIDs: knownPIDs,
+                                app.name, path: app.path, in: windows, knownPIDs: knownPIDs,
                                 streamed: streamed) else {
                                 failed("\(app.name) didn't open a window. If it opened on the PC's own "
                                        + "screen, pick its Open window row; otherwise try again.")
@@ -3234,7 +3235,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // again wants another window of it.
                     let streamed = self.streamedWindowIDs
                     if let existing = LaunchMatch.existing(
-                        app.name, in: Self.addable(windows, streamed: streamed)) {
+                        app.name, path: app.path,
+                        in: Self.addable(windows, streamed: streamed),
+                        installed: self.addPickerApps) {
                         Log.info("[app] \"\(app.name)\" is already open; adding "
                                  + "\"\(existing.title)\"")
                         done()

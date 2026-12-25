@@ -80,6 +80,11 @@ public struct RemoteWindow: Sendable, Equatable, Identifiable {
     /// Map came out a third short on a 125% primary. A host that predates this
     /// reports nothing, and the current size is used as before.
     public var naturalWidth: Int = 0
+    /// The installed application this window is, as `RemoteApp.path` names it,
+    /// when the host is sure: it goes by the program, and leaves out those,
+    /// browsers first, whose windows can be another application's. Nil then,
+    /// and from a host from before this.
+    public var appPath: String?
     public var naturalHeight: Int = 0
     public var naturalSize: CGSize {
         naturalWidth > 0 && naturalHeight > 0
@@ -3899,6 +3904,7 @@ public final class AgentConnection {
                                   occludedBy: entry["occludedBy"] as? String,
                                   captionInset: entry["captionInset"] as? Int ?? 0)
         window.naturalWidth = entry["naturalW"] as? Int ?? 0
+        window.appPath = entry["app"] as? String
         window.naturalHeight = entry["naturalH"] as? Int ?? 0
         return window
     }

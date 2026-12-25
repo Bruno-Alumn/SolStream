@@ -6127,6 +6127,38 @@ void TestAppIds() {
     CHECK(!IsLaunchableUrl(L""));
 }
 
+/// Whose an open window is, by the program it runs: only where that is sure.
+void TestOwnedPrograms() {
+    using solstream::IsGameLauncher;
+    using solstream::IsSharedProgram;
+    using solstream::OwnedPrograms;
+    using solstream::ProgramFile;
+    CHECK(ProgramFile(L"C:\\Apps\\Spotify\\Spotify.exe") == L"spotify.exe");
+    CHECK(ProgramFile(L"Spotify.exe") == L"spotify.exe");
+    CHECK(IsSharedProgram(L"C:\\Program Files\\Google\\Chrome\\Application\\CHROME.EXE"));
+    CHECK(IsSharedProgram(L"C:\\Windows\\explorer.exe"));
+    CHECK(!IsSharedProgram(L"C:\\Apps\\Spotify.exe"));
+    CHECK(IsGameLauncher(L"C:\\Program Files (x86)\\Steam\\steam.exe"));
+    CHECK(IsGameLauncher(L"D:\\Epic\\EpicGamesLauncher.exe"));
+    CHECK(!IsGameLauncher(L"D:\\Steam\\steamapps\\common\\Game\\game.exe"));
+
+    const std::vector<std::wstring> owned = OwnedPrograms({
+        {L"C:\\Apps\\Spotify.exe", false},
+        {L"SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", false},
+        {L"C:\\Apps\\Update.exe", true},                  // a stub with arguments
+        {L"C:\\Chrome\\chrome.exe", false},               // shows web apps as well
+        {L"C:\\Office\\tool.exe", false},                 // two entries start it
+        {L"c:\\office\\TOOL.exe", true},
+        {L"", false},
+    });
+    CHECK(owned.size() == 7);
+    CHECK(owned[0] == L"c:\\apps\\spotify.exe");
+    CHECK(owned[1] == L"spotifyab.spotifymusic_zpdnekdrzrea0!spotify");
+    for (size_t i = 2; i < owned.size(); ++i) {
+        CHECK(owned[i].empty());
+    }
+}
+
 // ── Pictures and files in chunks ─────────────────────────────────────────────
 
 /// Where a clipboard DIB's pixels start, once it is a BMP file.
@@ -7130,6 +7162,7 @@ int wmain(int argc, wchar_t** argv) {
     TestCommandLine(vector, scratch);
     TestEnvironment();
     TestInstallOptions();
+    TestOwnedPrograms();
     TestHostLogSink();
     TestDriverDownloadFailure();
     TestSetUpFailureText();

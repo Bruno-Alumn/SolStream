@@ -7,6 +7,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace solstream {
 
@@ -27,5 +28,33 @@ bool IsPackagedAppId(const wchar_t* id);
 /// page or file: steam:// and com.epicgames.launcher:// are; http, https,
 /// file and nothing at all are not.
 bool IsLaunchableUrl(const std::wstring& target);
+
+/// The file name at the end of a path, folded: "spotify.exe".
+std::wstring ProgramFile(const std::wstring& path);
+
+/// Whether a program's windows can belong to applications other than the one
+/// its shortcut names: a browser also shows installed web apps, and an
+/// interpreter or Explorer whatever it was started for. Which application such
+/// a window is, only its title says. Takes a path or a file name.
+bool IsSharedProgram(const std::wstring& program);
+
+/// Whether a program is Steam, Epic's or another store's launcher, which a
+/// game's link goes to and which is not the game.
+bool IsGameLauncher(const std::wstring& program);
+
+/// What an application on the list starts: a shortcut's target, or a Store
+/// application's AppUserModelID. Empty when there is no telling.
+struct StartedProgram {
+    std::wstring program;
+    /// The shortcut hands it arguments: "Update.exe --processStart", a web app
+    /// in its browser, one profile of several.
+    bool arguments = false;
+};
+
+/// For each of `started`, what to know its windows by, folded: the program's
+/// path or the application's id. Empty for one whose windows can't be told
+/// from another's -- a shared program, one started with arguments, or one
+/// that two entries start.
+std::vector<std::wstring> OwnedPrograms(const std::vector<StartedProgram>& started);
 
 }  // namespace solstream

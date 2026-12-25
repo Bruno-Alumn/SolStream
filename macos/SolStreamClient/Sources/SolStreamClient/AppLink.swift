@@ -54,8 +54,8 @@ struct AppLink: Codable, Equatable {
     /// The link for what `choice` opened: the application, or for an open
     /// window, the installed application whose window it surely is.
     ///
-    /// Only a sure match (`LaunchMatch.isConfident`), and the longest name of
-    /// those: "Untitled - Notepad" is Notepad's, and a window titled
+    /// The one the host says; else only a sure match by the title
+    /// (`LaunchMatch.isConfident`), and the longest name of those: "Untitled - Notepad" is Notepad's, and a window titled
     /// "Microsoft Teams" is Teams' whether or not an app called "Teams" is
     /// also installed.
     static func of(_ choice: AppPicker.Choice, host: String, apps: [RemoteApp]) -> AppLink {
@@ -63,7 +63,8 @@ struct AppLink: Codable, Equatable {
         case .launch(let app):
             return AppLink(host: host, app: app)
         case .running(let window):
-            let owner = apps.filter { LaunchMatch.isConfident(title: window.title, name: $0.name) }
+            let owner = apps.first { LaunchMatch.isOwn(window, $0.path) }
+                ?? apps.filter { LaunchMatch.isConfident(title: window.title, name: $0.name) }
                 .max { $0.name.count < $1.name.count }
             return owner.map { AppLink(host: host, app: $0) }
                 ?? AppLink(host: host, name: window.title)
