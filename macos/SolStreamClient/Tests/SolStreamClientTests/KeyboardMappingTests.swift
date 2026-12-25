@@ -84,6 +84,14 @@ final class KeyboardMappingTests: XCTestCase {
                                                    characters: letter.uppercased()))
         }
         XCTAssertFalse(InputCapture.isReserved(keyCode: 0x00, flags: [.function], characters: "a"))
+        // Where the layout types no Latin letter, by position.
+        for (code, letter) in [(UInt16(0x03), "а"), (0x0E, "у"), (0x02, "в"), (0x03, "ㄹ"), (0x03, "φ")] {
+            XCTAssertTrue(InputCapture.isReserved(keyCode: code, flags: [.function], characters: letter))
+        }
+        XCTAssertFalse(InputCapture.isReserved(keyCode: 0x00, flags: [.function], characters: "ф"))
+        // D is a step to the right in a game, whatever rests on 🌐.
+        XCTAssertFalse(InputCapture.isReserved(keyCode: 0x02, flags: [.function], characters: "d",
+                                               playing: true))
         for (code, character) in [(0x7B, "\u{F702}"), (0x60, "\u{F708}"), (0x73, "\u{F729}")]
             as [(UInt16, String)] {
             XCTAssertFalse(InputCapture.isReserved(keyCode: code, flags: [.function, .numericPad],

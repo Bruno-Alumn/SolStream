@@ -473,11 +473,14 @@ public final class InputCapture {
     /// screen, E for Emoji & Symbols, D for Dictation. They typed their letter
     /// into the Windows app. Only those three, and 🌐 alone with them: arrows,
     /// Home and the F-keys carry its flag always, and any other letter under a
-    /// 🌐 held by accident is still typed.
+    /// 🌐 held by accident is still typed. By position where the layout types
+    /// no Latin letter, as macOS goes there; and in a game not at all: a finger
+    /// that rests on 🌐, beside ⌃, must not take D from WASD.
     static func isReserved(keyCode: UInt16, flags: NSEvent.ModifierFlags,
-                           characters: String? = nil) -> Bool {
+                           characters: String? = nil, playing: Bool = false) -> Bool {
         if flags.contains(.function), flags.isDisjoint(with: [.command, .control, .option, .shift]) {
-            if let characters, !characters.isEmpty {
+            if playing { return false }
+            if let characters, !characters.isEmpty, characters.allSatisfy(\.isASCII) {
                 return ["f", "e", "d"].contains(characters.lowercased())
             }
             return [0x03, 0x0E, 0x02].contains(keyCode)
@@ -806,7 +809,9 @@ public final class InputCapture {
             let held = heldKeys[event.keyCode]
             guard held != nil
                     || !Self.isReserved(keyCode: event.keyCode, flags: event.modifierFlags,
-                                        characters: event.characters) else {
+                                        characters: event.characters,
+                                        playing: Self.pointerMode == .gaming || isPointerCaptured)
+            else {
                 if event.type == .keyDown {
                     shortcutKeys.insert(event.keyCode)
                 } else {
