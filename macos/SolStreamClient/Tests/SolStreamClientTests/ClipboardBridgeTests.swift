@@ -1479,6 +1479,69 @@ final class ClipboardBridgeTests: XCTestCase {
         XCTAssertEqual(fake.imageWrites, [picture, picture, picture])
     }
 
+    /// A picture with its address, refused twice. `text` is what it carries
+    /// as text beside its link.
+    private func refusePicture(text: String) {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        pasteboard.clearContents()
+        pasteboard.setData(png(), forType: .png)
+        pasteboard.setString(text, forType: .URL)
+        pasteboard.setString(text, forType: .string)
+        for sent in 1...2 {
+            // One tick: another would send what comes after the refusal.
+            bridge.syncNow()
+            waitUntil("the picture went \(sent)") { self.fake.imageWrites.count == sent }
+            fake.answerImageWrite(sequence: nil)
+            settle()
+        }
+    }
+
+    /// The PC is back before the address went in the picture's place: it gets
+    /// the picture, which it was only away for.
+    func testThePictureGoesWhenThePCIsBackBeforeItsAddressWent() {
+        refusePicture(text: "https://example.com/cat.png")
+        bridge.hostCameBack()
+        waitUntil("the picture went") { self.bridge.syncNow(); return self.fake.imageWrites.count == 3 }
+        XCTAssertEqual(fake.writes, [])
+    }
+
+    /// Nor was there anybody to take the address: the picture goes then, too.
+    func testThePictureGoesOnceThePCIsBackWhenItsAddressFailedToo() {
+        refusePicture(text: "https://example.com/cat.png")
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 1)
+        fake.answerWrite(sequence: nil)
+        settle()
+        bridge.hostCameBack()
+        waitUntil("the picture went") { self.bridge.syncNow(); return self.fake.imageWrites.count == 3 }
+        XCTAssertEqual(fake.writes.count, 1)
+    }
+
+    /// The PC took the address: the picture does not go over what it has
+    /// copied since.
+    func testThePictureDoesNotFollowAnAddressThePCTook() {
+        refusePicture(text: "https://example.com/cat.png")
+        waitUntil("the address went") { self.bridge.syncNow(); return self.fake.writes.count == 1 }
+        fake.answerWrite(sequence: 9)
+        settle()
+        bridge.hostCameBack()
+        bridge.syncNow()
+        settle()
+        bridge.syncNow()
+        XCTAssertEqual(fake.imageWrites.count, 2)
+        XCTAssertEqual(fake.writes.count, 1)
+    }
+
+    /// A picture written out as its own address is no use as text.
+    func testAPictureWrittenOutAsItsAddressIsNotSentAsText() {
+        refusePicture(text: "data:image/png;base64,iVBORw0KGgo=")
+        bridge.syncNow()
+        settle()
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes, [])
+    }
+
     /// A copy that crossed before the drop is not sent again after it: the PC
     /// may have copied something since.
     func testACopyThatCrossedIsNotSentAgainWhenThePCIsBack() {

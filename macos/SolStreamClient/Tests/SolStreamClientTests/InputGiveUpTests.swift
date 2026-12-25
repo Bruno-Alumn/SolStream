@@ -338,6 +338,24 @@ final class InputGiveUpTests: XCTestCase {
         }
     }
 
+    /// A host that acknowledges nothing, and play where each press needs one
+    /// before it: what is kept stays bounded, or every event takes longer.
+    func testWhatIsKeptStaysBoundedWithoutAcknowledgements() {
+        var sender = Sender()
+        var now: UInt64 = 0
+        func send(_ blob: Data) { now += 10_000_000; _ = sender.send(blob, at: now) }
+        for n in 0..<300 {
+            let key = UInt16(n % 2 == 0 ? 0x1E : 0x20), other = UInt16(n % 2 == 0 ? 0x20 : 0x1E)
+            send(SMTInput.scanKey(code: key, pressed: true, modifiers: []))
+            send(SMTInput.scanKey(code: other, pressed: false, modifiers: []))
+            for x in 0..<15 { send(point(n * 40 + x)) }
+            send(leftDown)
+            for x in 15..<35 { send(point(n * 40 + x)) }
+            send(leftUp)
+            XCTAssertLessThan(sender.unacked.count, 250)
+        }
+    }
+
     /// Anything, around any gap: the datagrams in it are lost, and what the PC
     /// then makes of the rest is held against what was done here. Every key,
     /// button, scroll and text it takes finds the other keys there as they

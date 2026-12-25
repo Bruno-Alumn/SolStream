@@ -669,8 +669,11 @@ public final class MediaClient {
                 fit.remove(oldest)
             }
         }
+        // What did not fit and is behind the tail goes for good. Kept, a host
+        // that acknowledges nothing would have the list grow for as long as
+        // each press needs one before it.
         let kept = pending.indices.filter {
-            fit.contains($0) || !gone.contains($0) && ($0 >= tailStart || carried.contains($0))
+            fit.contains($0) || !gone.contains($0) && $0 >= tailStart
         }
         let stays = Set(kept.map { pending[$0].seq })
         // Whole, when nothing had to be cut to fit: only then is the first
