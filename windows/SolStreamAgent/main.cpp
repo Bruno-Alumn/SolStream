@@ -3322,13 +3322,30 @@ CaptureVisibility g_capture_visibility;
 /// idle host spent its time on.
 constexpr ULONGLONG kDisplayLookMs = 3000;
 
-/// Look at the displays once, and answer the two questions they settle:
-/// whether the capture display has to be chosen again, and then whether the
-/// one chosen is one nobody can see. Watcher thread only, which runs in every
-/// host, headless and session 0 included.
+/// What the displays were at the last look. Watcher thread only.
+solstream::LayoutWatch g_layout_watch;
+
+/// Look at the displays once, and answer the questions they settle: whether
+/// the capture display has to be chosen again, whether the Mac has to be told
+/// they changed, and whether the display chosen is one nobody can see. Watcher
+/// thread only, which runs in every host, headless and session 0 included.
 void LookAtDisplays() {
     const std::vector<Display> displays = EnumerateDisplays();
     RechooseCaptureDisplayIfStale(displays);
+    std::vector<solstream::DisplayPlace> places;
+    for (const Display& display : displays) {
+        places.push_back({ToWide(display.device_name), display.bounds.left, display.bounds.top,
+                          display.bounds.right, display.bounds.bottom});
+    }
+    if (g_layout_watch.Changed(std::move(places))) {
+        // Any change, the Mac's own `canvas` among them: only the Mac knows
+        // which display its windows are on and where it thinks that is, so it
+        // asks for the list and judges. Not the list itself, which on the wire
+        // is the same as a reply to `displays`.
+        const bool told = PushFeature(solstream::kPushDisplaysChanged,
+                                      "{\"type\":\"displaysChanged\"}");
+        Log("[agent] the displays changed%s", told ? "; told the Mac" : "");
+    }
     g_capture_visibility.invisible = WorkOutCaptureDisplayIsInvisible(
         displays, g_capture_visibility.capture, g_capture_visibility.rescue_to);
 }

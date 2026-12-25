@@ -673,6 +673,63 @@ def web_app(control):
                            capture_output=True, check=False)
 
 
+class DevMode(ctypes.Structure):
+    _fields_ = [("device", ctypes.c_wchar * 32), ("versions", ctypes.c_ushort * 2),
+                ("size", ctypes.c_ushort), ("extra", ctypes.c_ushort), ("fields", ctypes.c_ulong),
+                ("position", ctypes.c_long * 2), ("orientation", ctypes.c_ulong * 2),
+                ("printer", ctypes.c_short * 5), ("form", ctypes.c_wchar * 32),
+                ("log_pixels", ctypes.c_ushort), ("bits", ctypes.c_ulong),
+                ("width", ctypes.c_ulong), ("height", ctypes.c_ulong),
+                ("flags", ctypes.c_ulong), ("frequency", ctypes.c_ulong),
+                ("rest", ctypes.c_ulong * 8)]
+
+
+def another_size():
+    """Give the primary display another size; what it is now, or None."""
+    user32 = ctypes.windll.user32
+    mode = DevMode()
+    mode.size = ctypes.sizeof(DevMode)
+    now = (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
+    index = 0
+    while user32.EnumDisplaySettingsW(None, index, ctypes.byref(mode)):
+        index += 1
+        if (mode.width, mode.height) != now and mode.width >= 800 and mode.bits == 32 \
+                and user32.ChangeDisplaySettingsW(ctypes.byref(mode), 0) == 0:
+            return mode.width, mode.height
+    return None
+
+
+def displays_change(address, token):
+    """A Mac is told when the PC's displays change, if it said it understands."""
+    print("The displays change", flush=True)
+    for pushes in ("title", "title displaysChanged"):
+        listed = "displaysChanged" in pushes
+        control = Control(address, token)
+        check(control.authenticate(pushes=pushes).get("ok"), f"pairs, listing {pushes!r}")
+        time.sleep(4)  # A look at them as they are.
+        size = another_size()
+        try:
+            if size is None:
+                print("  skipped: this display has one size", flush=True)
+                return
+            told, deadline = 0, time.monotonic() + 8
+            control.socket.settimeout(0.5)
+            while time.monotonic() < deadline:
+                try:
+                    told += control.read().get("type") == "displaysChanged"
+                except TimeoutError:
+                    pass
+            control.socket.settimeout(20)
+            check(told == listed, f"told {told} times")
+            displays = control.ask({"cmd": "displays"}, "displays")["displays"]
+            check(any((d["w"], d["h"]) == size for d in displays),
+                  f"and the list it asks for has the new size: {size}")
+        finally:
+            ctypes.windll.user32.ChangeDisplaySettingsW(None, 0)
+            control.close()
+        time.sleep(4)
+
+
 def test(host_exe, address, token, artifacts):
     print("Pairing", flush=True)
     stranger = Control(address, token)
@@ -842,6 +899,8 @@ def test(host_exe, address, token, artifacts):
     minimised(control, window)
     web_app(control)
     control.close()
+    time.sleep(1)
+    displays_change(address, token)
 
 
 def main():

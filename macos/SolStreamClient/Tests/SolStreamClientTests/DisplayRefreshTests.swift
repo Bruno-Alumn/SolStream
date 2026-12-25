@@ -14,6 +14,24 @@ final class DisplayRefreshTests: XCTestCase {
                        "a request that failed, or a reply with no list, is no answer")
     }
 
+    /// The PC says its displays changed: the stream ends only for its own.
+    func testOnlyTheStreamsOwnDisplayMovingCounts() {
+        let monitor = RemoteDisplay(name: #"\\.\DISPLAY1"#, adapter: "NVIDIA GeForce RTX 4070",
+                                    x: 0, y: 0, width: 3440, height: 1440,
+                                    isPrimary: true, isCaptured: false)
+        XCTAssertFalse(AppDelegate.hasMoved(virtual, in: [monitor, virtual]))
+        XCTAssertFalse(AppDelegate.hasMoved(virtual, in: [monitor.resized(width: 2560, height: 1440),
+                                                          virtual]))
+        // The monitor was switched off, and the display went to the corner.
+        let moved = RemoteDisplay(name: virtual.name, adapter: virtual.adapter, x: 0, y: 0,
+                                  width: 3600, height: 2338, isPrimary: true, isCaptured: true)
+        XCTAssertTrue(AppDelegate.hasMoved(virtual, in: [moved]))
+        XCTAssertTrue(AppDelegate.hasMoved(virtual, in: [monitor, virtual.resized(width: 1920,
+                                                                                  height: 1080)]))
+        XCTAssertTrue(AppDelegate.hasMoved(virtual, in: [monitor]), "it is gone")
+        XCTAssertFalse(AppDelegate.hasMoved(virtual, in: []), "no list says nothing")
+    }
+
     func testAnEmptyAnswerIsAnAnswer() {
         XCTAssertEqual(AppDelegate.displaysToUse(answer: [], held: [virtual]), [],
                        "a PC with no display says so, rather than streaming one that has gone")

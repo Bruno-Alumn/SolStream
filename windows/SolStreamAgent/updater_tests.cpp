@@ -1987,6 +1987,9 @@ void TestPushFeatures() {
     CHECK(PushFeaturesFrom("title fullScreen inputBlocked windowOpened")
           == (kPushTitle | kPushFullScreen | kPushInputBlocked | kPushWindowOpened));
     CHECK(PushFeaturesFrom("windowopened") == 0);
+    CHECK(PushFeaturesFrom("title displaysChanged") == (kPushTitle | kPushDisplaysChanged));
+    // The list itself is a reply, and is never pushed by that name.
+    CHECK(PushFeaturesFrom("displays") == 0);
 }
 
 /// A window shown while something is streamed, as the watcher sees it: a
@@ -5475,6 +5478,26 @@ void TestCaptureDisplayIsStale() {
     CHECK(!CaptureDisplayIsStale(L"", {}, L""));
 }
 
+/// The Mac is told when the displays have moved, and only then.
+void TestLayoutWatch() {
+    const DisplayPlace monitor{L"\\\\.\\DISPLAY1", 0, 0, 2560, 1440};
+    const DisplayPlace ours{L"\\\\.\\DISPLAY9", 2560, 0, 5584, 1964};
+    LayoutWatch watch;
+    CHECK(!watch.Changed({monitor, ours}));  // the first look
+    CHECK(!watch.Changed({monitor, ours}));
+    CHECK(!watch.Changed({ours, monitor}));  // listed the other way round
+    // The monitor was switched off: the virtual display moves to the origin.
+    const DisplayPlace moved{ours.name, 0, 0, 3024, 1964};
+    CHECK(watch.Changed({moved}));
+    CHECK(!watch.Changed({moved}));  // said once
+    // Nothing listed while Windows lays them out again, then as before.
+    CHECK(!watch.Changed({}));
+    CHECK(!watch.Changed({moved}));
+    CHECK(watch.Changed({monitor, ours}));
+    // Another size in the same place.
+    CHECK(watch.Changed({monitor, {ours.name, 2560, 0, 4480, 1080}}));
+}
+
 /// A window as File Explorer was measured behaving: per-monitor DPI aware, so
 /// carried onto a monitor of another scaling it takes the size it is given and
 /// THEN scales itself by the ratio of the two. Left of x=3440 is a 125% monitor,
@@ -7113,6 +7136,7 @@ int wmain(int argc, wchar_t** argv) {
     TestVideoCodecs();
     TestReceiveFailures();
     TestCaptureDisplayIsStale();
+    TestLayoutWatch();
     TestRestorePlacement();
     TestWaitForRestore();
     TestPlacementForRestore();

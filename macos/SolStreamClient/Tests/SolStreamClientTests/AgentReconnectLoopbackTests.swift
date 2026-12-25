@@ -740,6 +740,33 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(record.failures, [])
     }
 
+    /// The PC says its displays changed while a request is waiting: the news is
+    /// heard, and the reply still goes to the request.
+    func testDisplaysChangingIsNotTakenForTheReplyBeingWaitedFor() throws {
+        let host = ScriptedHost { _, connection in
+            guard let greeting = connection.greetAndAuthenticate(token: Self.token),
+                  connection.readRecord(timeout: 5) != nil else { return }
+            connection.sendRecord(#"{"type":"displaysChanged"}"#, sealedBy: greeting.channel)
+            connection.sendRecord(ScriptedHost.displays, sealedBy: greeting.channel)
+            Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        let changed = expectation(description: "told that they changed")
+        let answered = expectation(description: "the list")
+        agent.onDisplaysChanged = { changed.fulfill() }
+        agent.onDisplays = { [weak agent] _ in
+            agent?.refreshDisplays { displays in
+                XCTAssertEqual(displays?.count, 1, "the push was taken for the reply")
+                answered.fulfill()
+            }
+        }
+        agent.connect()
+        wait(for: [changed, answered], timeout: 8)
+    }
+
     /// The same with no token to prove: the question is with the user, and a
     /// display list sent meanwhile does not make a session or answer it.
     func testPushesWhileATokenIsAskedForAreNotActedOn() throws {

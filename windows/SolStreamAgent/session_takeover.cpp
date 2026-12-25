@@ -39,6 +39,8 @@ long PushFeaturesFrom(const std::string& names) {
             features |= kPushInputBlocked;
         } else if (name == "windowOpened") {
             features |= kPushWindowOpened;
+        } else if (name == "displaysChanged") {
+            features |= kPushDisplaysChanged;
         }
         if (end == std::string::npos) {
             break;

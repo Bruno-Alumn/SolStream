@@ -1827,6 +1827,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.appWindows.first { $0.remoteWindowID == id }?.hostFullScreenChanged(on)
         }
 
+        agent.onDisplaysChanged = { [weak self, weak agent] in
+            guard let self, let agent else { return }
+            self.checkDisplay(host: host, agent: agent)
+        }
+
         // Named in the title bar of the window it is covering, not broadcast:
         // with two windows open, only one of them may be behind a dialog.
         agent.onOccluded = { [weak self] id, name in
@@ -2243,6 +2248,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// Whether the PC's list says `display` is no longer where, or what, the
+    /// stream took it for. Where it is as well as how big: the same display in
+    /// another place on the PC's desktop puts the app off the captured area,
+    /// and every tile is in desktop coordinates. An empty list says nothing.
+    static func hasMoved(_ display: RemoteDisplay, in displays: [RemoteDisplay]) -> Bool {
+        !displays.isEmpty && !displays.contains {
+            $0.name == display.name && $0.width == display.width && $0.height == display.height
+                && $0.x == display.x && $0.y == display.y
+        }
+    }
+
+    /// The PC says its displays changed. Any of them may have, so the list is
+    /// asked for, and the stream is ended only when the display it shows has
+    /// moved or changed size: its windows are held at places that are no longer
+    /// on it, and the picture is the bare desktop, where a click would land.
+    ///
+    /// Asked again two seconds on before ending anything: a monitor waking up
+    /// can go and come back in that time, and Windows lays them out in steps.
+    private func checkDisplay(host: String, agent: AgentConnection, again: Bool = false) {
+        agent.refreshDisplays { [weak self, weak agent] displays in
+            DispatchQueue.main.async {
+                guard let self, let agent, self.agent === agent, let displays,
+                      !self.appWindows.isEmpty, !self.streamEnded, !self.connectionLostShown,
+                      let display = self.streamDisplay,
+                      Self.hasMoved(display, in: displays) else { return }
+                // Nor under a restart, whose new session would put a picture
+                // over what is said here.
+                guard again, !self.recoveringMedia else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak agent] in
+                        guard let self, let agent else { return }
+                        self.checkDisplay(host: host, agent: agent, again: true)
+                    }
+                    return
+                }
+                Log.info("[app] \(display.name) changed on the PC during the stream; ending it")
+                self.stopSession()
+                agent.closeMediaSession()
+                self.showDisplayChanged(host: host)
+            }
+        }
+    }
+
+    private func showDisplayChanged(host: String) {
+        showEnded("Lost the stream",
+                  detail: "\(pcLabel(host))'s display changed. "
+                      + (streamLink != nil ? "Try Again opens the app again."
+                                           : "Try Again goes back to the app list."))
+    }
+
+    /// Stop the session and let go of it, hearing no more from it. Handlers off
+    /// first: stopping reports `.failed` asynchronously, which would restart it.
+    private func stopSession() {
+        if let old = session {
+            old.onPhase = nil
+            old.onLiveness = nil
+            old.onHostConditions = nil
+            old.stop()
+        }
+        session = nil
+    }
+
     /// Open a new media session for the windows already on screen.
     ///
     /// A `StreamSession` cannot be restarted in place — `stop()` releases the
@@ -2272,20 +2338,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // display's pixels, so streaming the new one would show the wrong part
         // of it: back to the picker instead. Current after a reconnect, because
         // `onReconnected` fires only once the greeting's display list is in.
-        let displays = agent.displays
-        // Where it is as well as how big: the same display back in another
-        // place on the PC's desktop puts the app off the captured area, and
-        // every tile is in desktop coordinates.
-        if !displays.isEmpty, !displays.contains(where: {
-            $0.name == display.name && $0.width == display.width && $0.height == display.height
-                && $0.x == display.x && $0.y == display.y
-        }) {
+        if Self.hasMoved(display, in: agent.displays) {
             Log.info("[app] \(display.name) changed while the stream was down; "
                      + "returning to the picker")
-            showEnded("Lost the stream",
-                      detail: "\(pcLabel(host))'s display changed. "
-                          + (streamLink != nil ? "Try Again opens the app again."
-                                               : "Try Again goes back to the app list."))
+            showDisplayChanged(host: host)
             return
         }
 
@@ -2313,17 +2369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mediaRecoveryAttempts += 1
         let attempt = mediaRecoveryAttempts
         Log.info("[app] restarting the stream from \(host) (attempt \(attempt))")
-        // Handlers off first: stopping the old session reports `.failed`
-        // asynchronously, which would land in here again. And stopped before
-        // the card goes up: a frame of the old stream handed over after it
-        // took "Applying settings…" down, over a picture that had stopped.
-        if let old = session {
-            old.onPhase = nil
-            old.onLiveness = nil
-            old.onHostConditions = nil
-            old.stop()
-        }
-        session = nil
+        // Before the card goes up: a frame of the old stream handed over after
+        // it took "Applying settings…" down, over a picture that had stopped.
+        stopSession()
         let status = status ?? ("Reconnecting…", "Restarting the stream from \(pcLabel(host))")
         appWindows.forEach {
             $0.setStatus(status.title, detail: status.detail)

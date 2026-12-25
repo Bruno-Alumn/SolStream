@@ -378,6 +378,9 @@ public final class AgentConnection {
     public var onWindowTitle: ((UInt64, String) -> Void)?
     /// A streamed window's taskbar button flashed on the host.
     public var onAttention: ((UInt64) -> Void)?
+    /// A display on the PC moved, changed size, came or went. Which one is for
+    /// `refreshDisplays` to say.
+    public var onDisplaysChanged: (() -> Void)?
     /// A streamed application went full screen on the host (true), or came
     /// out of it (false).
     public var onFullScreen: ((UInt64, Bool) -> Void)?
@@ -1466,6 +1469,7 @@ public final class AgentConnection {
         onAttention = nil
         onFullScreen = nil
         onWindowOpened = nil
+        onDisplaysChanged = nil
         onOpenLink = nil
         onFileOffer = nil
         onOccluded = nil
@@ -3452,6 +3456,11 @@ public final class AgentConnection {
                 DispatchQueue.main.async { [weak self] in self?.onWindowOpened?(opened) }
             }
             return
+        case "displaysChanged":
+            // Unsolicited, sent only to a Mac that listed it. Not the list
+            // itself: a `displays` line is the reply to a request.
+            DispatchQueue.main.async { [weak self] in self?.onDisplaysChanged?() }
+            return
         case "attention":
             // Unsolicited; the host sends one per flash every few seconds.
             if let id = (message["id"] as? NSNumber)?.uint64Value {
@@ -3571,12 +3580,12 @@ public final class AgentConnection {
     static let skippablePushes: Set<String> = ["cursor", "closed", "occluded", "windowsChanged",
                                                "title", "attention", "openURL",
                                                "fileOffer", "fullScreen", "inputBlocked",
-                                               "windowOpened"]
+                                               "windowOpened", "displaysChanged"]
 
     /// Said in the auth line; see the host's PushFeaturesFrom. Every push
     /// newer than the original set is named here once this Mac handles it.
     static let understoodPushes =
-        "title attention openURL fileOffer fullScreen inputBlocked windowOpened"
+        "title attention openURL fileOffer fullScreen inputBlocked windowOpened displaysChanged"
 
     /// A `windowOpened` push, read; nil when it lacks an id or the window it
     /// goes with. A missing place or title reads as zero or empty.

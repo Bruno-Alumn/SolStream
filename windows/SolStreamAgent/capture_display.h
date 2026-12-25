@@ -1,5 +1,5 @@
 // capture_display.h — when the display SolStream captures has to be chosen
-// again.
+// again, and when the displays have moved under the Mac.
 //
 // The host picks it as it starts, and again when its own Set up installs the
 // virtual display. Displays change at other times too: a driver update or
@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace solstream {
@@ -54,5 +55,46 @@ inline bool CaptureDisplayIsStale(const std::wstring& current,
     }
     return !there(current);
 }
+
+/// One display and where it lies on the desktop.
+struct DisplayPlace {
+    std::wstring name;  ///< \\.\DISPLAYn
+    long left = 0, top = 0, right = 0, bottom = 0;
+
+    friend bool operator==(const DisplayPlace& a, const DisplayPlace& b) {
+        return a.name == b.name && a.left == b.left && a.top == b.top && a.right == b.right
+            && a.bottom == b.bottom;
+    }
+};
+
+/// Notices the displays moving, changing size, coming or going between one look
+/// at them and the next.
+///
+/// The Mac says where its windows go in desktop coordinates, from the display
+/// list it was greeted with. A monitor switched off, or a game changing the
+/// primary's resolution, moves every display beside it: the watcher then went
+/// on dragging the application to a place that was no longer on the capture
+/// display, and the Mac showed the bare desktop and clicked on it.
+class LayoutWatch {
+public:
+    /// Whether `now` differs from the last look. The first look is what later
+    /// ones are held against. A look that finds nothing is passed over:
+    /// Windows lists no displays for a moment while it lays them out again.
+    bool Changed(std::vector<DisplayPlace> now) {
+        if (now.empty()) {
+            return false;
+        }
+        // In whatever order Windows lists them.
+        std::sort(now.begin(), now.end(), [](const DisplayPlace& a, const DisplayPlace& b) {
+            return a.name < b.name;
+        });
+        const bool changed = !last_.empty() && !(now == last_);
+        last_ = std::move(now);
+        return changed;
+    }
+
+private:
+    std::vector<DisplayPlace> last_;
+};
 
 }  // namespace solstream

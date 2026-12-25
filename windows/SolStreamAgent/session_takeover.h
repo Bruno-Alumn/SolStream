@@ -67,6 +67,9 @@ constexpr long kPushInputBlocked = 32;
 /// window `parent` (see follow.h) -- and `closed` with its id once it goes,
 /// while the Mac has not taken it on with `place`, `lock` or `topmost`.
 constexpr long kPushWindowOpened = 64;
+/// {"type":"displaysChanged"}: a display moved, changed size, came or went.
+/// The Mac asks for `displays` and sees whether its own is where it was.
+constexpr long kPushDisplaysChanged = 128;
 
 /// The bits for the auth line's "pushes": names separated by spaces or
 /// commas; unknown names are ignored. Nothing for a Mac that sent none.
