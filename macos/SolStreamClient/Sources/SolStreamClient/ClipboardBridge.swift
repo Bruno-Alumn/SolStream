@@ -32,7 +32,8 @@ import AgentChannel
 /// copying the old text again is a change worth sending.
 ///
 /// Pictures cross too, as PNG, when there is no text: a copy with both -- a
-/// web page's selection -- is its text. They go in chunks after the poll
+/// web page's selection -- is its text, unless the text is only the
+/// picture's address, which Safari's Copy Image puts beside it. They go in chunks after the poll
 /// says there is one (`hasImage`), so the poll itself stays a few bytes. A
 /// copied file in Finder carries its icon as a picture, and that icon is not
 /// what was copied, so a copy of files sends nothing.
@@ -497,7 +498,8 @@ final class ClipboardBridge {
             // the clipboard as a string too: sent, the PC's clipboard became
             // "report.pdf" in place of whatever it held.
             let isFiles = pasteboard.types?.contains(.fileURL) ?? false
-            let local = isFiles ? nil : pasteboard.string(forType: .string)
+            let local = isFiles || Self.isPictureWithItsAddress(pasteboard) ? nil
+                : pasteboard.string(forType: .string)
                 .map { AgentConnection.clipboardPayload(Self.macLineEndings($0)) }
             // Looked at once more, after the text: sent only while it is still
             // the copy that settled, and still not private. Otherwise the next
@@ -784,6 +786,25 @@ final class ClipboardBridge {
     static func png(on pasteboard: NSPasteboard) -> Data? {
         var tooLarge = false
         return png(on: pasteboard, tooLarge: &tooLarge)
+    }
+
+    /// Whether the copy is a picture whose only words are an address. Safari's
+    /// Copy Image writes the picture and, as a link and as text, where it came
+    /// from or what it links to; taken for text, the PC pasted that address,
+    /// and where only a picture can go, nothing. An address with anything
+    /// beside it is text somebody selected.
+    static func isPictureWithItsAddress(_ pasteboard: NSPasteboard) -> Bool {
+        let types = pasteboard.types ?? []
+        guard types.contains(.png) || types.contains(.tiff),
+              let words = pasteboard.string(forType: .string)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !words.isEmpty else { return false }
+        if words == pasteboard.string(forType: .URL) { return true }
+        // The text is the address as a person reads it, so its escapes can
+        // differ from the link's.
+        guard words.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let colon = words.firstIndex(of: ":") else { return false }
+        return ["http", "https", "data", "blob", "file"].contains(words[..<colon].lowercased())
     }
 
     /// The picture on `pasteboard` as PNG, if it holds one and is not a copy

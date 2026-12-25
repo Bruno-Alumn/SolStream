@@ -682,6 +682,40 @@ final class ClipboardBridgeTests: XCTestCase {
         XCTAssertEqual(fake.imageWrites.first?.prefix(4), Data([0x89, 0x50, 0x4E, 0x47]))
     }
 
+    /// Safari's Copy Image: the picture, and its address as a link and as
+    /// text. The PC gets the picture; it used to get the address.
+    func testAPictureWithItsAddressIsSentAsThePicture() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        pasteboard.clearContents()
+        pasteboard.setData(NSImage(data: png())!.tiffRepresentation!, forType: .tiff)
+        pasteboard.setString("https://example.com/a%20cat.png", forType: .URL)
+        pasteboard.setString("https://example.com/a%20cat.png", forType: .string)
+        bridge.syncNow()
+        waitUntil("the picture went") { self.fake.imageWrites.count == 1 }
+        XCTAssertEqual(fake.writes, [])
+    }
+
+    func testWhatCountsAsAPicturesAddress() {
+        func isPicture(_ text: String?, link: String? = nil, picture: Bool = true) -> Bool {
+            pasteboard.clearContents()
+            if picture { pasteboard.setData(png(), forType: .png) }
+            if let link { pasteboard.setString(link, forType: .URL) }
+            if let text { pasteboard.setString(text, forType: .string) }
+            return ClipboardBridge.isPictureWithItsAddress(pasteboard)
+        }
+        XCTAssertTrue(isPicture("https://example.com/cat.png", link: "https://example.com/cat.png"))
+        XCTAssertTrue(isPicture("https://example.com/né.png", link: "https://example.com/n%C3%A9.png"))
+        XCTAssertTrue(isPicture("data:image/png;base64,AAAA"))
+        // Words, with or without an address among them, are a selection.
+        XCTAssertFalse(isPicture("A cat: https://example.com/cat.png"))
+        XCTAssertFalse(isPicture("cat"))
+        XCTAssertFalse(isPicture("Note:this"))
+        XCTAssertFalse(isPicture(nil), "a picture alone needs no exception")
+        // A link without a picture is a link.
+        XCTAssertFalse(isPicture("https://example.com/", link: "https://example.com/", picture: false))
+    }
+
     /// Turn the main run loop until `condition` holds: the encode of a TIFF
     /// is off the main thread and answers on it.
     private func waitUntil(_ what: String, _ condition: () -> Bool,
