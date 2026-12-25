@@ -178,8 +178,10 @@ public final class AudioRenderer {
     /// that is watched again.
     private func startAgain() {
         let asked = ringBuffer.wasAsked
-        wake.withLock { $0.started(asked: asked, at: DispatchTime.now().uptimeNanoseconds) }
+        // First, so that a packet in between does not see what the output
+        // asked for before the rest and take it for awake.
         ringBuffer.startOver()
+        wake.withLock { $0.started(asked: asked, at: DispatchTime.now().uptimeNanoseconds) }
         retryQueue.async { [weak self] in
             guard let self, self.isRunning, let audioUnit = self.audioUnit else { return }
             let status = AudioOutputUnitStart(audioUnit)
@@ -261,24 +263,28 @@ public final class AudioRenderer {
         silence.withUnsafeBufferPointer { ringBuffer.write($0) }
     }
 
-    /// When packets started arriving with nothing played, in uptime
-    /// nanoseconds; zero while sound is being played. And when the last
-    /// packet came. Receive thread only.
+    /// When packets started arriving with nothing asked for, in uptime
+    /// nanoseconds; zero while the device asks. And when the last packet came. Receive thread only.
     private var stallSince: UInt64 = 0
     private var lastPacketAt: UInt64 = 0
 
-    /// Whether output has stalled: nothing read out for two seconds of
-    /// packets arriving -- arriving all along, not two sounds with a silence
-    /// between: the host sends nothing while the PC is quiet, and a short
-    /// sound ended before the device read it was measured across the silence
-    /// to the next one. Nor before the device has read anything at all since
-    /// the unit started: a slow one is starting, not stalled. `since` and
+    /// Whether output has stalled: the device has asked for nothing for two
+    /// seconds of packets arriving -- arriving all along, not two sounds with
+    /// a silence between: the host sends nothing while the PC is quiet, and a
+    /// short sound ended before the device read it was measured across the
+    /// silence to the next one. Nor before the device has asked for anything
+    /// at all since the unit started: a slow one is starting, not stalled.
+    ///
+    /// Asked, whether or not it was given anything: an output started for a
+    /// stream watched again may have nothing to play for an hour, and when
+    /// CoreAudio stopped calling in that hour, going by what had been played
+    /// took it for one still starting, and the sound stayed off. `since` and
     /// `lastPacket` are the caller's to keep between calls.
-    static func stalled(playedLately: Bool, hasPlayed: Bool, since: inout UInt64,
+    static func stalled(askedLately: Bool, wasAsked: Bool, since: inout UInt64,
                         lastPacket: inout UInt64, now: UInt64) -> Bool {
         let paused = lastPacket != 0 && now &- lastPacket > 250_000_000
         lastPacket = now
-        if playedLately || !hasPlayed {
+        if askedLately || !wasAsked {
             since = 0
             return false
         }
@@ -303,8 +309,8 @@ public final class AudioRenderer {
         if now.running {
             // Nothing is read out while it rests, and nothing is wrong.
             guard !rest.withLock({ $0.isResting }) else { return true }
-            let stalled = Self.stalled(playedLately: ringBuffer.wasPlayed(within: 1.5),
-                                       hasPlayed: ringBuffer.hasPlayed,
+            let stalled = Self.stalled(askedLately: ringBuffer.wasAsked(within: 1.5),
+                                       wasAsked: ringBuffer.wasAsked,
                                        since: &stallSince, lastPacket: &lastPacketAt,
                                        now: DispatchTime.now().uptimeNanoseconds)
             guard neverWoke() || stalled else { return true }
@@ -868,47 +874,56 @@ final class AudioRingBuffer {
     /// merely written in -- within the last `seconds`. CoreAudio stopping the
     /// callback (a sound server restart, a device gone with nothing to fall back
     /// on) leaves writes arriving and nothing read.
-    /// Forget when the sound was last played: a new unit has not read any
-    /// yet, and must not be judged by the one before it.
+    func wasPlayed(within seconds: Double) -> Bool {
+        os_unfair_lock_lock(lock)
+        let last = lastPlayed
+        os_unfair_lock_unlock(lock)
+        return Self.isWithin(seconds, of: last)
+    }
+
+    /// Whether the device has asked for anything within the last `seconds`.
+    func wasAsked(within seconds: Double) -> Bool {
+        os_unfair_lock_lock(lock)
+        let last = lastAsked
+        os_unfair_lock_unlock(lock)
+        return Self.isWithin(seconds, of: last)
+    }
+
+    /// Whether `last`, in mach time, is less than `seconds` ago; 0 is never.
+    private static func isWithin(_ seconds: Double, of last: UInt64) -> Bool {
+        guard last > 0 else { return false }
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        let now = mach_absolute_time()
+        // The device may have been given its next samples since.
+        guard now > last else { return true }
+        return Double(now - last) * Double(timebase.numer) / Double(timebase.denom) / 1e9 < seconds
+    }
+
+    /// Forget when the device last read: a new unit has not asked for
+    /// anything yet, and must not be judged by the one before it.
     func forgetPlayed() {
         os_unfair_lock_lock(lock)
         lastPlayed = 0
+        lastAsked = 0
         os_unfair_lock_unlock(lock)
     }
 
-    /// Whether the device has asked for anything since `startOver`, whether
-    /// or not there was something to give it.
+    /// Whether the device has asked for anything since `startOver` or
+    /// `forgetPlayed`, whether or not there was something to give it.
     var wasAsked: Bool {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
-        return asked
+        return lastAsked > 0
     }
-    private var asked = false
+    /// When it last did, in mach time; 0 before. Under `lock`.
+    private var lastAsked: UInt64 = 0
 
     /// Started over, and nothing has come to play since.
     var awaitsSound: Bool {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         return startingOver && lastPlayed == 0 && filled == 0
-    }
-
-    /// Whether the device has read anything since `forgetPlayed`.
-    var hasPlayed: Bool {
-        os_unfair_lock_lock(lock)
-        defer { os_unfair_lock_unlock(lock) }
-        return lastPlayed > 0
-    }
-
-    func wasPlayed(within seconds: Double) -> Bool {
-        os_unfair_lock_lock(lock)
-        let last = lastPlayed
-        os_unfair_lock_unlock(lock)
-        guard last > 0 else { return false }
-        var timebase = mach_timebase_info_data_t()
-        mach_timebase_info(&timebase)
-        let elapsed = Double(mach_absolute_time() - last) * Double(timebase.numer)
-            / Double(timebase.denom) / 1e9
-        return elapsed < seconds
     }
 
     /// The levels in force, in samples, for tests.
@@ -997,7 +1012,11 @@ final class AudioRingBuffer {
             if filled > 2 * ceiling, !startingOver {
                 discardOldest(filled - target)
             } else if filled > target {
-                discardOldest(min(filled - target, trimStep))
+                // Two fifths of what came, while a slow start is caught up
+                // with: two milliseconds of each long packet left the sound
+                // behind the picture for up to twenty seconds.
+                let step = startingOver ? max(trimStep, count * 2 / 5) : trimStep
+                discardOldest(min(filled - target, step))
             }
             if filled <= target { trimming = false }
         }
@@ -1019,7 +1038,7 @@ final class AudioRingBuffer {
         leastWaiting = .max
         playedSinceLook = 0
         lastPlayed = 0
-        asked = false
+        lastAsked = 0
         startingOver = true
         os_unfair_lock_unlock(lock)
     }
@@ -1069,7 +1088,7 @@ final class AudioRingBuffer {
     func read(into destination: UnsafeMutablePointer<Int16>, count: Int, now: UInt64) {
         guard count > 0 else { return }
         os_unfair_lock_lock(lock)
-        asked = true
+        lastAsked = max(now, 1)
         // A device that asks for more at a time than the cushion holds would
         // drain it in one read and prime again, over and over, and the sound
         // broke up for the whole session: the cushion is a whole read past it.

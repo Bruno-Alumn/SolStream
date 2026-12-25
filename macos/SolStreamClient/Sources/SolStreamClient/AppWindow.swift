@@ -558,7 +558,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil,
             queue: .main) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                guard let self, !self.isClosing, self.ownFrame != nil,
+                // Not the frame of a full screen: out of it again, the window
+                // would look moved by hand. `noteArranged` sees to it then.
+                guard let self, !self.isClosing, self.ownFrame != nil, !self.fullScreenTransition,
+                      self.window?.styleMask.contains(.fullScreen) == false,
                       self.ownScreens != NSScreen.screens.map(\.frame) else { return }
                 self.noteOwnFrame()
             }

@@ -443,12 +443,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !quitAgreed, appWindows.contains(where: { $0.isSendingHere }) else {
             return .terminateNow
         }
+        // Not over a question already up, this one or another: the block below
+        // would wait until that was answered and then ask, or quit in the
+        // middle of what the answer had started.
+        guard !quitAsked, sender.modalWindow == nil else {
+            NSSound.beep()
+            return .terminateCancel
+        }
+        quitAsked = true
         // Asked once this has answered, not from in here: AppKit asks an app
         // one quit at a time, and a shutdown that came while the question was
         // up waited behind it. From the run loop, not the main queue, which
         // would stand still under the alert, and the sending with it.
         RunLoop.main.perform { [weak self] in
-            guard let self, self.mayDropSends("Quit") else { return }
+            guard let self else { return }
+            defer { self.quitAsked = false }
+            guard self.mayDropSends("Quit") else { return }
             self.quitAgreed = true
             sender.terminate(nil)
         }
@@ -456,6 +466,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     /// The question about files being sent was answered with Quit.
     private var quitAgreed = false
+    /// That question is up, or about to be.
+    private var quitAsked = false
 
     /// Whether a quit comes from the Mac shutting down, restarting or logging
     /// out, which says so in the event that asks for it.

@@ -38,7 +38,7 @@ final class AudioRingBufferTests: XCTestCase {
         let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
         write([Int16](repeating: 0, count: 2400), to: ring)
         ring.startOver()
-        XCTAssertFalse(ring.hasPlayed)
+        XCTAssertFalse(ring.wasPlayed(within: 60))
         var written: [Int16] = []
         for packet in 0..<60 {
             let samples = stereo(frames: 240, startingAt: packet * 240)
@@ -66,7 +66,8 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertFalse(ring.wasAsked)
         XCTAssertEqual(read(960, from: ring), [Int16](repeating: 0, count: 960))
         XCTAssertTrue(ring.wasAsked, "it is alive, with nothing to play yet")
-        XCTAssertFalse(ring.hasPlayed)
+        XCTAssertFalse(ring.wasPlayed(within: 60))
+        XCTAssertTrue(ring.wasAsked(within: 60), "which is what a stall is told by")
         let written = stereo(frames: 72_000)
         for packet in 0..<300 {
             write(Array(written[(packet * 480)..<((packet + 1) * 480)]), to: ring)
@@ -76,6 +77,25 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertEqual(ring.framesDropped, 0)
         ring.startOver()
         XCTAssertFalse(ring.wasAsked, "asked before the rest, which says nothing")
+        XCTAssertFalse(ring.wasAsked(within: 60))
+    }
+
+    /// Caught up with in the same time whatever the packets' length: it was
+    /// two milliseconds of each, twenty seconds of lag with the longest.
+    func testASlowStartIsCaughtUpWithInFiveSecondsWhateverThePackets() {
+        for milliseconds in [5, 10, 20] {
+            let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+            ring.startOver()
+            let frames = 48 * milliseconds
+            for packet in 0..<(1900 / milliseconds) {
+                write(stereo(frames: frames, startingAt: packet * frames), to: ring)
+            }
+            for packet in 0..<(5000 / milliseconds) {
+                _ = read(frames * 2, from: ring)
+                write(stereo(frames: frames, startingAt: packet * frames), to: ring)
+            }
+            XCTAssertLessThanOrEqual(ring.available, 120 * 96, "\(milliseconds) ms packets")
+        }
     }
 
     func testRoundTripsExactly() {
