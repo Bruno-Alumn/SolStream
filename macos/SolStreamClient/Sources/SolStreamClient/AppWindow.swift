@@ -441,10 +441,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// - Parameter quietly: a window the PC opened by itself. With another
     ///   Mac app in front it is only put in front of SolStream's own windows:
     ///   not made key, and SolStream is not brought forward.
+    /// - Parameter beside: it comes back by itself, while the person may be
+    ///   at work in another window or another app: just behind `previous`, and
+    ///   neither it nor SolStream is brought forward.
     /// - Parameter others: the stream windows already open, for a window
     ///   going back to its own place to keep off.
     func show(after previous: NSWindow? = nil, whenPlaced: Bool = false, quietly: Bool = false,
-              others: [NSWindow] = []) {
+              beside: Bool = false, others: [NSWindow] = []) {
         if whenPlaced, !firstPlacementDone {
             revealWhenPlaced = true
             window?.alphaValue = 0
@@ -469,7 +472,11 @@ final class AppWindow: NSObject, NSWindowDelegate {
             noteOwnFrame()
             watchDisplays()
         }
-        guard Follow.showActivates(quietly: quietly, appActive: NSApp.isActive) else {
+        if beside, let previous, previous.isVisible {
+            window?.order(.below, relativeTo: previous.windowNumber)
+            return
+        }
+        guard !beside, Follow.showActivates(quietly: quietly, appActive: NSApp.isActive) else {
             window?.orderFront(nil)
             return
         }

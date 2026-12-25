@@ -124,6 +124,15 @@ final class HiddenRateTests: XCTestCase {
         XCTAssertFalse(view.isDrawingPaused)
     }
 
+    /// A slow draw puts covered drawing off for a while, not for good.
+    func testASlowCoveredDrawIsRestedAfterLongerEachTime() {
+        XCTAssertEqual(MetalView.coveredRest(after: 0.01, last: 0), 0)
+        XCTAssertEqual(MetalView.coveredRest(after: 1, last: 0), 3)
+        XCTAssertEqual(MetalView.coveredRest(after: 1, last: 3), 6)
+        XCTAssertEqual(MetalView.coveredRest(after: 1, last: 60), 60)
+        XCTAssertEqual(MetalView.coveredRest(after: 0.01, last: 60), 0, "quick again")
+    }
+
     /// Behind something else, but shared in a video call all the same.
     func testACoveredWindowIsDrawnNowAndThen() throws {
         _ = NSApplication.shared

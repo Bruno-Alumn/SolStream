@@ -448,6 +448,21 @@ public final class MetalView: NSView {
         coveredTimer?.invalidate()
         coveredTimer = nil
         drawnCovered = nil
+        coveredRest = 0
+        coveredRestsUntil = 0
+    }
+
+    /// How long covered drawing rests after a draw that kept the main thread
+    /// waiting, and until when. Longer each time it does again: a graphics
+    /// card is busy for a moment, a display sleeps for hours.
+    private var coveredRest: TimeInterval = 0
+    private var coveredRestsUntil: TimeInterval = 0
+
+    /// The rest after a draw that took `took`, the last one having been
+    /// `last`; 0 for none. Pure, for the tests.
+    static func coveredRest(after took: TimeInterval, last: TimeInterval) -> TimeInterval {
+        guard took > patienceCovered else { return 0 }
+        return min(max(last * 2, 3), 60)
     }
 
     private func drawCovered() {
@@ -455,13 +470,16 @@ public final class MetalView: NSView {
         let next = pendingPixelBuffer
         let afterCard = pendingEpoch == statusEpoch
         pendingLock.unlock()
-        guard let next, next !== drawnCovered else { return }
+        guard let next, next !== drawnCovered,
+              CACurrentMediaTime() >= coveredRestsUntil else { return }
         drawnCovered = next
         coveredDraws += 1
         let began = CACurrentMediaTime()
         present(next, hidesStatus: afterCard, covered: true)
-        // With the display asleep, say. Kept for when the window is seen.
-        if CACurrentMediaTime() - began > Self.patienceCovered { stopDrawingCovered() }
+        // With the display asleep, say. The picture is kept meanwhile.
+        let now = CACurrentMediaTime()
+        coveredRest = Self.coveredRest(after: now - began, last: coveredRest)
+        coveredRestsUntil = now + coveredRest
     }
 
     /// Whether drawing is paused; see `setDrawingPaused`.

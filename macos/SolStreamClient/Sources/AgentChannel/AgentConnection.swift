@@ -228,7 +228,13 @@ public final class AgentConnection {
     /// there has not proved to be it.
     private var movedFrom: String?
     /// Where something else answered, since the PC was lost: not tried again.
-    private var notThere: [String] = []
+    private var notThere: [String] = [] { didSet { noteRuledOut() } }
+    /// Where a PC was in use by another Mac: it said so before giving a name,
+    /// so it may be the PC or not. Passed over until everything else has been
+    /// tried; see `tryInUseAgain`.
+    private var inUseThere: [String] = [] { didSet { noteRuledOut() } }
+    /// Both, for `ruledOutAddresses`. Guarded by `stateLock`.
+    private var ruledOut: [String] = []
     private let port: UInt16
     let queue = DispatchQueue(label: "com.solstream.agent")
 
@@ -956,6 +962,7 @@ public final class AgentConnection {
             // to be let go of, and what the host says is in the way is right.
             let shown = holder == .thisMac && token?.isEmpty == false
                 ? Self.heldByThisMacMessage(host: shownName) : text
+            if wasNotThere("in use by another Mac", inUse: true) { return }
             Log.error("[agent] \(text)")
             // Before the report, so whoever hears it already finds
             // `willReconnect` false.
@@ -1137,7 +1144,7 @@ public final class AgentConnection {
         queue.async { [weak self] in
             guard let self, self.wantsConnection, !self.sessionUp, self.reconnectAttempt > 0,
                   self.movedFrom == nil, self.token?.isEmpty == false,
-                  !([self.host] + self.notThere).contains(where: { TokenStore.sameHost($0, address) })
+                  !([self.host] + self.notThere + self.inUseThere).contains(where: { TokenStore.sameHost($0, address) })
             else { return }
             if let stale = self.connection {
                 if case .ready = stale.state { return }
@@ -1159,15 +1166,58 @@ public final class AgentConnection {
     /// What answered at the address `look(at:)` tried is not the PC, or not
     /// yet known to be: back to where the PC was.
     /// - Returns: false when no address was being tried.
-    private func wasNotThere(_ why: String) -> Bool {
+    /// - Parameter inUse: it is a PC serving another Mac, and may be the one.
+    private func wasNotThere(_ why: String, inUse: Bool = false) -> Bool {
         guard let from = movedFrom else { return false }
         Log.info("[agent] not the PC at \(host): \(why); going back to \(from)")
-        notThere.append(host)
+        if inUse { inUseThere.append(host) } else { notThere.append(host) }
         host = from
         movedFrom = nil
         dropConnection(AgentError.disconnected)
         return true
     }
+
+    /// Addresses not worth `look(at:)`ing at while the PC is lost: a search
+    /// that names one of them again, for being the first to answer, would
+    /// never come to the right one.
+    public var ruledOutAddresses: [String] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return ruledOut
+    }
+
+    private func noteRuledOut() {
+        stateLock.lock()
+        ruledOut = notThere + inUseThere
+        stateLock.unlock()
+    }
+
+    /// Nothing else was found: the PC another Mac was using may be the one,
+    /// and free by now.
+    public func tryInUseAgain() {
+        queue.async { [weak self] in self?.inUseThere = [] }
+    }
+
+    /// While a session lost here is waited for, something else has this
+    /// address: another PC, by its own name. Left alone, and knocked for
+    /// again: the PC may come back here, or be found at its next address.
+    ///
+    /// Its own token, which this Mac may well hold for its other address, is
+    /// not looked for here as it is on a first connection: the stream, the
+    /// clipboard and the windows on screen would all have gone on with the
+    /// wrong PC, and the right one's pairing would have been written over.
+    private func leaveStranger() {
+        let stranger = greetedName ?? "Another PC"
+        Log.info("[agent] \(host) is \(stranger)'s address now, not the lost PC's; waiting for that")
+        refusedStoredToken = token
+        pendingEphemeral = nil
+        report(.failed("\(stranger) has the address \(shownName) was at. "
+                       + "Looking for \(shownName)…"))
+        dropConnection(AgentError.disconnected, after: Self.strangerDelay)
+    }
+    /// Not at the pace of a PC about to be back: each knock is a refusal, or
+    /// a place taken, on somebody else's PC.
+    private static let strangerDelay: TimeInterval = 5
 
     /// Whether the greeting `hello` is one the PC paired at `address` could
     /// give: by its name, asking for a token, over an encrypted channel.
@@ -3357,11 +3407,16 @@ public final class AgentConnection {
             // other call site — and the agent withholds even the display list
             // until it is satisfied, so there is nothing to race with.
             if message["needsAuth"] as? Bool == true {
+                // Refused here once already since the PC was lost.
+                if isAnotherPC, sessionLostAt != nil, let token, token == refusedStoredToken {
+                    leaveStranger()
+                    return
+                }
                 // None for this address, but one for a PC by this name: the
                 // same PC at a new address, most likely. Proved, not trusted:
                 // only a PC that knows the token too gets past the check on
                 // the auth reply, and only then is it kept for this address.
-                if token?.isEmpty != false, let greetedName,
+                if token?.isEmpty != false, sessionLostAt == nil, let greetedName,
                    let byName = TokenStore.token(forPCNamed: greetedName),
                    byName != refusedNameToken {
                     Log.info("[agent] \(self.host) answers as \(greetedName); trying the token "
@@ -3401,6 +3456,7 @@ public final class AgentConnection {
                 // response to both is to refuse. Falling back to sending the
                 // token would hand it to whichever of the two it was.
                 guard authenticate(with: token) else {
+                    if wasNotThere("its greeting has no challenge to answer") { return }
                     Log.error("[agent] \(host) did not offer an auth challenge")
                     wantsConnection = false
                     report(.failed("\(host) is running an older version of SolStream, "
@@ -3456,6 +3512,7 @@ public final class AgentConnection {
             // a pairing no proof had tested. Final, as the other impersonation
             // checks are: coming back meets the same stranger.
             guard authInFlight else {
+                if wasNotThere("it answered a proof it was not given") { return }
                 Log.error("[agent] \(self.host) answered a proof this Mac had not sent; "
                           + "refusing the connection")
                 pendingEphemeral = nil
@@ -3563,6 +3620,7 @@ public final class AgentConnection {
                 nameToken = nil
                 refusedNameToken = nil
                 notThere = []
+                inUseThere = []
                 if movedFrom != nil {
                     movedFrom = nil
                     let address = host
@@ -3593,6 +3651,9 @@ public final class AgentConnection {
                 pendingEphemeral = nil
                 awaitingToken = true
                 report(.needsToken(host: askedName, rejected: false))
+            } else if isAnotherPC, sessionLostAt != nil, token?.isEmpty == false {
+                leaveStranger()
+                return
             } else if isAnotherPC, let refused = token, refused != refusedStoredToken,
                       refused == TokenStore.token(for: host) {
                 // Another PC at an address this Mac paired with a different

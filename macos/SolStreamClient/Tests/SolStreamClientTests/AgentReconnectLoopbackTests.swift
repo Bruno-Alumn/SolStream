@@ -1750,6 +1750,87 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         }
     }
 
+    /// In use by another Mac, which it says before it gives a name: the PC
+    /// lost may still come back where it was.
+    func testAPCInUseByAnotherMacIsLeftAgainAndAskedOnceMoreLater() throws {
+        try loseAndLook(there: { _, connection in
+            connection.send(#"{"type":"busy","holder":"other","message":"in use"}"#)
+            _ = connection.readLine(timeout: 5)
+        }) { agent, new, states in
+            try self.leftAgain(agent, new, states)
+            XCTAssertEqual(agent.ruledOutAddresses, ["127.0.0.1"])
+            agent.tryInUseAgain()
+            agent.look(at: "127.0.0.1")
+            waitUntil("it may be free by now") { new.connections == 2 }
+        }
+    }
+
+    func testAGreetingWithNoUsableChallengeIsLeftAgain() throws {
+        try loseAndLook(there: { _, connection in
+            connection.send(#"{"type":"hello","version":2,"host":"TEST-PC","needsAuth":true,"#
+                            + #""challenge":"","channelCrypto":2}"#)
+            _ = connection.readLine(timeout: 5)
+        }) { agent, new, states in
+            try self.leftAgain(agent, new, states)
+        }
+    }
+
+    func testAnAnswerToNoProofIsLeftAgain() throws {
+        try loseAndLook(there: { _, connection in
+            connection.send(#"{"type":"auth","ok":true}"#)
+            _ = connection.readLine(timeout: 5)
+        }) { agent, new, states in
+            try self.leftAgain(agent, new, states)
+        }
+    }
+
+    /// The router gave the lost PC's address to another this Mac is paired
+    /// with too. The stream must not go on with that one.
+    func testAnotherPairedPCAtTheOldAddressIsNotGoneOnWith() throws {
+        let other = String(repeating: "cd", count: 32)
+        let lose = DispatchSemaphore(value: 0)
+        let proofs = Observations()
+        let old = ScriptedHost { _, connection in
+            _ = connection.greetAndAuthenticate(token: Self.token)
+            _ = lose.wait(timeout: .now() + 10)
+            connection.close()
+        }
+        let port = try old.start()
+        TokenStore.set(Self.token, for: "::1")
+        TokenStore.set(other, for: "10.9.9.9")
+        TokenStore.setName("OTHER-PC", for: "10.9.9.9")
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        let states = StateRecord(agent)
+        connectAndWaitForGreeting(agent)
+        agent.onReconnected = { XCTFail("it is another PC") }
+        old.stop()
+        lose.signal()
+        waitUntil("nothing answers") { states.failures.contains { !$0.contains("dropped") } }
+        let stranger = ScriptedHost { _, connection in
+            connection.send(#"{"type":"hello","version":2,"host":"OTHER-PC","needsAuth":true,"#
+                            + #""challenge":"\#(ScriptedHost.randomHex(32))","channelCrypto":2}"#)
+            while connection.readLine(timeout: 5) != nil {
+                proofs.append("proofs", "one")
+                connection.send(#"{"type":"auth","ok":false}"#)
+            }
+        }
+        _ = try stranger.start(port: port)
+        defer { stranger.stop() }
+        waitUntil("it is said who answers") { states.failures.contains { $0.contains("OTHER-PC") } }
+        waitUntil("the address is tried again") { stranger.connections >= 2 }
+        waitUntil("and left again") {
+            states.failures.filter { $0.contains("OTHER-PC") }.count >= 2
+        }
+        XCTAssertEqual((proofs.get("proofs") as? [String])?.count, 1,
+                       "one proof, of the lost PC's own token, and none after its refusal")
+        XCTAssertTrue(agent.answeredByAnotherPC)
+        XCTAssertTrue(agent.willReconnect)
+        XCTAssertFalse(states.states.contains { if case .needsToken = $0 { return true } else { return false } })
+        XCTAssertEqual(TokenStore.token(for: "::1"), Self.token)
+        XCTAssertEqual(TokenStore.name(for: "::1"), "TEST-PC")
+    }
+
     private func waitUntil(_ what: String, _ holds: () -> Bool) {
         let deadline = Date(timeIntervalSinceNow: 15)
         while !holds(), Date() < deadline {

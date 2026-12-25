@@ -233,6 +233,13 @@ final class AddAppTests: XCTestCase {
                        "after a PC restart the numbers are given out again")
     }
 
+    func testTheWindowClickedIsToldFromOneThatTookItsNumber() {
+        let clicked = left(2, mail)
+        XCTAssertEqual(AppDelegate.stillThere(clicked, in: [titled(1, "a"), titled(2, "b")])?.id, 2)
+        XCTAssertNil(AppDelegate.stillThere(clicked, in: [titled(2, "b", pid: 900)]))
+        XCTAssertNil(AppDelegate.stillThere(clicked, in: []))
+    }
+
     func testAPCFoundElsewhereIsWhereTheOthersComeBackFrom() {
         XCTAssertEqual(left(1, mail).at("10.0.0.9").link?.host, "10.0.0.9")
         XCTAssertNil(left(1, nil).at("10.0.0.9").link)
