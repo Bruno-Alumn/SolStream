@@ -509,6 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// - Parameter moved: the PC was just found at this address, having left the
     ///   one the link was kept with: it is not looked for again.
     private func open(link: AppLink, moved: Bool = false) {
+        let link = link.at(anyOf: [streamHost, pickerHost])
         NSApp.activate(ignoringOtherApps: true)
         // Whichever window it is: one added beside the first is on screen
         // too, and opened again it was added twice. And the stream's own app
@@ -560,6 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let picker, let agent, AppLink.sameHost(pickerHost, link.host) {
             pendingOpen = link
             picker.show()
+            if !agent.isSessionUp { lookForMovedPC(link) }
             // `isConnected` is a socket, not an answer: one stuck waiting
             // on a sleeping PC counts, and that is the case here.
             if !agent.isConnected || agent.lastFailureMightBeAsleep, let host = pickerHost {
@@ -567,7 +569,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // this click: a new request, so a new wake, and a new try.
                 launchWake?.stop()
                 launchWake = nil
-                if !wakeForLauncher(host: host, agent: agent, picker: picker) {
+                if let movedPC, movedPC.isRunning {
+                    // Not woken before it is known not to be elsewhere, awake.
+                    picker.showWaiting("Connecting to \(pcLabel(host)) to open \(link.name)…")
+                    agent.retryUnanswered()
+                    movedPC.onNotFound = { [weak self, weak agent, weak picker] in
+                        guard let self, let picker, self.picker === picker,
+                              agent?.isSessionUp != true else { return }
+                        _ = self.wakeForLauncher(host: host, agent: agent, picker: picker)
+                    }
+                } else if !wakeForLauncher(host: host, agent: agent, picker: picker) {
                     agent.retryUnanswered()
                 }
             }
@@ -612,8 +623,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !moved { lookForMovedPC(link) }
     }
 
-    /// Look for the PC elsewhere while the picker just shown tries the address
-    /// `link` was kept with, and go there if that one has not answered.
+    /// Look for the PC elsewhere while the picker tries the address `link` was
+    /// kept with, and go there if that one has not answered. Again with every
+    /// further try: a PC just woken, or a Mac just on its network, may only
+    /// now be found.
     private func lookForMovedPC(_ link: AppLink) {
         movedPC?.stop()
         movedPC = nil
@@ -622,7 +635,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let others = TokenStore.addresses(pairedLike: link.host, named: nil)
             .filter { !AppLink.sameHost($0, link.host) }
         guard name != nil || !others.isEmpty else { return }
-        movedPC = MovedPC(host: link.host, name: name, others: others) {
+        movedPC = MovedPC(host: link.host, name: name, others: others,
+                          isNamesake: { TokenStore.isNamesake($0, of: link.host) }) {
             [weak self, weak picker, weak agent] address in
             guard let self, let picker, let agent, self.picker === picker, self.agent === agent,
                   !agent.isSessionUp, let waiting = self.pendingOpen,
@@ -636,6 +650,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             there.host = address
             self.open(link: there, moved: true)
         }
+    }
+
+    /// `lookForMovedPC` with a further try over `agent`, unless it is still
+    /// looking or the PC has answered.
+    private func lookAgain(for agent: AgentConnection?) {
+        guard let agent, self.agent === agent, !agent.isSessionUp, movedPC?.isRunning != true,
+              let link = pendingOpen, AppLink.sameHost(link.host, pickerHost) else { return }
+        lookForMovedPC(link)
     }
 
     /// Wake the PC a launcher asked for, when it does not answer and this Mac
@@ -666,8 +688,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.info("[app] \(host) is not answering; woke it to open \"\(link.name)\"")
             picker.showWaiting(LaunchWake.waking(label, app: link.name))
         }
-        launchWake = LaunchWake(retry: { [weak agent] in
+        launchWake = LaunchWake(retry: { [weak self, weak agent] in
             agent?.retryUnanswered()
+            self?.lookAgain(for: agent)
         }, notWoken: { [weak picker] in
             Log.error("[app] \(host) did not answer within a minute of the wake; "
                       + "trying every half minute")
@@ -927,45 +950,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if agent?.willReconnect == true {
                     let wait = FirstConnection.retryAfter(failures: failures)
                     DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-                        if stillWaiting() { agent?.retryUnanswered() }
+                        guard stillWaiting() else { return }
+                        agent?.retryUnanswered()
+                        self.lookAgain(for: agent)
                     }
+                }
+                let say = { [weak self, weak picker, weak agent] in
+                    guard let self, let picker, self.picker === picker else { return }
+                    // Asleep, for a launcher: woken, and tried again until it
+                    // answers. Each try that fails meanwhile is expected.
+                    if self.wakeForLauncher(host: host, agent: agent, picker: picker) {
+                        return
+                    }
+                    if self.launchWake?.isRunning == true {
+                        if agent?.willReconnect == true {
+                            // Still no answer is the PC still waking; anything
+                            // else -- refused, no such name, no route -- is
+                            // said, and the tries go on.
+                            if agent?.lastFailureMightBeAsleep == true { return }
+                        } else {
+                            // A refusal no retry can fix -- another Mac
+                            // streaming -- ends the wait.
+                            self.launchWake?.stop()
+                        }
+                    }
+                    // `explain` already names the host and says what to do.
+                    picker.showFailure(message, isConnection: true)
                 }
                 // The PC may be at another address now, and is being looked
                 // for: nothing is said, and nothing woken, until that is over.
                 if let movedPC = self.movedPC, movedPC.isRunning {
-                    movedPC.onNotFound = { [weak self, weak picker, weak agent] in
-                        guard let self, let picker, self.picker === picker,
-                              agent?.isSessionUp != true,
-                              !self.wakeForLauncher(host: host, agent: agent, picker: picker)
-                        else { return }
-                        picker.showFailure(message, isConnection: true)
+                    if agent?.willReconnect == true || agent?.answeredByAnotherPC == true {
+                        movedPC.onNotFound = { [weak agent] in
+                            if agent?.isSessionUp != true { say() }
+                        }
+                        return
                     }
-                    if agent?.willReconnect == true { return }
                     movedPC.stop()
                 }
-                // Asleep, for a launcher: woken, and tried again until it
-                // answers. Each try that fails meanwhile is expected.
-                if self.wakeForLauncher(host: host, agent: agent, picker: picker) {
-                    return
-                }
-                if self.launchWake?.isRunning == true {
-                    if agent?.willReconnect == true {
-                        // Still no answer is the PC still waking; anything
-                        // else -- refused, no such name, no route -- is said,
-                        // and the tries go on.
-                        if agent?.lastFailureMightBeAsleep == true { return }
-                    } else {
-                        // A refusal no retry can fix -- another Mac
-                        // streaming -- ends the wait.
-                        self.launchWake?.stop()
-                    }
-                }
-                // `explain` already names the host and says what to do.
-                picker?.showFailure(message, isConnection: true)
+                say()
             case .connected:
                 failures = 0
                 self?.launchWake?.stop()
-                self?.movedPC?.stop()
+                // Another PC's answer, at an address its router handed on, is
+                // no reason to stop looking for this one.
+                if agent?.answeredByAnotherPC != true { self?.movedPC?.stop() }
                 picker?.connectionIsBack()
             case .waiting(let message):
                 // The PC answered: it is awake, and saying what it waits on.
@@ -973,20 +1002,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.movedPC?.stop()
                 picker?.showWaiting(message)
             case .needsToken(let host, let rejected):
-                self?.movedPC?.stop()
                 // A sheet on the picker the person is already looking at.
                 // `report` delivers on the main queue.
-                MainActor.assumeIsolated {
-                    self?.promptForToken(host: host, rejected: rejected, over: picker?.window,
-                                         agent: agent) { message in
-                        // Declined: whatever a launcher was waiting to open is
-                        // no longer wanted, and must not open, or ask for the
-                        // token again, at the next launch.
-                        self?.pendingOpen = nil
-                        self?.launchWake?.stop()
-                        picker?.showFailure(message)
+                let ask = { [weak self, weak picker, weak agent] in
+                    MainActor.assumeIsolated {
+                        self?.promptForToken(host: host, rejected: rejected, over: picker?.window,
+                                             agent: agent) { message in
+                            // Declined: whatever a launcher was waiting to open
+                            // is no longer wanted, and must not open, or ask for
+                            // the token again, at the next launch.
+                            self?.pendingOpen = nil
+                            self?.launchWake?.stop()
+                            picker?.showFailure(message)
+                        }
                     }
                 }
+                // Not another PC's token while the one wanted may be found.
+                if let movedPC = self?.movedPC, movedPC.isRunning,
+                   agent?.answeredByAnotherPC == true {
+                    movedPC.onNotFound = {
+                        guard current == states, self?.picker === picker else { return }
+                        ask()
+                    }
+                    return
+                }
+                self?.movedPC?.stop()
+                ask()
             default:
                 break
             }

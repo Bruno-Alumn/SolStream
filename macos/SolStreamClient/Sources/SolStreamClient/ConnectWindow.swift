@@ -715,9 +715,20 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                 guard let self, self.probeGeneration == generation,
                       self.state.address == address else { return }
                 // The form that works, for Connect to use and to keep.
-                if let local { self.state.address = local }
+                if let local {
+                    self.state.address = local
+                    // Paired under the bare name, it is this PC still, which
+                    // has to prove the token here as anywhere.
+                    if let token = TokenStore.token(for: address), !TokenStore.hasToken(for: local) {
+                        TokenStore.set(token, for: local)
+                        if let name = TokenStore.name(for: address) {
+                            TokenStore.setName(name, for: local)
+                        }
+                    }
+                }
                 let address = local ?? address
                 self.answeredAt = Date()
+                if reachable { self.answered = address }
                 self.state.isReachable = reachable
                 self.state.isRefused = answer == .refused
                 self.state.addressProblem =
@@ -752,15 +763,31 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// When the PC on show last answered or failed to, and how long that is
     /// taken as still true.
     private var answeredAt = Date.distantPast
+    /// The PC that was last shown as answering. Asleep when it is asked again,
+    /// it stays the one on show, with its Wake: only another address of its
+    /// own takes its place, not another PC (`mayStandIn`).
+    private var answered: String?
+
+    private func mayStandIn(_ other: String, named name: String? = nil) -> Bool {
+        guard let answered, TokenStore.sameHost(answered, state.address) else { return true }
+        // Its name, at an address it was never at before.
+        if let name, let known = TokenStore.name(for: answered),
+           (HostBrowser.baseName(of: name) ?? name).caseInsensitiveCompare(known) == .orderedSame {
+            return !TokenStore.isNamesake(other, of: answered)
+        }
+        return TokenStore.addresses(pairedLike: answered, named: nil)
+            .contains { TokenStore.sameHost($0, other) }
+    }
+
     var answerHoldsFor: TimeInterval = 5
 
     /// Ask a PC that had answered again, what it said staying up meanwhile.
     /// One that has not is asked every few seconds as it is (`recheckLater`);
     /// one that had was never asked again, and a window left open overnight
     /// went on saying "Reachable and paired" of a PC asleep, with no Wake.
-    private func askAgainIfOld() {
+    private func askAgainIfOld(_ holdsFor: TimeInterval? = nil) {
         guard state.isReachable == true,
-              Date().timeIntervalSince(answeredAt) > answerHoldsFor else { return }
+              Date().timeIntervalSince(answeredAt) > holdsFor ?? answerHoldsFor else { return }
         scheduleProbe()
     }
 
@@ -830,31 +857,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             // browser): Connect has the PC now, and probing it again here would
             // race the picker.
             guard let self, self.browser.isRunning else { return }
-            // Heard from until now and not any more: gone, or asleep.
-            if self.discovered.contains(where: { $0.connectTarget == self.state.address }),
-               !hosts.contains(where: { $0.connectTarget == self.state.address }) {
-                self.askAgainIfOld()
-            }
-            self.discovered = hosts
-
-            self.cannotAskNetwork = false
-            // Offer the one obvious choice rather than making them open the list,
-            // but never overwrite a host already chosen. Obvious means one this
-            // Mac is paired with, or the only PC answering: anything on the
-            // network can answer, and the first name alphabetically was picked
-            // for anyone who answered as "AAA-PC".
-            if self.state.address.isEmpty,
-               let first = hosts.first(where: Self.isPaired)
-                ?? (hosts.count == 1 ? hosts.first : nil) {
-                self.state.address = first.connectTarget
-                self.state.name = first.name
-                self.scheduleProbe()
-            } else if let match = hosts.first(where: { $0.connectTarget == self.state.address }) {
-                self.state.name = match.name
-            } else if self.preferDiscoveredHost() {
-                return
-            }
-            self.refresh()
+            self.found(hosts)
         }
         browser.onCanAsk = { [weak self] canAsk in
             guard let self, self.browser.isRunning else { return }
@@ -863,6 +866,34 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             self.refresh()
         }
         browser.start()
+    }
+
+    /// The PCs answering on the network now.
+    func found(_ hosts: [DiscoveredHost]) {
+        // Heard from until now and not any more: gone, or asleep.
+        if discovered.contains(where: { $0.connectTarget == state.address }),
+           !hosts.contains(where: { $0.connectTarget == state.address }) {
+            askAgainIfOld()
+        }
+        discovered = hosts
+
+        cannotAskNetwork = false
+        // Offer the one obvious choice rather than making them open the list,
+        // but never overwrite a host already chosen. Obvious means one this
+        // Mac is paired with, or the only PC answering: anything on the
+        // network can answer, and the first name alphabetically was picked
+        // for anyone who answered as "AAA-PC".
+        if state.address.isEmpty,
+           let first = hosts.first(where: Self.isPaired) ?? (hosts.count == 1 ? hosts.first : nil) {
+            state.address = first.connectTarget
+            state.name = first.name
+            scheduleProbe()
+        } else if let match = hosts.first(where: { $0.connectTarget == state.address }) {
+            state.name = match.name
+        } else if preferDiscoveredHost() {
+            return
+        }
+        refresh()
     }
 
     /// Swap a remembered host that is not answering for a discovered one this
@@ -886,7 +917,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     private func preferDiscoveredHost() -> Bool {
         guard !hostChosenHere, state.isReachable == false,
               !discovered.contains(where: { $0.connectTarget == state.address }),
-              let paired = discovered.first(where: Self.isPaired) else { return false }
+              let paired = discovered.first(where: {
+                  Self.isPaired($0) && mayStandIn($0.connectTarget, named: $0.name)
+              }) else { return false }
         Log.info("[connect] \(state.address) has not answered; preferring \(paired.connectTarget), "
                  + "found on the network and already paired")
         state.address = paired.connectTarget
@@ -915,7 +948,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         guard !hostChosenHere, !searchingRoutes else { return false }
         let failed = state.address
         let candidates = recentHosts.filter {
-            $0 != failed && AgentConnection.hasStoredToken(for: $0)
+            $0 != failed && AgentConnection.hasStoredToken(for: $0) && mayStandIn($0)
         }
         guard !candidates.isEmpty else { return false }
         searchingRoutes = true
@@ -1215,6 +1248,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                 self?.pathChanged(from: monitor)
             }
         }
+        sawPath = false
         monitor.start(queue: DispatchQueue(label: "SolStream.connect.network"))
         pathMonitor = monitor
     }
@@ -1230,15 +1264,19 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// could probe the PC.
     func pathChanged(from monitor: NWPathMonitor) {
         guard pathMonitor === monitor else { return }
-        networkChanged()
+        // The first is how things are, not a change.
+        let first = !sawPath
+        sawPath = true
+        networkChanged(asIs: first)
     }
+    private var sawPath = false
 
     /// The network changed: Tailscale is read again now, not once the last
     /// reading is a few seconds old, and the window says what that changes.
-    func networkChanged() {
+    func networkChanged(asIs: Bool = false) {
         tailscaleCheckedAt = nil
         refresh()
-        if isOpen { askAgainIfOld() }
+        if !asIs { askAgainIfOld(0) }
     }
 
     func windowWillClose(_ notification: Notification) {

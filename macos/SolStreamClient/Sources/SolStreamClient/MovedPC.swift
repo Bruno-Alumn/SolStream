@@ -37,11 +37,13 @@ final class MovedPC {
     ///   - host: the address it was kept with.
     ///   - name: the PC's own name, as it gave it when paired; nil for none.
     ///   - others: the other addresses it is paired at.
+    ///   - isNamesake: whether an address is another PC by the same name.
     ///   - onFound: told the address it answers at, on the main thread, once
     ///     at most, and not after `stop`.
     init(host: String, name: String?, others: [String],
          headStart: TimeInterval = MovedPC.headStart, patience: TimeInterval = MovedPC.patience,
          discover: Discover = MovedPC.onTheNetwork,
+         isNamesake: @escaping (String) -> Bool = { _ in false },
          reach: @escaping (String) -> Bool = {
              ConnectWindow.canReach(host: $0, port: StreamPorts.agent) == .open
          },
@@ -49,7 +51,8 @@ final class MovedPC {
         self.onFound = onFound
         if let name {
             stopDiscovery = discover { [weak self] hosts in
-                if let address = Self.match(hosts, name: name, not: host) { self?.found(address) }
+                if let address = Self.match(hosts, name: name, not: host,
+                                            isNamesake: isNamesake) { self?.found(address) }
             }
         }
         for other in others where !AppLink.sameHost(other, host) {
@@ -92,13 +95,15 @@ final class MovedPC {
         tell(candidate)
     }
 
-    /// The address of the PC called `name` among `hosts`, when it is not `host`.
-    static func match(_ hosts: [DiscoveredHost], name: String, not host: String) -> String? {
+    /// The address of the PC called `name` among `hosts`, when it is not
+    /// `host`. Two PCs can share a name: one known to be the other is not it.
+    static func match(_ hosts: [DiscoveredHost], name: String, not host: String,
+                      isNamesake: (String) -> Bool = { _ in false }) -> String? {
         func plain(_ name: String) -> String { (HostBrowser.baseName(of: name) ?? name).lowercased() }
         let same = hosts.filter { plain($0.name) == plain(name) }
         // At the kept address as well: it is there, and only slow to answer.
         guard !same.contains(where: { AppLink.sameHost($0.connectTarget, host) }) else { return nil }
-        return same.first?.connectTarget
+        return same.first { !isNamesake($0.connectTarget) }?.connectTarget
     }
 
     private static func onTheNetwork(_ tell: @escaping ([DiscoveredHost]) -> Void) -> () -> Void {

@@ -168,6 +168,21 @@ public enum TokenStore {
         return names[host] ?? names.first { sameHost($0.key, host) }?.value
     }
 
+    /// Whether `address` is known to be another PC than the one at `host`, by
+    /// the same name: paired, with another token. An address that was some
+    /// other PC's, by its own name, says nothing: a router hands them on.
+    public static func isNamesake(_ address: String, of host: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let theirs = stored(address), let ours = stored(host), theirs != ours else {
+            return false
+        }
+        let names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
+        func name(_ host: String) -> String? { names.first { sameHost($0.key, host) }?.value }
+        guard let their = name(address), let our = name(host) else { return true }
+        return their.caseInsensitiveCompare(our) == .orderedSame
+    }
+
     /// Every address the PC at `address` is paired at: that one, and the
     /// others recorded under its name -- `name`, or the one its greeting gave
     /// at `address` -- that hold the same token. Two PCs can share a name; a

@@ -20,6 +20,24 @@ final class MovedPCTests: XCTestCase {
                                    name: "DESK", not: "192.168.1.20"), "at both: the kept one")
     }
 
+    /// Two PCs by one name: the other one is never where this one went.
+    func testANamesakeIsNotIt() {
+        let other = DiscoveredHost(name: "DESK", address: "192.168.1.30")
+        let desk = DiscoveredHost(name: "DESK", address: "192.168.1.40")
+        XCTAssertEqual(MovedPC.match([other, desk], name: "DESK", not: "192.168.1.20",
+                                     isNamesake: { $0 == "192.168.1.30" }), "192.168.1.40")
+        XCTAssertNil(MovedPC.match([other], name: "DESK", not: "192.168.1.20",
+                                   isNamesake: { $0 == "192.168.1.30" }))
+        var asked: [String] = []
+        let search = MovedPC(host: "192.168.1.20", name: "DESK", others: [], headStart: 0,
+                             patience: 0.1, discover: { $0([other]); return {} },
+                             isNamesake: { asked.append($0); return true },
+                             reach: { _ in false }) { _ in XCTFail("the other PC") }
+        wait(0.2)
+        XCTAssertEqual(asked, ["192.168.1.30"])
+        XCTAssertFalse(search.isRunning)
+    }
+
     /// Found on the network at once, and told only when the kept address has
     /// had its time; discovery is stopped with it.
     func testFoundOnTheNetworkAfterTheHeadStart() {

@@ -175,6 +175,7 @@ final class AgentLineTests: XCTestCase {
             #"{"type":"occluded","id":7,"by":"Sécurité Windows"}"#,
             #"{"type":"title","id":7,"title":"report.docx - Word"}"#,
             #"{"type":"attention","id":7}"#,
+            #"{"type":"resized","id":7,"w":640,"h":900}"#,
         ] {
             greeting.append(codePage(text))
             greeting.append(0x0A)
@@ -190,9 +191,10 @@ final class AgentLineTests: XCTestCase {
         dropped.assertForOverFulfill = false
         let connected = expectation(description: "greeted")
         connected.assertForOverFulfill = false
-        agent.onState = { state in
+        agent.onState = { [weak agent] state in
             switch state {
             case .connected(host: let name):
+                XCTAssertEqual(agent?.answeredByAnotherPC, false, "nothing is paired here")
                 XCTAssertEqual(name, "J\u{FFFD}RGEN-PC")
                 connected.fulfill()
             case .disconnected:
@@ -222,8 +224,15 @@ final class AgentLineTests: XCTestCase {
             XCTAssertEqual(id, 7)
             flashed.fulfill()
         }
+        let resized = expectation(description: "the resized push arrived")
+        resized.assertForOverFulfill = false
+        agent.onResized = { id, size in
+            XCTAssertEqual(id, 7)
+            XCTAssertEqual(size, CGSize(width: 640, height: 900))
+            resized.fulfill()
+        }
         agent.connect()
-        wait(for: [connected, occluded, renamed, flashed], timeout: 5)
+        wait(for: [connected, occluded, renamed, flashed, resized], timeout: 5)
         body(agent)
     }
 

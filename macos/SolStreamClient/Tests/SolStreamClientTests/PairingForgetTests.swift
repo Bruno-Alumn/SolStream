@@ -48,6 +48,40 @@ final class PairingForgetTests: XCTestCase {
         XCTAssertTrue(TokenStore.hasToken(for: "laptop.invalid"), "another PC stays paired")
     }
 
+    /// Told apart by the token, and only where the name is the same: an
+    /// address that was some other PC's may be this one's now.
+    func testWhichAddressIsANamesakes() {
+        let other = "00112233445566778899aabbccddeef0"
+        TokenStore.set(token, for: "desk.invalid")
+        TokenStore.setName("DESK", for: "desk.invalid")
+        TokenStore.set(token, for: "desk-wifi.invalid")
+        TokenStore.setName("DESK", for: "desk-wifi.invalid")
+        TokenStore.set(other, for: "desk-two.invalid")
+        TokenStore.setName("desk", for: "desk-two.invalid")
+        TokenStore.set(other, for: "laptop.invalid")
+        TokenStore.setName("LAPTOP", for: "laptop.invalid")
+        XCTAssertTrue(TokenStore.isNamesake("desk-two.invalid", of: "desk.invalid"))
+        XCTAssertFalse(TokenStore.isNamesake("desk-wifi.invalid", of: "desk.invalid"))
+        XCTAssertFalse(TokenStore.isNamesake("laptop.invalid", of: "desk.invalid"))
+        XCTAssertFalse(TokenStore.isNamesake("new.invalid", of: "desk.invalid"))
+    }
+
+    /// A launcher made at one address, and its PC streamed from another.
+    func testALauncherIsAtTheAddressItsPCIsUsedAt() {
+        TokenStore.set(token, for: "192.0.2.20")
+        TokenStore.setName("DESK", for: "192.0.2.20")
+        TokenStore.set(token, for: "192.0.2.40")
+        TokenStore.setName("DESK", for: "192.0.2.40")
+        TokenStore.set("00112233445566778899aabbccddeef0", for: "192.0.2.30")
+        TokenStore.setName("DESK", for: "192.0.2.30")
+        let link = AppLink(host: "192.0.2.20", name: "Notepad", path: nil)
+        XCTAssertEqual(link.at(anyOf: ["192.0.2.40", nil]).host, "192.0.2.40")
+        XCTAssertEqual(link.at(anyOf: [nil, "192.0.2.40"]).host, "192.0.2.40")
+        XCTAssertEqual(link.at(anyOf: ["192.0.2.40", "192.0.2.20"]).host, "192.0.2.20")
+        XCTAssertEqual(link.at(anyOf: ["192.0.2.30"]).host, "192.0.2.20", "another PC by its name")
+        XCTAssertEqual(link.at(anyOf: [nil, nil]).host, "192.0.2.20")
+    }
+
     /// Two PCs by one name, each with its own token, are two PCs.
     func testAnotherPCByTheSameNameStaysPaired() {
         TokenStore.set(token, for: "gaming-desk.invalid")

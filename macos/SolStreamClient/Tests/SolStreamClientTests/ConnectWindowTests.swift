@@ -18,6 +18,7 @@ final class ConnectWindowTests: XCTestCase {
     /// defaults of a test run are shared by every test run on the Mac at
     /// the time, and a domain by name leaves a file behind in Preferences.
     private var defaults: UserDefaults!
+    private var names: UserDefaults!
 
     override func setUp() {
         super.setUp()
@@ -28,6 +29,9 @@ final class ConnectWindowTests: XCTestCase {
         defaults = UserDefaults(suiteName: directory.appendingPathComponent("defaults").path)
         // Paired, so no setup steps: a Mac that knows how this works.
         TokenStore.directoryOverride = directory
+        names = TokenStore.namesDefaults
+        TokenStore.namesDefaults = UserDefaults(
+            suiteName: directory.appendingPathComponent("names").path)!
         for host in ["192.168.1.20", "192.168.1.21", "100.101.102.103"] {
             TokenStore.set("00112233445566778899aabbccddeeff", for: host)
         }
@@ -36,6 +40,7 @@ final class ConnectWindowTests: XCTestCase {
     override func tearDown() {
         defaults = nil
         TokenStore.directoryOverride = nil
+        TokenStore.namesDefaults = names
         try? FileManager.default.removeItem(at: directory)
         super.tearDown()
     }
@@ -436,13 +441,59 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertTrue(shown(in: window).contains("Not answering"))
     }
 
+    /// The network changing is a reason to ask by itself, however fresh the
+    /// answer; how it was as the window opened is not a change.
+    func testANetworkChangeAsksAgainAtOnce() throws {
+        let world = World(tailscale: .missing, answering: ["192.168.1.21"])
+        let (connect, window) = try makeWindow(world)
+        try pick("192.168.1.21", in: window)
+        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        world.answering = []
+        let probes = world.probes
+        connect.networkChanged(asIs: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(world.probes, probes)
+        connect.networkChanged()
+        waitUntil { self.shown(in: window).contains("Not answering") }
+        XCTAssertTrue(shown(in: window).contains("Not answering"))
+    }
+
+    /// Two paired PCs, and the one on show goes to sleep: it stays the one on
+    /// show, to be woken, rather than turn into the other. Heard from no more
+    /// is what has it asked.
+    func testAPCThatFellAsleepIsNotSwappedForAnother() throws {
+        TokenStore.setName("ALPHA", for: "192.168.1.20")
+        TokenStore.setName("BETA", for: "192.168.1.21")
+        let alpha = DiscoveredHost(name: "ALPHA", address: "192.168.1.20")
+        let beta = DiscoveredHost(name: "BETA", address: "192.168.1.21")
+        let world = World(tailscale: .missing, answering: ["192.168.1.20", "192.168.1.21"])
+        let (connect, window) = try makeWindow(world)
+        connect.answerHoldsFor = 0
+        connect.found([alpha])
+        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        defaults.set(["192.168.1.20", "192.168.1.21"], forKey: "SolStream.recentHosts")
+
+        world.answering = ["192.168.1.21"]
+        connect.found([beta])
+        waitUntil { self.shown(in: window).contains("Not answering") }
+        connect.found([beta])
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertTrue(shown(in: window).contains("ALPHA"))
+        XCTAssertTrue(shown(in: window).contains("Not answering"))
+
+        // At a new address of its own, it is that PC.
+        world.answering = ["192.168.1.21", "192.168.1.40"]
+        connect.found([beta, DiscoveredHost(name: "ALPHA", address: "192.168.1.40")])
+        waitUntil { self.shown(in: window).contains("192.168.1.40") }
+        XCTAssertTrue(shown(in: window).contains("192.168.1.40"))
+    }
+
     // MARK: - A PC by its name
 
     /// The name a PC was paired under is shown for its address, in the row
     /// and in the list, with discovery saying nothing.
     func testAPairedPCIsShownByItsName() throws {
         TokenStore.setName("STUDIO-PC", for: "192.168.1.20")
-        addTeardownBlock { TokenStore.namesDefaults.removeObject(forKey: "SolStream.pairedPCNames") }
         defaults.set(["192.168.1.20", "192.168.1.21"], forKey: "SolStream.recentHosts")
         let (_, window) = try makeWindow(World(tailscale: .missing, answering: ["192.168.1.20"]))
         try pick("192.168.1.20", in: window)
@@ -466,6 +517,31 @@ final class ConnectWindowTests: XCTestCase {
         waitUntil { self.shown(in: window).contains("studio-pc.local") }
         XCTAssertTrue(shown(in: window).contains("studio-pc.local"))
         XCTAssertTrue(shown(in: window).contains("Not paired"))
+    }
+
+    /// Paired under the bare name, it is still paired under the other.
+    func testABareNamesPairingIsKept() throws {
+        TokenStore.set("00112233445566778899aabbccddeeff", for: "studio-pc")
+        TokenStore.setName("STUDIO-PC", for: "studio-pc")
+        let connect = ConnectWindow(onConnect: { _ in }, readTailscale: { .missing },
+                                    ask: { $0 == "studio-pc.local" ? .open : .unknownName },
+                                    defaults: defaults)
+        addTeardownBlock { connect.close() }
+        let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === connect })
+        try pick("studio-pc", in: window)
+        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        XCTAssertEqual(TokenStore.name(for: "studio-pc.local"), "STUDIO-PC")
+    }
+
+    /// A PC answering on the network is found by its name, typed.
+    func testATypedNameIsThePCOnTheNetwork() throws {
+        let (connect, window) = try makeWindow(World(tailscale: .missing, answering: ["192.168.1.21"]))
+        connect.found([DiscoveredHost(name: "STUDIO-PC", address: "192.168.1.21"),
+                       DiscoveredHost(name: "DEN-PC", address: "192.168.1.77")])
+        try pick("studio-pc", in: window)
+        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        XCTAssertTrue(shown(in: window).contains("192.168.1.21"))
     }
 
     func testWhatABareNameIs() {

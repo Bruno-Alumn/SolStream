@@ -99,6 +99,22 @@ struct AppLink: Codable, Equatable {
         host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
     }
 
+    /// This link at the one of `hosts` -- the PC streamed from, the one the
+    /// picker is on -- that is the same PC at another address: a launcher
+    /// keeps the address it was made with, and taken by that for another
+    /// PC's, a click on it offered to end the stream its own app was in.
+    func at(anyOf hosts: [String?]) -> AppLink {
+        let hosts = hosts.compactMap { $0 }
+        guard !hosts.contains(where: { Self.sameHost($0, host) }) else { return self }
+        let same = TokenStore.addresses(pairedLike: host, named: nil)
+        guard let there = hosts.first(where: { host in
+            same.contains { Self.sameHost($0, host) }
+        }) else { return self }
+        var link = self
+        link.host = there
+        return link
+    }
+
     // MARK: - Files
 
     /// The file a launcher hands to SolStream, and the extension it carries.

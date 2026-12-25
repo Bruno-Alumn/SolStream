@@ -255,6 +255,8 @@ public final class AgentConnection {
     /// asleep, rather than one that refused or a name that did not resolve.
     /// Guarded by `stateLock`; see `lastFailureMightBeAsleep`.
     private var failureMightBeAsleep = false
+    /// `isAnotherPC` of the last greeting. Guarded by `stateLock`.
+    private var greetedByAnother = false
     /// The last failure said, until the connection is up again: the reason a
     /// connection that will not come back by itself ended -- another Mac
     /// streaming, a PC that may be impersonated -- for whoever asks after the
@@ -1509,6 +1511,14 @@ public final class AgentConnection {
         stateLock.lock()
         defer { stateLock.unlock() }
         return failureMightBeAsleep
+    }
+
+    /// Whether what answered here last calls itself something other than the
+    /// PC paired at this address, which may be at another one now.
+    public var answeredByAnotherPC: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return greetedByAnother
     }
 
     private func noteFailure(_ error: NWError) {
@@ -3232,6 +3242,10 @@ public final class AgentConnection {
             // disguise it, and it never decides anything -- the address this
             // Mac dialled, `self.host`, does.
             greetedName = (message["host"] as? String).flatMap(HostBrowser.cleanName)
+            let another = isAnotherPC
+            stateLock.lock()
+            greetedByAnother = another
+            stateLock.unlock()
             let host = shownName
             let version = message["version"] as? Int ?? 0
             // Before any branch below needs it: a token supplied later by the
