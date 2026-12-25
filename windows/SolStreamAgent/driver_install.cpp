@@ -717,6 +717,8 @@ bool InstallDisplayDriver(const std::function<void(DriverStep)>& progress, HWND 
                     "install it again.";
             return false;
         }
+        // Without it, what is below says what is wrong.
+        WaitForVirtualDisplay(kDefaultCanvasWidth, kDefaultCanvasHeight, 15);
     }
     already = state == DriverState::Ready;
     // The settings file's backup, when this run wrote the file into a folder

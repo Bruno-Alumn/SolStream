@@ -8810,6 +8810,9 @@ int wmain(int argc, wchar_t** argv) {
         solstream::WriteInstallResult(
             ready, ready ? std::string() : error,
             solstream::DisplayDriverResult(ready, already, restart, note, error));
+        for (const std::string& line : SplitLines(ready ? note : error)) {
+            Log("[display] %s", line.c_str());
+        }
         std::fprintf(ready ? stdout : stderr, "%s\n", (ready ? note : error).c_str());
         return ready ? 0 : 1;
     }

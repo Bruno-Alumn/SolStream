@@ -69,6 +69,11 @@ bool ConfigureVirtualDisplay(int width, int height, int scale_percent,
                              const std::function<bool()>& may_reattach = {},
                              bool* settings_refused = nullptr);
 
+/// Wait, up to `tries` seconds, for Windows to list SolStream's display at a
+/// size it streams: a device just turned on runs well before that, and
+/// ConfigureVirtualDisplay waits only for one it restarted itself.
+bool WaitForVirtualDisplay(int width, int height, int tries);
+
 /// What the host does with the virtual display when it starts: says, into
 /// `note`, whether SolStream's is attached and at what size, rate and scaling,
 /// and turns "Use HDR" off on it if it is on. Nothing else -- it does not

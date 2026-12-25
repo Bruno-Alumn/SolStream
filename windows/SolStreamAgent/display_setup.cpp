@@ -930,6 +930,18 @@ std::wstring VirtualDisplayDevice() {
                : std::wstring{};
 }
 
+bool WaitForVirtualDisplay(int width, int height, int tries) {
+    for (int attempt = 0; attempt < tries; ++attempt) {
+        Adapter adapter;
+        if (FindVirtualAdapter(adapter) && adapter.ours
+            && OffersMode(adapter.gdi_name, width, height)) {
+            return true;
+        }
+        Sleep(1000);
+    }
+    return false;
+}
+
 bool ConfigureVirtualDisplay(int width, int height, int scale_percent,
                              std::string& note, std::string& error,
                              const std::function<bool()>& may_reattach,
