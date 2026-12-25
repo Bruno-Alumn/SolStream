@@ -1657,6 +1657,11 @@ enum class LaunchTrouble {
     Refused,
 };
 
+struct HandleCloser {
+    void operator()(HANDLE handle) const { CloseHandle(handle); }
+};
+using ProcessHandle = std::unique_ptr<void, HandleCloser>;
+
 /// ShellExecuteEx, on a thread of its own, given `wait_ms` to return.
 ///
 /// It does not return while Windows asks for an administrator's approval -- a
@@ -1680,7 +1685,8 @@ struct BoundedLaunch {
     bool abandoned = false;
     BOOL executed = FALSE;
     DWORD error = 0;
-    DWORD pid = 0;
+    /// What was started; null when Windows handed it to a program running.
+    ProcessHandle process;
 };
 /// The launch last left waiting on a prompt, what it was of, and since when.
 /// Locked: a Mac taking a session over is served on a new thread while the
@@ -1690,7 +1696,7 @@ std::shared_ptr<BoundedLaunch> g_waiting_launch;  // guarded by g_waiting_launch
 std::wstring g_waiting_launch_path;               // guarded by g_waiting_launch_cs
 ULONGLONG g_waiting_launch_since = 0;             // guarded by g_waiting_launch_cs
 
-bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, DWORD& launched_pid,
+bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, ProcessHandle& launched,
                          LaunchTrouble& trouble) {
     using State = BoundedLaunch;
     const std::wstring folded = FoldCase(path);
@@ -1736,11 +1742,6 @@ bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, DWORD& launche
         if (SUCCEEDED(com)) {
             CoUninitialize();
         }
-        DWORD pid = 0;
-        if (request.hProcess) {
-            pid = GetProcessId(request.hProcess);
-            CloseHandle(request.hProcess);
-        }
         std::lock_guard<std::mutex> guard(state->lock);
         if (state->abandoned) {
             Log("[agent] a launch left waiting on an administrator prompt %s",
@@ -1748,7 +1749,7 @@ bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, DWORD& launche
         }
         state->executed = executed;
         state->error = error;
-        state->pid = pid;
+        state->process.reset(request.hProcess);
         state->done = true;
         state->done_cv.notify_one();
     }).detach();
@@ -1785,7 +1786,7 @@ bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, DWORD& launche
         }
         return false;
     }
-    launched_pid = state->pid;
+    launched = std::move(state->process);
     return true;
 }
 
@@ -1821,20 +1822,14 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
 
     // Ten seconds: an ordinary launch returns from ShellExecuteEx in well under
     // one, and a prompt nobody is there to answer waits for ever.
-    DWORD launched_pid = 0;
-    if (!ShellExecuteBounded(path, std::min<DWORD>(timeout_ms, 10000), launched_pid, trouble)) {
+    //
+    // The process is held on to, and not opened again by its id: Windows may
+    // refuse that for one running as administrator, whose end then went unseen.
+    ProcessHandle launched;
+    if (!ShellExecuteBounded(path, std::min<DWORD>(timeout_ms, 10000), launched, trouble)) {
         return 0;
     }
-
-    // Kept open, so that whether it still runs is asked of this process and
-    // not of a later one given its id.
-    struct Closer {
-        void operator()(HANDLE handle) const { CloseHandle(handle); }
-    };
-    const std::unique_ptr<void, Closer> launched(
-        launched_pid ? OpenProcess(SYNCHRONIZE, FALSE, launched_pid) : nullptr);
-    // One this may not look at counts as running: the wait is only longer.
-    const bool unknown = launched_pid && !launched && GetLastError() == ERROR_ACCESS_DENIED;
+    const DWORD launched_pid = launched ? GetProcessId(launched.get()) : 0;
 
     // From the request, not from here: the launch above can take seconds, and
     // the Mac allows timeout_ms and a few seconds more for the whole answer.
@@ -1922,8 +1917,8 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
             // started has ended, though, having handed over to the copy that
             // runs: one still going may be slow to show a window of its own,
             // as a second Blender is, and it was answered for with the first.
-            const bool running = unknown
-                || (launched && WaitForSingleObject(launched.get(), 0) == WAIT_TIMEOUT);
+            const bool running =
+                launched && WaitForSingleObject(launched.get(), 0) == WAIT_TIMEOUT;
             if (HWND open = running ? nullptr : WindowOfApp(path)) {
                 Log("[agent] no new window; taking the one it has open already");
                 return IdFromWindow(open);

@@ -382,12 +382,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let full = pixelsPerPoint(on: screen)
         let size = window.contentView?.bounds.size ?? .zero
         let fills = neighbours().isEmpty || window.styleMask.contains(.fullScreen)
-        if fills, let kept = keptScale?.held(full: full, size: size, room: room.size) {
-            return kept
-        }
-        return Self.fittedScale(full, size: size,
-                                room: CGSize(width: room.width, height: room.height - hiddenStrip),
-                                fills: fills)
+        let room = pictureRoom(in: room)
+        if fills, let kept = keptScale?.held(full: full, size: size, room: room) { return kept }
+        return Self.fittedScale(full, size: size, room: room, fills: fills)
+    }
+
+    /// What of `room` is the picture's: with the application's title bar left
+    /// out, less. Shown again, the picture has more, and the scale is another.
+    private func pictureRoom(in room: CGRect) -> CGSize {
+        CGSize(width: room.width, height: room.height - hiddenStrip)
     }
 
     /// How much of the screen a window may take when it opens. Not a limit on
@@ -1469,7 +1472,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
         keptScale = scale < full
             ? KeptScale(scale: scale, full: full, size: window.contentView?.bounds.size ?? target,
-                        room: room.size)
+                        room: pictureRoom(in: room))
             : nil
         // Cleared on the next turn, not here: AppKit does not promise to deliver
         // windowDidResize synchronously, and a late one would be read as the user
