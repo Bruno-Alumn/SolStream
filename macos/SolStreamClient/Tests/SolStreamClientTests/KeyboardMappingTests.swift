@@ -74,6 +74,23 @@ final class KeyboardMappingTests: XCTestCase {
         XCTAssertFalse(InputCapture.isReserved(keyCode: 0x0C, flags: [.option, .command]))
     }
 
+    /// 🌐F, 🌐E and 🌐D are macOS's own in every app's menus; an arrow and an
+    /// F-key carry the same flag and are the PC's, as is any other letter.
+    func testGlobeShortcutsAreReserved() {
+        for (code, letter) in [(0x03, "f"), (0x0E, "e"), (0x02, "d")] as [(UInt16, String)] {
+            XCTAssertTrue(InputCapture.isReserved(keyCode: code, flags: [.function], characters: letter))
+            XCTAssertFalse(InputCapture.isReserved(keyCode: code, flags: [], characters: letter))
+            XCTAssertFalse(InputCapture.isReserved(keyCode: code, flags: [.function, .shift],
+                                                   characters: letter.uppercased()))
+        }
+        XCTAssertFalse(InputCapture.isReserved(keyCode: 0x00, flags: [.function], characters: "a"))
+        for (code, character) in [(0x7B, "\u{F702}"), (0x60, "\u{F708}"), (0x73, "\u{F729}")]
+            as [(UInt16, String)] {
+            XCTAssertFalse(InputCapture.isReserved(keyCode: code, flags: [.function, .numericPad],
+                                                   characters: character))
+        }
+    }
+
     func testNothingWithoutCommandIsReserved() {
         XCTAssertFalse(InputCapture.isReserved(keyCode: 0x0C, flags: []))
         XCTAssertFalse(InputCapture.isReserved(keyCode: 0x03, flags: [.control]))

@@ -468,8 +468,20 @@ public final class InputCapture {
     /// Dvorak – QWERTY ⌘ type a Latin q under Command at a key whose own
     /// letter is something else, and that is the ⌘Q AppKit sees. With no
     /// characters to go by, or none at all, the US position stands.
+    ///
+    /// And the shortcuts macOS gives every app's menus under 🌐: F for full
+    /// screen, E for Emoji & Symbols, D for Dictation. They typed their letter
+    /// into the Windows app. Only those three, and 🌐 alone with them: arrows,
+    /// Home and the F-keys carry its flag always, and any other letter under a
+    /// 🌐 held by accident is still typed.
     static func isReserved(keyCode: UInt16, flags: NSEvent.ModifierFlags,
                            characters: String? = nil) -> Bool {
+        if flags.contains(.function), flags.isDisjoint(with: [.command, .control, .option, .shift]) {
+            if let characters, !characters.isEmpty {
+                return ["f", "e", "d"].contains(characters.lowercased())
+            }
+            return [0x03, 0x0E, 0x02].contains(keyCode)
+        }
         guard flags.contains(.command) else { return false }
         if flags.contains(.control) { return true }
         // ⌘Q, and only on its own — ⇧⌘Q and ⌥⌘Q mean nothing here and belong to
