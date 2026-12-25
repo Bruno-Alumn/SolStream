@@ -28,8 +28,8 @@ import numpy
 from cryptography.exceptions import InvalidTag
 
 from smt1 import (AUDIO, BYE, CONTROL_PORT, FEEDBACK, FRAME_END, FRAME_START, HOST_STAT, IDR,
-                  INPUT, MEDIA_PORT, PING, PONG, VIDEO, Failed, KeyPair, auth_proof,
-                  channel_keys, media_keys, takeover_proof)
+                  INPUT, MEDIA_PORT, PING, PONG, RESEND, RESENT, TO_END, VIDEO, Failed,
+                  KeyPair, auth_proof, channel_keys, media_keys, takeover_proof)
 
 APP_NAME, APP_PATH = "Stand-in Paint", "C:\\Start Menu\\Stand-in Paint.lnk"
 APP_WINDOW = 4242
@@ -163,8 +163,13 @@ class Stream:
         self.cap = 0
         self.want_key = True
         self.last_key = 0.0
-        self.lose_next = False
-        self.lost = None
+        self.lose_next = None            # "middle", "end" or "whole", once
+        self.lost = None                 # the picture that lost it
+        # What a PC from before 2.2.0 does not do: send lost video again.
+        self.resends = False
+        self.kept = collections.OrderedDict()    # by picture: its bytes, and if it is an IDR
+        self.asked_for = []              # each range asked for: picture, start, end
+        self.repaired = 0                # pictures the app says it made whole
         self.shown = self.damaged = 0    # the app's last whole picture, its damaged ones
         self.pings = self.feedbacks = self.key_requests = 0
         self.asked_again = False         # a keyframe, since one was lost
@@ -203,6 +208,7 @@ class StandInHost:
         self.stream = None
         self.streams = []
         self.unknown = []
+        self.resends = True         # whether the next stream's lost pieces are sent again
         self.clear_text = b""       # everything that came before the seal
 
     # ── The loop ─────────────────────────────────────────────────────────────
@@ -231,7 +237,8 @@ class StandInHost:
             said.append(
                 f"stream {stream.turn + 1}: {stream.frame} pictures sent, the app's last whole "
                 f"one is {stream.shown}, {stream.damaged} damaged, {stream.key_requests} keyframes "
-                f"asked for, {stream.pings} pings, {stream.feedbacks} reports, "
+                f"asked for, {len(stream.asked_for)} lost pieces asked for and {stream.repaired} "
+                f"pictures repaired, {stream.pings} pings, {stream.feedbacks} reports, "
                 f"{len(stream.input)} input events, acknowledged to {stream.acknowledged}")
         return "; ".join(said) + "."
 
@@ -435,6 +442,9 @@ class StandInHost:
                  "hnonce": hnonce.hex(), "hcount": str(hcount), "hauth": hauth.hex(),
                  "streaming": True, "videoCodec": "h264", "scancodes": 3, "rateCap": 1,
                  "appVersion": self.version, "hport": MEDIA_PORT}
+        if self.resends and asked.get("resend"):
+            self.stream.resends = True
+            reply["resend"] = 1
         if asked.get("audio", 1):
             opus = asked.get("audioCodec") == "opus"
             self.stream.sound = opus_tone(asked) if opus else pcm_tone()
@@ -445,8 +455,11 @@ class StandInHost:
     # ── The media path ───────────────────────────────────────────────────────
 
     def _send(self, plaintext):
+        self._send_sealed(self.stream.to_mac.seal(plaintext))
+
+    def _send_sealed(self, datagram):
         try:
-            self.media.sendto(self.stream.to_mac.seal(plaintext), self.stream.address)
+            self.media.sendto(datagram, self.stream.address)
         except (BlockingIOError, ConnectionRefusedError):
             pass    # UDP: lost, as it may be on the way
 
@@ -497,22 +510,55 @@ class StandInHost:
             stream.frame += 1
             self._send_pieces(stream, bytes(packet), bool(packet.is_keyframe))
 
+    def _pieces(self, stream, picture, data, key, start, end, again=0):
+        """Bytes start to end of a picture, as the plaintext of its datagrams."""
+        for offset in range(start, end, FRAGMENT):
+            piece = data[offset:min(offset + FRAGMENT, end)]
+            flags = (again | (FRAME_START if offset == 0 else 0) | (IDR if key else 0)
+                     | (FRAME_END if offset + len(piece) == len(data) else 0))
+            yield (struct.pack(">BBBBII", VIDEO, flags, 0xF0, 0, picture, offset << 8)
+                   + struct.pack(">I", stream.micros() & 0xFFFFFFFF) + piece)
+
     def _send_pieces(self, stream, data, key):
-        pieces = []
-        for offset in range(0, len(data), FRAGMENT):
-            flags = ((FRAME_START if offset == 0 else 0) | (IDR if key else 0)
-                     | (FRAME_END if offset + FRAGMENT >= len(data) else 0))
-            pieces.append(struct.pack(">BBBBII", VIDEO, flags, 0xF0, 0, stream.frame, offset << 8)
-                          + struct.pack(">I", stream.micros() & 0xFFFFFFFF)
-                          + data[offset:offset + FRAGMENT])
-        if stream.lose_next and not key and len(pieces) > 1:
-            stream.lose_next, stream.lost = False, stream.frame
-            del pieces[len(pieces) // 2]
+        # Sealed in order and then lost or put out of it, as on the way: the
+        # Mac counts what overtook a piece by the packets' counters.
+        pieces = [stream.to_mac.seal(piece)
+                  for piece in self._pieces(stream, stream.frame, data, key, 0, len(data))]
+        if stream.resends:
+            stream.kept[stream.frame] = data, key
+            while len(stream.kept) > 30:    # a second of them
+                stream.kept.popitem(last=False)
+        if stream.lose_next and not key and len(pieces) > 2:
+            lose, stream.lose_next, stream.lost = stream.lose_next, None, stream.frame
+            if lose == "whole":
+                pieces.clear()
+            else:
+                del pieces[-1 if lose == "end" else len(pieces) // 2]
         elif stream.frame % 10 == 0:
             # UDP keeps no order, and the Mac puts a picture together by offset.
             pieces.reverse()
         for piece in pieces:
-            self._send(piece)
+            self._send_sealed(piece)
+
+    def _resend(self, stream, body):
+        if not stream.resends:
+            raise Failed("the app asked for lost video, which this PC never offered to send")
+        count = body[1]
+        if not 1 <= count <= 32 or len(body) != 4 + 10 * count or body[2:4] != b"\0\0":
+            raise Failed(f"a request for lost video is not laid out as documented: {body.hex()}")
+        for at in range(4, len(body), 10):
+            picture, start, end = (int.from_bytes(body[at + a:at + b], "big")
+                                   for a, b in ((0, 4), (4, 7), (7, 10)))
+            if start >= end:
+                raise Failed(f"a range of lost video ends before it starts: {start} to {end}")
+            stream.asked_for.append((picture, start, end))
+            if picture in stream.kept:
+                data, key = stream.kept[picture]
+                if end != TO_END and end > len(data):
+                    raise Failed(f"{end} is past the end of picture {picture}, {len(data)} long")
+                for piece in self._pieces(stream, picture, data, key, start,
+                                          min(end, len(data)), RESENT):
+                    self._send(piece)
 
     def _receive_datagrams(self):
         while True:
@@ -551,16 +597,18 @@ class StandInHost:
                        + stream.micros().to_bytes(8, "big"))
         elif body[0] == FEEDBACK:
             self._feedback(stream, body)
+        elif body[0] == RESEND:
+            self._resend(stream, body)
         elif body[0] == INPUT:
             self._input(stream, body, now)
         elif body[0] != BYE:
             raise Failed(f"the app sent a packet of type {body[0]:#04x}, which is no type of its")
 
     def _feedback(self, stream, body):
-        if len(body) < 20:
-            raise Failed(f"a report of {len(body)} bytes; the host reads twenty")
+        if len(body) < 24:
+            raise Failed(f"a report of {len(body)} bytes; the host reads twenty-four")
         stream.feedbacks += 1
-        stream.shown, stream.damaged = struct.unpack_from(">I4xI", body, 4)
+        stream.shown, stream.damaged, stream.repaired = struct.unpack_from(">I4xI4xI", body, 4)
         if body[1] & 0x01:
             stream.key_requests += 1
             stream.want_key = True

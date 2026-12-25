@@ -7,7 +7,8 @@ arguments main.swift keeps for tests, and checks what the app says on the wire
 and shows on the screen: the token's proof and the sealed channel, the app
 launched and its window placed, the picture (its own screenshot, the right
 colour in the right place), its connection dropped once and taken back by name,
-a lost piece of picture asked for again, its pointer sent and repeated until it
+lost pieces of pictures asked for again (and, from
+an older PC, a keyframe instead), its pointer sent and repeated until it
 is acknowledged, its pings, polls and reports, and that it says goodbye and
 quits by itself.
 
@@ -142,6 +143,22 @@ def test(host, app, screenshot):
              "the channel's ping and the window's status poll", alive)
     check(True, "the window is placed and held, its status polled, the channel kept alive")
 
+    step("Lost pieces, from a PC that sends them again")
+    check(stream.resends, "the app says it will ask for them")
+    for lose in ("middle", "end", "whole"):
+        damaged, repaired, stream.lost, stream.asked_again = \
+            stream.damaged, stream.repaired, None, False
+        stream.lose_next = lose
+        host.run(lambda: stream.lost and stream.shown > stream.lost + 5, 10,
+                 f"pictures after the loss of one's {lose}", alive)
+        asked = [(start, end) for picture, start, end in stream.asked_for
+                 if picture == stream.lost]
+        name = "a whole picture" if lose == "whole" else f"the {lose} of a picture"
+        check(asked, f"{name} lost is asked for: {asked}")
+        check(stream.repaired > repaired and stream.damaged == damaged
+              and not stream.asked_again, "and mended, with no keyframe asked for")
+    host.resends = False    # the stream it comes back to is an older PC's
+
     step("The connection dropped")
     dropped = time.monotonic()
     host.drop_connection()
@@ -155,9 +172,10 @@ def test(host, app, screenshot):
              and second.commands["topmost"], 10, "the window placed and held again", alive)
     check(second.commands["launch"] == 0, "the stream is back, the app not launched twice")
 
-    step("A lost piece of picture")
+    step("A lost piece, from a PC that does not send it again")
+    check(not stream.resends and not stream.asked_for, "nothing is asked for that was not offered")
     damaged = stream.damaged
-    stream.lose_next = True
+    stream.lose_next = "middle"
     host.run(lambda: stream.asked_again, 10, "a keyframe asked for after the loss", alive)
     host.run(lambda: stream.shown > stream.lost + 10, 10, "pictures after the loss", alive)
     check(stream.damaged > damaged, "it is reported, a keyframe asked for, and pictures go on")

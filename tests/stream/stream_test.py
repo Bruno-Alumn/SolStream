@@ -35,13 +35,12 @@ import zlib
 
 import av
 
-from smt1 import (BYE, CONTROL_PORT, FEEDBACK, HOST_STAT, INPUT, PING, PONG, VIDEO,
-                  Failed, KeyPair, auth_proof, channel_keys, check, media_keys,
-                  takeover_proof)
+from smt1 import (BYE, CONTROL_PORT, FEEDBACK, HOST_STAT, INPUT, PING, PONG, RESEND,
+                  RESENT, TO_END, VIDEO, Failed, KeyPair, auth_proof, channel_keys, check,
+                  media_keys, takeover_proof)
 
 LOOPBACK_MTU = 4294967295  # what Windows gives it
 TARGET_COLOUR = (0xC8, 0x1E, 0x5A)
-RESEND, RESENT, TO_END = 0x42, 0x10, 0xFFFFFF
 
 
 class Closed(Failed):

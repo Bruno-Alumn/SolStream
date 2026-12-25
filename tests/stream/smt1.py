@@ -19,6 +19,8 @@ MEDIA_PORT = 47631
 PING, PONG, VIDEO, AUDIO, INPUT, FEEDBACK, HOST_STAT, BYE = \
     0x01, 0x02, 0x10, 0x20, 0x30, 0x40, 0x41, 0x50
 FRAME_START, FRAME_END, IDR = 0x01, 0x04, 0x08
+# A request for lost video, the flag on what is sent for it, and "to the end".
+RESEND, RESENT, TO_END = 0x42, 0x10, 0xFFFFFF
 
 
 class Failed(Exception):
