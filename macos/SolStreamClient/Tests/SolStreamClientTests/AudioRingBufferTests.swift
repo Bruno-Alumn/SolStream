@@ -499,4 +499,36 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertEqual(AudioRingBuffer.primedAt(prefill: 2400, read: 4096, ceiling: 11520), 6496)
         XCTAssertEqual(AudioRingBuffer.primedAt(prefill: 2400, read: 16384, ceiling: 11520), 11520)
     }
+
+    /// Sound lost for longer than the cushion lasts was heard as silence
+    /// already: filling it in as well left everything after it late.
+    func testSilenceForLostSoundDoesNotLeaveTheRestLate() {
+        let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+        write(stereo(frames: 48 * 25), to: ring)
+        for _ in 0..<20 {
+            write(stereo(frames: 48 * 5), to: ring)
+            _ = read(480, from: ring)
+        }
+        let before = ring.available
+        // 100 ms of nothing, and then the packets go on.
+        for _ in 0..<20 { _ = read(480, from: ring) }
+        XCTAssertEqual(ring.available, 0)
+        ring.writeSilence(480 * 12)
+        for _ in 0..<20 {
+            write(stereo(frames: 48 * 5), to: ring)
+            _ = read(480, from: ring)
+        }
+        XCTAssertLessThanOrEqual(ring.available, before + 480)
+    }
+
+    /// Lost while there is still something to play, it is filled in: the
+    /// sound after it keeps its place.
+    func testSilenceForLostSoundKeepsThePlaceOfWhatFollows() {
+        let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+        write(stereo(frames: 48 * 30), to: ring)
+        _ = read(480, from: ring)
+        let before = ring.available
+        ring.writeSilence(480)
+        XCTAssertEqual(ring.available, before + 480)
+    }
 }

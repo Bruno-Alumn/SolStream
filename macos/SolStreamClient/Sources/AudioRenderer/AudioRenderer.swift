@@ -259,8 +259,7 @@ public final class AudioRenderer {
               !rest.withLock({ $0.isResting }) else { return }
         let cap = Int(sampleRate) * Int(channelCount) * 60 / 1000
         let count = min(packets * lastPacketSamples, cap)
-        let silence = [Int16](repeating: 0, count: count - count % 2)
-        silence.withUnsafeBufferPointer { ringBuffer.write($0) }
+        ringBuffer.writeSilence(count - count % 2)
     }
 
     /// When packets started arriving with nothing asked for, in uptime
@@ -950,11 +949,30 @@ final class AudioRingBuffer {
         write(samples, now: mach_absolute_time())
     }
 
-    /// `now` is mach time; the tests' to give.
-    func write(_ samples: UnsafeBufferPointer<Int16>, now: UInt64) {
-        guard let source = samples.baseAddress, !samples.isEmpty else { return }
+    /// Silence for sound that was lost -- unless the device has run out
+    /// already and is waiting for the cushion again. The hole has been heard
+    /// by then, as the silence the device played meanwhile; writing it in as
+    /// well only put everything after it that much later. After 100 ms lost
+    /// the sound was 60 ms behind instead of 20, and 40 half a minute on.
+    func writeSilence(_ count: Int, now: UInt64 = mach_absolute_time()) {
+        guard count > 0 else { return }
+        let silence = [Int16](repeating: 0, count: count)
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
+        if priming, filled == 0 { return }
+        silence.withUnsafeBufferPointer { writeLocked($0, now: now) }
+    }
+
+    /// `now` is mach time; the tests' to give.
+    func write(_ samples: UnsafeBufferPointer<Int16>, now: UInt64) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        writeLocked(samples, now: now)
+    }
+
+    /// Call with the lock held.
+    private func writeLocked(_ samples: UnsafeBufferPointer<Int16>, now: UInt64) {
+        guard let source = samples.baseAddress, !samples.isEmpty else { return }
         lastWritten = now
 
         // A packet bigger than the whole ring can only be partly kept; keep its
