@@ -99,8 +99,11 @@ final class ClipboardBridgeTests: XCTestCase {
         bridge = makeBridge(settleTime: 0)
     }
 
-    private func makeBridge(settleTime: TimeInterval) -> ClipboardBridge {
-        ClipboardBridge(host: fake.host, pasteboard: pasteboard, settleTime: settleTime) {
+    /// - Parameter polls: whether it looks by itself. Not unless that is what
+    ///   is tested: on a busy Mac it came between two steps of a test, and
+    ///   asked the host something the test never answers.
+    private func makeBridge(settleTime: TimeInterval, polls: Bool = false) -> ClipboardBridge {
+        ClipboardBridge(host: fake.host, pasteboard: pasteboard, settleTime: settleTime, polls: polls) {
             [unowned self] in self.streamHasKeyboard
         }
     }
@@ -1447,6 +1450,18 @@ final class ClipboardBridgeTests: XCTestCase {
             settle()
         }
         XCTAssertEqual(fake.writes, [text, text])
+    }
+
+    /// With nothing asking it to: the PC is read again and again.
+    func testARunningBridgeLooksByItself() {
+        bridge = makeBridge(settleTime: 0, polls: true)
+        bridge.start(resuming: false)
+        let first = fake.reads.count
+        for look in 1...2 {
+            waitUntil("look \(look)") { self.fake.reads.count >= first + look }
+            fake.answerRead(sequence: 1, unchanged: true)
+            settle()
+        }
     }
 
     func testACopyMadeWhileThePCWasAwayGoesOnceItIsBack() {

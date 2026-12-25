@@ -220,6 +220,9 @@ final class ClipboardBridge {
     /// moments apart; a ⌘V after a ⌘Tab is not that quick.
     static let settleTime: TimeInterval = 0.1
     private let settleTime: TimeInterval
+    /// Whether it looks by itself, every so often. Not in a test that takes
+    /// each step itself: on a slow Mac the timer took one in between.
+    private let polls: Bool
     /// The Mac copy waiting out `settleTime`: its change count, and when the
     /// bridge first saw it.
     private var unsettledCopy: (changeCount: Int, seenAt: Date)?
@@ -291,10 +294,12 @@ final class ClipboardBridge {
     /// - Parameter settleTime: `ClipboardBridge.settleTime`, other than in
     ///   the tests that are not about it.
     init(host: Host, pasteboard: NSPasteboard, settleTime: TimeInterval = ClipboardBridge.settleTime,
+         polls: Bool = true,
          mayPush: @escaping () -> Bool) {
         self.host = host
         self.pasteboard = pasteboard
         self.settleTime = settleTime
+        self.polls = polls
         self.mayPush = mayPush
         // Something copied on the Mac since the last bridge dealt with the
         // clipboard is a copy waiting to cross, not a baseline. Taken as the
@@ -436,7 +441,8 @@ final class ClipboardBridge {
     private func schedule(every interval: TimeInterval) {
         if let timer, timer.timeInterval == interval { return }
         timer?.invalidate()
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+        let first = polls ? Date().addingTimeInterval(interval) : .distantFuture
+        let timer = Timer(fire: first, interval: interval, repeats: true) { [weak self] _ in
             self?.tick()
         }
         RunLoop.main.add(timer, forMode: .common)
