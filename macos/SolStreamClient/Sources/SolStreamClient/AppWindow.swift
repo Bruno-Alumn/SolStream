@@ -684,6 +684,11 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// stream's rate from all of them. See `HiddenRate`.
     var onShownChange: (() -> Void)?
 
+    /// Out of sight, but there: not in the Dock, nor hidden with the app.
+    static func isCovered(_ window: NSWindow) -> Bool {
+        !window.occlusionState.contains(.visible) && window.isVisible && !window.isMiniaturized
+    }
+
     /// Drawing stops while the window cannot be seen, and starts again with
     /// the newest picture at once when it can. See `MetalView.setDrawingPaused`.
     private func shownChanged() {
@@ -694,7 +699,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             Log.info("[window] \"\(appTitle)\" is \(shown ? "seen again" : "out of sight"); "
                      + "\(shown ? "drawing" : "not drawing")")
         }
-        metalView?.setDrawingPaused(!shown)
+        metalView?.setDrawingPaused(!shown, covered: Self.isCovered(window))
         onShownChange?()
     }
 

@@ -263,7 +263,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
 
     /// Not drawn while it cannot be seen, as its window is not.
     func windowDidChangeOcclusionState(_ notification: Notification) {
-        metalView?.setDrawingPaused(!isShown)
+        metalView?.setDrawingPaused(!isShown, covered: window.map(AppWindow.isCovered) ?? false)
         onShownChange?()
     }
 

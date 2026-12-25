@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import AgentChannel
 @testable import SolStreamClient
-import VideoDecoder
+@testable import VideoDecoder
 
 /// Fewer pictures from the PC while no stream window is seen, and the full
 /// rate the moment one is.
@@ -122,6 +122,40 @@ final class HiddenRateTests: XCTestCase {
         XCTAssertTrue(view.isDrawingPaused)
         view.setDrawingPaused(false)
         XCTAssertFalse(view.isDrawingPaused)
+    }
+
+    /// Behind something else, but shared in a video call all the same.
+    func testACoveredWindowIsDrawnNowAndThen() throws {
+        _ = NSApplication.shared
+        let view = MetalView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        func frame() throws -> CVPixelBuffer {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA,
+                                [kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &buffer)
+            return try XCTUnwrap(buffer)
+        }
+        func pass(_ seconds: TimeInterval) {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
+        }
+        view.setDrawingPaused(true, covered: true)
+        XCTAssertTrue(view.isDrawingPaused)
+        pass(0.5)
+        XCTAssertEqual(view.coveredDraws, 0, "nothing to draw")
+        view.displayFrame(try frame())
+        pass(0.7)
+        XCTAssertEqual(view.coveredDraws, 1, "one picture is drawn once")
+        view.displayFrame(try frame())
+        pass(0.5)
+        XCTAssertEqual(view.coveredDraws, 2)
+        // Into the Dock: nobody can look at it there.
+        view.setDrawingPaused(true)
+        XCTAssertFalse(view.isDrawingCovered)
+        view.displayFrame(try frame())
+        pass(0.5)
+        XCTAssertEqual(view.coveredDraws, 2)
+        view.setDrawingPaused(true, covered: true)
+        view.setDrawingPaused(false)
+        XCTAssertFalse(view.isDrawingCovered)
     }
 
     // MARK: The host's say

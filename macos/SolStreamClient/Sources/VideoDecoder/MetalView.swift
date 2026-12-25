@@ -52,6 +52,17 @@ public final class MetalView: NSView {
     /// -- so frames are kept, newest only, and not drawn. Under pendingLock;
     /// see `setDrawingPaused`.
     private var drawingPaused = false
+    /// Paused, but drawn to a few times a second; see `setDrawingPaused`.
+    private var coveredTimer: Timer?
+    /// The kept frame last drawn that way.
+    private var drawnCovered: CVPixelBuffer?
+    /// How many were, for the tests.
+    private(set) var coveredDraws = 0
+    /// Five a second, which is what the PC sends for windows out of sight.
+    private static let coveredInterval: TimeInterval = 0.2
+    /// A drawable waited for longer than this, for a window nobody sees, is a
+    /// main thread held up for nothing.
+    private static let patienceCovered: TimeInterval = 0.2
     /// When the texture cache was last flushed; see `present`.
     private var lastFlush = Date.distantPast
 
@@ -345,6 +356,7 @@ public final class MetalView: NSView {
         pendingLock.lock()
         pendingPixelBuffer = nil
         pendingLock.unlock()
+        drawnCovered = nil
         if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
     }
 
@@ -402,13 +414,54 @@ public final class MetalView: NSView {
     /// while the window was hidden were dropped in `present`, and the window
     /// came back showing whatever it last drew until the next one arrived,
     /// which with the PC sending few for a hidden window could be a while.
-    public func setDrawingPaused(_ paused: Bool) {
+    /// - Parameter covered: paused only for being behind something, or on
+    ///   another Space, where it can still be looked at by other means: shared
+    ///   in a video call, which showed the others the picture from the moment
+    ///   it was covered for as long as it was. The newest frame is drawn a few
+    ///   times a second then, and kept all the same: macOS need not show what
+    ///   was drawn out of sight once the window is back.
+    public func setDrawingPaused(_ paused: Bool, covered: Bool = false) {
         pendingLock.lock()
         let changed = drawingPaused != paused
         drawingPaused = paused
         pendingLock.unlock()
+        if paused, covered {
+            guard coveredTimer == nil else { return }
+            let timer = Timer(timeInterval: Self.coveredInterval, repeats: true) { [weak self] in
+                guard let self else { return $0.invalidate() }
+                self.drawCovered()
+            }
+            timer.tolerance = Self.coveredInterval / 4
+            RunLoop.main.add(timer, forMode: .common)
+            coveredTimer = timer
+        } else {
+            stopDrawingCovered()
+        }
         guard changed, !paused else { return }
         presentPending()
+    }
+
+    /// Whether a covered window is drawn to; see `setDrawingPaused`.
+    public var isDrawingCovered: Bool { coveredTimer != nil }
+
+    private func stopDrawingCovered() {
+        coveredTimer?.invalidate()
+        coveredTimer = nil
+        drawnCovered = nil
+    }
+
+    private func drawCovered() {
+        pendingLock.lock()
+        let next = pendingPixelBuffer
+        let afterCard = pendingEpoch == statusEpoch
+        pendingLock.unlock()
+        guard let next, next !== drawnCovered else { return }
+        drawnCovered = next
+        coveredDraws += 1
+        let began = CACurrentMediaTime()
+        present(next, hidesStatus: afterCard, covered: true)
+        // With the display asleep, say. Kept for when the window is seen.
+        if CACurrentMediaTime() - began > Self.patienceCovered { stopDrawingCovered() }
     }
 
     /// Whether drawing is paused; see `setDrawingPaused`.
@@ -418,14 +471,14 @@ public final class MetalView: NSView {
         return drawingPaused
     }
 
-    private func present(_ pixelBuffer: CVPixelBuffer, hidesStatus: Bool) {
+    private func present(_ pixelBuffer: CVPixelBuffer, hidesStatus: Bool, covered: Bool = false) {
         if hidesStatus && !showingError { overlay.setHidden(true) }
 
         guard let metalLayer = layer as? CAMetalLayer, let textureCache else { return }
         // Nothing to see: minimised, on another Space, or covered. The newest
         // frame is the only one kept, so the first one after it shows again
         // is current, and none of the copies meanwhile cost anything.
-        if let window, !window.occlusionState.contains(.visible) { return }
+        if !covered, let window, !window.occlusionState.contains(.visible) { return }
 
         // The cache keeps the surfaces of textures made from it until it is
         // flushed, which nothing did: a rebuilt decoder's pictures -- some tens
