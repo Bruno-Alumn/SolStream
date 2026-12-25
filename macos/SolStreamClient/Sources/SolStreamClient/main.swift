@@ -92,12 +92,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// be found in. See `open(link:)`.
     private var pendingOpen: AppLink? {
         // Whatever asks for an open asks afresh: only Try Again names a window.
-        didSet { pendingWindowID = nil }
+        didSet {
+            pendingWindowID = nil
+            leftOpen = []
+        }
     }
     /// The PC window Try Again asks for again, set just after `pendingOpen`:
     /// the window itself, while it is still there, rather than the app by
     /// name, which found another of its windows or launched a second copy.
     private var pendingWindowID: UInt64?
+    /// The other windows Try Again was streaming, to come back beside it; set
+    /// just after `pendingOpen`. Handed to `comingBack` once the picker opens
+    /// what that asks for, and to `bringBackNext` once the stream has begun.
+    private var leftOpen: [LeftOpen] = []
+    private var comingBack: [LeftOpen] = []
+    private var bringingBack: [LeftOpen] = []
+    /// One of them is on its way.
+    private var isBringingBack = false
     /// The PC window `streamLink` was opened for. Others can be streamed
     /// beside it, and they are not what the link names.
     private var linkedWindowID: UInt64?
@@ -724,6 +735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   !agent.isSessionUp || agent.answeredByAnotherPC, let waiting = self.pendingOpen,
                   AppLink.sameHost(waiting.host, link.host) else { return }
             Log.info("[app] \(link.host) is not answering; its PC is at \(address) now")
+            let left = self.leftOpen
             picker.close()
             self.forgetPicker()
             agent.disconnect()
@@ -731,6 +743,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var there = waiting
             there.host = address
             self.open(link: there, moved: true)
+            self.leftOpen = left.map { $0.at(address) }
         }
     }
 
@@ -858,6 +871,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let windowID = pendingWindowID
+        let left = leftOpen
         pendingOpen = nil
         guard !picker.isOpening else {
             // One open at a time, as on the list itself; the picker is
@@ -874,6 +888,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         picker.highlight(choice)
         open(choice: choice, host: host, agent: agent)
+        comingBack = left
     }
 
     /// Make `link`'s launcher, with its icon from the PC, and put it in the
@@ -1364,6 +1379,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func open(choice: AppPicker.Choice, host: String, agent: AgentConnection) {
         openingLink = AppLink.of(choice, host: host, apps: pickerApps)
+        // For what Try Again opens alone; `openPending` sets it again.
+        comingBack = []
         switch choice {
         case .running(let window):
             attach(window, host: host, agent: agent)
@@ -1919,6 +1936,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // With it, a launcher's request still waiting: this open beat it.
         forgetPicker()
         streamLink = openingLink
+        bringingBack = comingBack
+        comingBack = []
+        isBringingBack = false
         // The last app streamed this run, for the Dock menu's Reopen: what
         // is remembered at quit is the previous run's.
         if let opening = openingLink { lastStreamed = opening }
@@ -2230,6 +2250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appWindow.onPlaced = { [weak self] in
             self?.neighboursChanged(except: target.id)
         }
+        appWindow.onFirstPlaced = { [weak self] in self?.bringBackNext() }
         appWindow.onShownChange = { [weak self] in
             self?.refreshHiddenRate()
         }
@@ -2331,6 +2352,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 Log.info("[app] retry after a lost stream; returning to the picker")
             }
+            self.leftOpen = Self.leftOpen(self.appWindows.map {
+                LeftOpen(link: $0.link, windowID: $0.remoteWindowID, windowClass: $0.windowClass,
+                         pid: $0.pid)
+            }, besides: self.pendingWindowID, opening: self.pendingOpen)
             self.retryAsked = true
             self.appWindows.forEach { $0.close() }
         }
@@ -2392,6 +2417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Asked, not only told of: a window that opened behind others,
                 // or on a locked Mac, never changes to being out of sight.
                 self.refreshHiddenRate()
+                self.bringBackNext()
             case .stalled(let seconds):
                 self.pictureLive = false
                 self.stayAwake.pictureLost()
@@ -2453,6 +2479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Asked, not only told of: a window that opened behind others,
                 // or on a locked Mac, never changes to being out of sight.
                 self.refreshHiddenRate()
+                self.bringBackNext()
             case .failed(let message):
                 self.pictureLive = false
                 self.stayAwake.pictureLost()
@@ -3515,6 +3542,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let done: () -> Void = { [weak self] in
                 self?.addingLaunch = nil
                 self?.refreshHiddenRate()
+                // It waited, if this was somebody's own Add App.
+                self?.bringBackNext()
             }
             // Open already: that window, as the other picker does.
             report.busy("Opening \(app.name) on \(pcLabel(host))…")
@@ -3572,6 +3601,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             if cached.isEmpty { agent.apps(completion: found) } else { found(cached) }
+        }
+    }
+
+    // MARK: - Try Again, with several windows
+
+    /// A window that was streamed when Try Again closed them all.
+    struct LeftOpen: Equatable {
+        var link: AppLink?
+        let windowID: UInt64
+        let windowClass: String
+        let pid: Int
+
+        /// The same, on a PC found at another address.
+        func at(_ address: String) -> LeftOpen {
+            var there = self
+            there.link?.host = address
+            return there
+        }
+    }
+
+    /// Of the windows that were `open`, those to come back beside the one
+    /// Try Again opens first. One with no app to name is a window the PC opened
+    /// by itself, a dialog or a browser's, and comes only if it is still
+    /// there. Pure, for the tests.
+    static func leftOpen(_ open: [LeftOpen], besides windowID: UInt64?,
+                         opening link: AppLink?) -> [LeftOpen] {
+        // Back to the list: whatever is chosen there is what was wanted.
+        guard link != nil else { return [] }
+        return open.filter { $0.windowID != windowID }
+    }
+
+    /// What to open for one of them: its window, while the PC still has it,
+    /// or its app -- once, however many windows of it there were, since an app
+    /// started again opens its own. Nil when there is nothing to bring back.
+    static func choice(for left: LeftOpen, windows: [RemoteWindow], apps: [RemoteApp],
+                       streamed: [AppLink]) -> AppPicker.Choice? {
+        if let window = windows.first(where: { $0.id == left.windowID }),
+           !AppWindow.isAnotherWindow(windowClass: left.windowClass, pid: left.pid, now: window) {
+            return .running(window)
+        }
+        guard let link = left.link, !streamed.contains(where: { $0.likelySameApp(as: link) }) else {
+            return nil
+        }
+        return link.choice(windows: windows, apps: apps)
+    }
+
+    /// Bring back the next window Try Again closed, once there is a picture
+    /// and every window here has its place: until then the first one counts as
+    /// covering the whole display, and there is no room beside it.
+    private func bringBackNext() {
+        guard !isBringingBack, !bringingBack.isEmpty, pictureLive, addingLaunch == nil,
+              !recoveringMedia, appWindows.allSatisfy(\.isPlaced),
+              let agent, let host = streamHost else { return }
+        isBringingBack = true
+        let left = bringingBack.removeFirst()
+        let stream = streamsOpened
+        let next: () -> Void = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.streamsOpened == stream else { return }
+                self.isBringingBack = false
+                self.bringBackNext()
+            }
+        }
+        agent.windows { [weak self] windows in
+            agent.apps { apps in
+                DispatchQueue.main.async {
+                    guard let self, self.agent === agent, self.streamsOpened == stream,
+                          !self.appWindows.isEmpty else { return }
+                    let choices = Self.addable(windows, streamed: self.streamedWindowIDs)
+                    guard let choice = Self.choice(for: left, windows: choices, apps: apps,
+                                                   streamed: self.appWindows.compactMap(\.link))
+                    else { return next() }
+                    let link = left.link ?? AppLink.of(choice, host: host, apps: apps)
+                    Log.info("[app] bringing \"\(link.name)\" back beside the rest")
+                    // The one being worked in stays in front, with the keyboard.
+                    let front = NSApp.keyWindow
+                    self.add(choice, host: host, agent: agent, link: link, report: AddReport(
+                        busy: { _ in },
+                        failed: { text in
+                            Log.error("[app] \"\(link.name)\" did not come back: \(text)")
+                            // Nor would another window of it, half a minute
+                            // later each time.
+                            if case .launch = choice {
+                                self.bringingBack.removeAll {
+                                    $0.link.map { $0.likelySameApp(as: link) } ?? false
+                                }
+                            }
+                            next()
+                        }, adding: {
+                            DispatchQueue.main.async {
+                                if let front, front.isVisible, NSApp.isActive {
+                                    front.makeKeyAndOrderFront(nil)
+                                }
+                            }
+                            next()
+                        }))
+                }
+            }
         }
     }
 
@@ -4001,6 +4128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         streamHost = nil
         streamPCSearch?.stop()
         streamPCSearch = nil
+        bringingBack = []
         pendingRestart?.cancel()
         pendingRestart = nil
         hiddenRateCheck?.cancel()

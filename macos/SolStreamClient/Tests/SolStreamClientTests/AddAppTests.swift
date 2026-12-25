@@ -188,4 +188,53 @@ final class AddAppTests: XCTestCase {
         let streamed: [(id: UInt64, pid: Int, link: AppLink?)] = [(1, 10, nil)]
         XCTAssertNil(AppDelegate.inheritedLink(pid: 10, parent: 1, among: streamed))
     }
+
+    // MARK: Try Again with several windows
+
+    private let apps = [RemoteApp(name: "Notepad", path: #"C:\Notepad.lnk"#),
+                        RemoteApp(name: "Mail", path: #"C:\Mail.lnk"#)]
+
+    private func left(_ id: UInt64, _ link: AppLink?, pid: Int = 100) -> AppDelegate.LeftOpen {
+        AppDelegate.LeftOpen(link: link, windowID: id, windowClass: "Window", pid: pid)
+    }
+
+    func testTryAgainLeavesTheOthersToComeBack() {
+        let open = [left(1, notepad), left(2, mail), left(3, nil)]
+        XCTAssertEqual(AppDelegate.leftOpen(open, besides: 2, opening: mail).map(\.windowID), [1, 3])
+        XCTAssertEqual(AppDelegate.leftOpen(open, besides: nil, opening: nil), [],
+                       "back at the list, what is chosen there is all that was asked for")
+    }
+
+    func testAWindowStillOnThePCComesBackAsItIs() {
+        let windows = [titled(1, "a.txt - Notepad"), titled(2, "Inbox - Mail")]
+        XCTAssertEqual(AppDelegate.choice(for: left(2, mail), windows: windows, apps: apps,
+                                          streamed: [notepad]), .running(windows[1]))
+        XCTAssertEqual(AppDelegate.choice(for: left(2, notepad), windows: windows, apps: apps,
+                                          streamed: [notepad]), .running(windows[1]),
+                       "a second window of an app on screen is one of its own")
+        XCTAssertEqual(AppDelegate.choice(for: left(2, nil), windows: windows, apps: apps,
+                                          streamed: []), .running(windows[1]))
+    }
+
+    func testAnAppWhoseWindowHasGoneIsStartedOnce() {
+        XCTAssertEqual(AppDelegate.choice(for: left(2, mail), windows: [], apps: apps,
+                                          streamed: [notepad]), .launch(apps[1]))
+        XCTAssertNil(AppDelegate.choice(for: left(2, notepad), windows: [], apps: apps,
+                                        streamed: [notepad]),
+                     "it is back already, with the windows it opened itself")
+        XCTAssertNil(AppDelegate.choice(for: left(2, nil), windows: [], apps: apps, streamed: []),
+                     "a dialog that has gone has no app to start")
+    }
+
+    func testAWindowThatTookTheNumberIsNotTheOneThatWasOpen() {
+        let stranger = [titled(2, "Something else", pid: 900)]
+        XCTAssertEqual(AppDelegate.choice(for: left(2, mail), windows: stranger, apps: apps,
+                                          streamed: []), .launch(apps[1]),
+                       "after a PC restart the numbers are given out again")
+    }
+
+    func testAPCFoundElsewhereIsWhereTheOthersComeBackFrom() {
+        XCTAssertEqual(left(1, mail).at("10.0.0.9").link?.host, "10.0.0.9")
+        XCTAssertNil(left(1, nil).at("10.0.0.9").link)
+    }
 }

@@ -13,7 +13,7 @@ import AgentChannel
 /// bonus, because the thing you can see is usually the thing you meant.
 final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
 
-    enum Choice {
+    enum Choice: Equatable {
         case running(RemoteWindow)
         case launch(RemoteApp)
     }

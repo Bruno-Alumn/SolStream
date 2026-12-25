@@ -1293,6 +1293,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// Set once the first `place` has an answer, or has taken too long; see
     /// `hideStatus`.
     private var firstPlacementDone = false
+    /// Whether the PC has said where its window is, or has taken too long to.
+    var isPlaced: Bool { firstPlacementDone }
+    /// `isPlaced` has just become true.
+    var onFirstPlaced: (() -> Void)?
     /// The stream went live before that, and the card is to go when it does.
     private var hideStatusWhenPlaced = false
     /// The first reply learnt that the picture leaves the program's title bar
@@ -1310,6 +1314,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             revealWhenPlaced = false
             window?.alphaValue = 1
         }
+        onFirstPlaced?()
     }
 
     /// Shown, but not to be seen until the first placement; see `show`.
