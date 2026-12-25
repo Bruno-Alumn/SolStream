@@ -131,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchWake: LaunchWake?
     /// The search for a launcher's PC at another address; see `MovedPC`.
     private var movedPC: MovedPC?
+    /// The search for the PC of a stream that lost it; see `lookForStreamPC`.
+    private var streamPCSearch: MovedPC?
     /// Handed over before launching had finished, and opened once it has.
     private var queuedLink: AppLink?
     private var didFinishLaunching = false
@@ -729,6 +731,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var there = waiting
             there.host = address
             self.open(link: there, moved: true)
+        }
+    }
+
+    /// The PC being streamed has not answered for a while: look for it at
+    /// another address, as a launcher does. It may have come back from a
+    /// restart with a new one, or the Mac has left its network and the PC's
+    /// Tailscale address is the one that works. The stream goes on from there,
+    /// in the windows it has; see `AgentConnection.look`.
+    private func lookForStreamPC(_ agent: AgentConnection) {
+        guard agentHostOverride == nil, streamPCSearch?.isRunning != true,
+              let host = streamHost, !agent.isSessionUp else { return }
+        let name = TokenStore.name(for: host)
+        let others = TokenStore.addresses(pairedLike: host, named: nil)
+            .filter { !AppLink.sameHost($0, host) }
+        guard name != nil || !others.isEmpty else { return }
+        // No head start: the address it had has had its tries.
+        streamPCSearch = MovedPC(host: host, name: name, others: others, headStart: 0,
+                                 isNamesake: { TokenStore.isNamesake($0, of: host) }) {
+            [weak self, weak agent] address in
+            guard let self, let agent, self.agent === agent, !self.appWindows.isEmpty else { return }
+            agent.look(at: address)
+        }
+    }
+
+    /// The PC being streamed is at `address` now, and has proved it.
+    private func streamMoved(to address: String) {
+        guard !appWindows.isEmpty, let old = streamHost else { return }
+        Log.info("[app] the PC streamed from \(old) is at \(address) now")
+        streamHost = address
+        streamLink?.host = address
+        for window in appWindows where window.link != nil { window.link?.host = address }
+        // Another way there can mean another quality: Automatic is not the
+        // same over Tailscale as at home. For the restart that follows.
+        if let request = mediaRequest, let config = streamConfig,
+           let fresh = Self.applying(StreamSettings.shared, to: request, config: config,
+                                     host: route(address),
+                                     overrides: QualityPill.commandLineOverrides) {
+            mediaRequest = fresh.request
+            streamConfig = fresh.config
         }
     }
 
@@ -2030,7 +2071,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         agent.onDisplaysChanged = { [weak self, weak agent] in
             guard let self, let agent else { return }
-            self.checkDisplay(host: host, agent: agent)
+            self.checkDisplay(host: self.streamHost ?? host, agent: agent)
         }
 
         // Named in the title bar of the window it is covering, not broadcast:
@@ -2065,6 +2106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if self.reconnectTrouble.failed(message), !self.streamEnded {
                     self.appWindows.forEach { $0.setStatus("Reconnecting…", detail: message) }
                 }
+                if self.reconnectTrouble.shouldLook, let agent { self.lookForStreamPC(agent) }
             case .waiting(let message):
                 // The host is still holding the connection this Mac lost; the
                 // channel knocks again by itself and says when it gives up.
@@ -2076,8 +2118,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // The host forgets every window it was managing when the socket drops,
         // so a reconnect has to say it all again.
+        agent.onMoved = { [weak self] in self?.streamMoved(to: $0) }
         agent.onReconnected = { [weak self, weak agent] in
             guard let self, let agent else { return }
+            self.streamPCSearch?.stop()
             // Fired only once the greeting's display list is in, so the host is
             // satisfied: a token sheet still up over a stream window asks a
             // question nobody is asking any more, and its Cancel would end a
@@ -2191,6 +2235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         appWindow.onClose = { [weak self, weak appWindow] in
             guard let self else { return }
+            let host = self.streamHost ?? host
             self.appWindows.removeAll { $0 === appWindow }
             // A dialog of its that had to have a tile of its own goes with
             // it, as one shown over it does. A window its clicks opened in
@@ -2651,6 +2696,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               countsTowardLimit: Bool = false) {
         // Every caller is a handler the session or the agent delivers on main.
         dispatchPrecondition(condition: .onQueue(.main))
+        // Where the PC is now: a caller may have been waiting since before it
+        // moved.
+        let host = streamHost ?? host
         guard !recoveringMedia, !appWindows.isEmpty,
               let request = mediaRequest, let config = streamConfig else { return }
         followDisplay(in: agent.displays, place: true)
@@ -3951,6 +3999,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         streamConfig = nil
         streamDisplay = nil
         streamHost = nil
+        streamPCSearch?.stop()
+        streamPCSearch = nil
         pendingRestart?.cancel()
         pendingRestart = nil
         hiddenRateCheck?.cancel()

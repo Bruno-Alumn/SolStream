@@ -216,7 +216,19 @@ public final class AgentConnection {
         case waiting(String)
     }
 
-    private let host: String
+    /// The address dialled. Written on `queue`, when a lost PC is looked for at
+    /// another; see `look(at:)`.
+    private var host: String {
+        get { hostLock.lock(); defer { hostLock.unlock() }; return dialled }
+        set { hostLock.lock(); dialled = newValue; hostLock.unlock() }
+    }
+    private var dialled: String
+    private let hostLock = NSLock()
+    /// The address the PC was lost at, while another is tried and what answers
+    /// there has not proved to be it.
+    private var movedFrom: String?
+    /// Where something else answered, since the PC was lost: not tried again.
+    private var notThere: [String] = []
     private let port: UInt16
     let queue = DispatchQueue(label: "com.solstream.agent")
 
@@ -496,7 +508,7 @@ public final class AgentConnection {
     /// and several of these messages say it may not be the PC. For words
     /// only: every stored token and name is kept under `host`.
     private var shownName: String {
-        TokenStore.name(for: host) ?? greetedName ?? host
+        TokenStore.name(for: movedFrom ?? host) ?? greetedName ?? host
     }
     /// The token found by that name, not stored for this address, while it
     /// is being proved. Compared with the token at the refusal, so one typed
@@ -653,7 +665,7 @@ public final class AgentConnection {
     }
 
     public init(host: String, port: UInt16 = StreamPorts.agent, token: String? = nil) {
-        self.host = host
+        dialled = host
         self.port = port
         self.token = token ?? TokenStore.token(for: host)
         self.clientID = Self.clientIDDefaultsOverride.map { Self.clientID(in: $0) }
@@ -1029,6 +1041,9 @@ public final class AgentConnection {
     /// not be resized — lives in the agent's memory and is undone when the
     /// socket drops, so somebody has to say it all again.
     public var onReconnected: (() -> Void)?
+    /// The PC was found again at another address, which this connection is to
+    /// from now on; ahead of `onReconnected`. Main queue.
+    public var onMoved: ((String) -> Void)?
 
     /// Set when a reconnected socket becomes ready, cleared when the handshake
     /// that follows has finished and `onReconnected` has been called.
@@ -1109,6 +1124,59 @@ public final class AgentConnection {
             Log.info("[agent] trying \(self.host) again")
             self.openConnection()
         }
+    }
+
+    /// Knock at `address` too, where the PC this connection lost may be now.
+    ///
+    /// Once, and only while nothing answers where it was. Whatever answers has
+    /// to go by the PC's name and prove it holds its token, as at the first
+    /// connection; anything less, and the old address is gone back to without
+    /// a word -- not the token sheet or the warning it would be there, over a
+    /// stream that is only waiting for its PC.
+    public func look(at address: String) {
+        queue.async { [weak self] in
+            guard let self, self.wantsConnection, !self.sessionUp, self.reconnectAttempt > 0,
+                  self.movedFrom == nil, self.token?.isEmpty == false,
+                  !([self.host] + self.notThere).contains(where: { TokenStore.sameHost($0, address) })
+            else { return }
+            if let stale = self.connection {
+                if case .ready = stale.state { return }
+                stale.stateUpdateHandler = nil
+                stale.cancel()
+                self.connection = nil
+                self.failPending(AgentError.disconnected)
+            }
+            Log.info("[agent] \(self.host) is not answering; trying \(address), where its PC "
+                     + "may be now")
+            self.reconnectGeneration += 1
+            self.reconnectPending = false
+            self.movedFrom = self.host
+            self.host = address
+            self.openConnection()
+        }
+    }
+
+    /// What answered at the address `look(at:)` tried is not the PC, or not
+    /// yet known to be: back to where the PC was.
+    /// - Returns: false when no address was being tried.
+    private func wasNotThere(_ why: String) -> Bool {
+        guard let from = movedFrom else { return false }
+        Log.info("[agent] not the PC at \(host): \(why); going back to \(from)")
+        notThere.append(host)
+        host = from
+        movedFrom = nil
+        dropConnection(AgentError.disconnected)
+        return true
+    }
+
+    /// Whether the greeting `hello` is one the PC paired at `address` could
+    /// give: by its name, asking for a token, over an encrypted channel.
+    static func couldBe(pairedAs name: String?, greetedAs greeted: String?,
+                        hello: [String: Any]) -> Bool {
+        guard hello["needsAuth"] as? Bool == true, hello["channelCrypto"] as? Int == 2,
+              hello["challenge"] is String else { return false }
+        guard let name, let greeted else { return true }
+        return name.caseInsensitiveCompare(greeted) == .orderedSame
     }
 
     /// Ask the host something now, so that `dropIfUnanswered` has a question
@@ -1440,6 +1508,14 @@ public final class AgentConnection {
         // guard a single drop counts as two attempts, so the backoff doubles
         // for a failure that happened once.
         guard wantsConnection, connection == nil, !reconnectPending else { return }
+        // Nothing at the address `look(at:)` tried, or something that went
+        // without a word. It may be there yet, on a PC still waking, so it is
+        // not ruled out. A wait it asked for (`fixedDelay`) is another matter:
+        // that is a host holding on to a session, and likely this Mac's.
+        if let from = movedFrom, !socketWasReady || fixedDelay == nil {
+            host = from
+            movedFrom = nil
+        }
         reconnectPending = true
         reconnectAttempt += 1
         let delay = fixedDelay ?? Self.backoff(attempt: reconnectAttempt, lostLately: lostLately,
@@ -1558,6 +1634,7 @@ public final class AgentConnection {
         onCursorShape = nil
         onWindowClosed = nil
         onReconnected = nil
+        onMoved = nil
         onWindowsChanged = nil
         onWindowTitle = nil
         onAttention = nil
@@ -3249,6 +3326,10 @@ public final class AgentConnection {
             // disguise it, and it never decides anything -- the address this
             // Mac dialled, `self.host`, does.
             greetedName = (message["host"] as? String).flatMap(HostBrowser.cleanName)
+            if let from = movedFrom,
+               !Self.couldBe(pairedAs: TokenStore.name(for: from), greetedAs: greetedName,
+                             hello: message),
+               wasNotThere("it greets as another") { return }
             let another = isAnotherPC
             stateLock.lock()
             greetedByAnother = another
@@ -3385,6 +3466,7 @@ public final class AgentConnection {
                 return
             }
             let accepted = message["ok"] as? Bool == true
+            if !accepted, wasNotThere("it refused the token") { return }
             if accepted {
                 // This reply is the last thing that arrives in the clear, and
                 // it carries the host's half of the exchange. The switch happens
@@ -3407,6 +3489,7 @@ public final class AgentConnection {
                     // thing here that authenticates the host to this Mac — the
                     // challenge-response runs the other way.
                     guard derived.hostAuth == hauth else {
+                        if wasNotThere("it does not hold the token") { return }
                         Log.error("[agent] \(host) derived DIFFERENT channel keys — "
                                   + "refusing the connection")
                         pendingEphemeral = nil
@@ -3452,6 +3535,7 @@ public final class AgentConnection {
                 // token in hand, and an acceptance is never a reason to talk
                 // in the clear.
                 if channel == nil {
+                    if wasNotThere("it would not encrypt the connection") { return }
                     Log.error("[agent] \(host) took the token but the channel is not "
                               + "encrypted — refusing to carry on in the clear")
                     wantsConnection = false
@@ -3478,6 +3562,12 @@ public final class AgentConnection {
                 }
                 nameToken = nil
                 refusedNameToken = nil
+                notThere = []
+                if movedFrom != nil {
+                    movedFrom = nil
+                    let address = host
+                    DispatchQueue.main.async { [weak self] in self?.onMoved?(address) }
+                }
                 mayTalk = true
             } else if message["reason"] as? String == "seal" {
                 // The token was right; the encrypted channel was not agreed.

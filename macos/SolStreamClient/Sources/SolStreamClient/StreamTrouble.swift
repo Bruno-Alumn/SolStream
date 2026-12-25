@@ -9,7 +9,11 @@ import Foundation
 /// the way back: a few seconds of Wi-Fi are not a PC that needs looking at.
 struct ReconnectTrouble {
     static let saidFrom = 4
+    /// From which failure on the PC is looked for at other addresses.
+    static let looksFrom = 3
     private var failures = 0
+    /// Whether the PC has been gone long enough to be somewhere else.
+    var shouldLook: Bool { failures >= Self.looksFrom }
     /// What to say, once there is something to.
     private(set) var message: String?
 

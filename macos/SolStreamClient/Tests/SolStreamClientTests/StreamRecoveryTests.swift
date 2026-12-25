@@ -34,6 +34,7 @@ final class StreamRecoveryTests: XCTestCase {
         XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."))
         XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."))
         XCTAssertEqual(detail(.lost), waiting)
+        XCTAssertTrue(trouble.shouldLook, "and the PC is looked for elsewhere")
         XCTAssertTrue(trouble.failed("No answer from DESKTOP-PC."))
         let why = AppDelegate.StreamNotice.status(title: "Reconnecting…",
                                                   detail: "No answer from DESKTOP-PC.")
@@ -43,6 +44,7 @@ final class StreamRecoveryTests: XCTestCase {
         XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."), "said once")
         XCTAssertTrue(trouble.failed("SolStream isn't running there."), "the PC woke up")
         trouble.cameBack()
+        XCTAssertFalse(trouble.shouldLook)
         XCTAssertEqual(detail(.lost), waiting)
         XCTAssertFalse(trouble.failed("No answer from DESKTOP-PC."), "counted afresh")
     }

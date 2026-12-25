@@ -1679,6 +1679,102 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         }
     }
 
+    // MARK: - A PC that comes back at another address
+
+    /// Lost at `::1`, where nothing listens any more, and there at 127.0.0.1.
+    private func loseAndLook(there: @escaping (Int, ScriptedConnection) -> Void,
+                             body: (AgentConnection, ScriptedHost, StateRecord) throws -> Void) throws {
+        let lose = DispatchSemaphore(value: 0)
+        let old = ScriptedHost { _, connection in
+            _ = connection.greetAndAuthenticate(token: Self.token)
+            _ = lose.wait(timeout: .now() + 10)
+            connection.close()
+        }
+        let port = try old.start()
+        TokenStore.set(Self.token, for: "::1")
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+        let states = StateRecord(agent)
+        connectAndWaitForGreeting(agent)
+        XCTAssertEqual(TokenStore.name(for: "::1"), "TEST-PC")
+        old.stop()
+        lose.signal()
+        waitUntil("nothing answers") { states.failures.contains { !$0.contains("dropped") } }
+        let new = ScriptedHost(script: there)
+        _ = try new.start(on: "127.0.0.1", port: port)
+        defer { new.stop() }
+        try body(agent, new, states)
+    }
+
+    func testAPCAtAnotherAddressIsGoneOnWithThere() throws {
+        try loseAndLook(there: { _, connection in
+            _ = connection.greetAndAuthenticate(token: Self.token)
+            _ = connection.readRecord(timeout: 5)
+        }) { agent, new, states in
+            var order: [String] = []
+            let back = expectation(description: "reconnected")
+            agent.onMoved = { order.append($0) }
+            agent.onReconnected = { order.append("reconnected"); back.fulfill() }
+            agent.look(at: "127.0.0.1")
+            wait(for: [back], timeout: 10)
+            XCTAssertEqual(order, ["127.0.0.1", "reconnected"])
+            XCTAssertEqual(TokenStore.token(for: "127.0.0.1"), Self.token, "paired there now")
+            XCTAssertEqual(TokenStore.name(for: "127.0.0.1"), "TEST-PC")
+            XCTAssertEqual(new.connections, 1)
+        }
+    }
+
+    /// Another PC by the same name: no token sheet, no warning, and no end to
+    /// the wait for the right one.
+    func testAPCThatRefusesTheTokenIsLeftAgain() throws {
+        try loseAndLook(there: { _, connection in
+            connection.send(#"{"type":"hello","version":2,"host":"TEST-PC","needsAuth":true,"#
+                            + #""challenge":"\#(ScriptedHost.randomHex(32))","channelCrypto":2}"#)
+            _ = connection.readLine(timeout: 5)
+            connection.send(#"{"type":"auth","ok":false}"#)
+            _ = connection.readLine(timeout: 5)
+        }) { agent, new, states in
+            try self.leftAgain(agent, new, states)
+        }
+    }
+
+    func testAPCByAnotherNameIsLeftAgain() throws {
+        let proofs = Observations()
+        try loseAndLook(there: { _, connection in
+            connection.send(#"{"type":"hello","version":2,"host":"OTHER-PC","needsAuth":true,"#
+                            + #""challenge":"\#(ScriptedHost.randomHex(32))","channelCrypto":2}"#)
+            if connection.readLine(timeout: 5) != nil { proofs.set("proof", true) }
+        }) { agent, new, states in
+            try self.leftAgain(agent, new, states)
+            XCTAssertNil(proofs.get("proof"), "and given no proof of the token")
+        }
+    }
+
+    private func waitUntil(_ what: String, _ holds: () -> Bool) {
+        let deadline = Date(timeIntervalSinceNow: 15)
+        while !holds(), Date() < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        XCTAssertTrue(holds(), what)
+    }
+
+    private func leftAgain(_ agent: AgentConnection, _ new: ScriptedHost,
+                           _ states: StateRecord) throws {
+        agent.onMoved = { _ in XCTFail("it is another PC") }
+        agent.look(at: "127.0.0.1")
+        waitUntil("it is asked") { new.connections == 1 }
+        let failures = states.failures.count
+        waitUntil("the old address is tried again") { states.failures.count > failures }
+        XCTAssertTrue(agent.willReconnect)
+        XCTAssertFalse(states.states.contains { if case .needsToken = $0 { return true } else { return false } },
+                       "nobody is asked for a token")
+        XCTAssertEqual(TokenStore.token(for: "::1"), Self.token)
+        XCTAssertNil(TokenStore.token(for: "127.0.0.1"))
+        agent.look(at: "127.0.0.1")
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.5))
+        XCTAssertEqual(new.connections, 1, "and it is not asked twice")
+    }
+
     private func connectAndWaitForGreeting(_ agent: AgentConnection) {
         let greeted = expectation(description: "first greeting")
         greeted.assertForOverFulfill = false
@@ -1787,9 +1883,12 @@ private final class ScriptedHost {
 
     /// - Parameter address: where to listen; IPv6 loopback unless a test
     ///   needs an address that is not this machine's loopback.
-    func start(on address: NWEndpoint.Host = "::1") throws -> UInt16 {
+    /// - Parameter port: one to take, for a second address of the same PC.
+    func start(on address: NWEndpoint.Host = "::1", port wanted: UInt16? = nil) throws -> UInt16 {
         let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: address, port: .any)
+        parameters.allowLocalEndpointReuse = wanted != nil
+        parameters.requiredLocalEndpoint = .hostPort(
+            host: address, port: wanted.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
         let listener = try NWListener(using: parameters)
         self.listener = listener
         let ready = DispatchSemaphore(value: 0)
@@ -1809,7 +1908,7 @@ private final class ScriptedHost {
             DispatchQueue.global().async { self.script(index, scripted) }
         }
         listener.start(queue: queue)
-        guard ready.wait(timeout: .now() + 5) == .success, let port = listener.port?.rawValue else {
+        guard ready.wait(timeout: .now() + 5) == .success, case .ready = listener.state, let port = listener.port?.rawValue else {
             throw NWError.posix(.EADDRNOTAVAIL)
         }
         return port
