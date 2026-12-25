@@ -1723,7 +1723,7 @@ float DrawSetupSummary(float pad, float top, float right) {
         away.detail = tailscale_state.installed
             ? L"Turn Tailscale on here and on your Mac, signed in to the same account."
             : L"Install Tailscale here and on your Mac, signed in to the same account. "
-              L"It's free, and SolStream finds this PC over it.";
+              L"It's free. Then type this PC's Tailscale address on the Mac; it is shown here.";
         if (!tailscale_state.installed) {
             away.button = kIdGetTailscale;
             away.button_caption = L"Get Tailscale";
