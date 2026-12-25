@@ -144,13 +144,12 @@ public final class AudioRenderer {
     private func wakesOrPlays(_ samples: UnsafeBufferPointer<Int16>) -> Bool {
         let sound = samples.contains { $0 > Self.silence || $0 < -Self.silence }
         switch rest.withLock({ $0.packet(isSound: sound, at: DispatchTime.now().uptimeNanoseconds) }) {
-        case .play: return true
+        // Nor silence ahead of the first sound for an output just started: it
+        // would only make that sound late.
+        case .play: return sound || !ringBuffer.awaitsSound
         case .drop: return false
         case .wake: break
         }
-        ringBuffer.startOver()
-        stallSince = 0
-        wokenAt = DispatchTime.now().uptimeNanoseconds
         startAgain()
         return true
     }
@@ -165,28 +164,22 @@ public final class AudioRenderer {
         }
     }
 
-    /// When a sound last ended a rest, in uptime nanoseconds, until the
-    /// device has read some of it. Receive thread only.
-    private var wokenAt: UInt64 = 0
-    /// Longer than the slowest speaker takes to start, an AirPlay one.
-    private static let wakeTime: UInt64 = 6_000_000_000
+    private let wake = OSAllocatedUnfairLock(initialState: OutputWake())
 
-    /// Whether the output was started again and never came to read anything:
-    /// CoreAudio's server went while the unit was stopped. `stalled` waits
-    /// for a first read, which would be for ever.
+    /// Whether the output was started again and never came to ask for
+    /// anything: CoreAudio's server went while the unit was stopped. `stalled`
+    /// waits for a first read, which would be for ever.
     private func neverWoke() -> Bool {
-        guard wokenAt != 0 else { return false }
-        if ringBuffer.hasPlayed {
-            wokenAt = 0
-            return false
-        }
-        guard DispatchTime.now().uptimeNanoseconds &- wokenAt > Self.wakeTime else { return false }
-        wokenAt = 0
-        return true
+        let asked = ringBuffer.wasAsked
+        return wake.withLock { $0.failed(asked: asked, at: DispatchTime.now().uptimeNanoseconds) }
     }
 
-    /// Start the output after a rest.
+    /// Start the output after a rest, for a sound that has come or a stream
+    /// that is watched again.
     private func startAgain() {
+        let asked = ringBuffer.wasAsked
+        wake.withLock { $0.started(asked: asked, at: DispatchTime.now().uptimeNanoseconds) }
+        ringBuffer.startOver()
         retryQueue.async { [weak self] in
             guard let self, self.isRunning, let audioUnit = self.audioUnit else { return }
             let status = AudioOutputUnitStart(audioUnit)
@@ -788,7 +781,10 @@ final class AudioRingBuffer {
         _ = Self.idleFlushTicks
     }
 
-    convenience init(latency: Latency, capacityMilliseconds: Int = 500) {
+    /// Room for far more than ever waits while the sound plays, for the sound
+    /// that starts an output: a Bluetooth headset takes a second or two, and
+    /// all of what came meanwhile was meant to be heard.
+    convenience init(latency: Latency, capacityMilliseconds: Int = 2000) {
         self.init(capacityMilliseconds: capacityMilliseconds,
                   targetMilliseconds: latency.targetMilliseconds,
                   ceilingMilliseconds: latency.ceilingMilliseconds,
@@ -878,6 +874,22 @@ final class AudioRingBuffer {
         os_unfair_lock_lock(lock)
         lastPlayed = 0
         os_unfair_lock_unlock(lock)
+    }
+
+    /// Whether the device has asked for anything since `startOver`, whether
+    /// or not there was something to give it.
+    var wasAsked: Bool {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return asked
+    }
+    private var asked = false
+
+    /// Started over, and nothing has come to play since.
+    var awaitsSound: Bool {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return startingOver && lastPlayed == 0 && filled == 0
     }
 
     /// Whether the device has read anything since `forgetPlayed`.
@@ -1007,6 +1019,7 @@ final class AudioRingBuffer {
         leastWaiting = .max
         playedSinceLook = 0
         lastPlayed = 0
+        asked = false
         startingOver = true
         os_unfair_lock_unlock(lock)
     }
@@ -1056,6 +1069,7 @@ final class AudioRingBuffer {
     func read(into destination: UnsafeMutablePointer<Int16>, count: Int, now: UInt64) {
         guard count > 0 else { return }
         os_unfair_lock_lock(lock)
+        asked = true
         // A device that asks for more at a time than the cushion holds would
         // drain it in one read and prime again, over and over, and the sound
         // broke up for the whole session: the cushion is a whole read past it.

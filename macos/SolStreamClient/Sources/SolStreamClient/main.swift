@@ -440,8 +440,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || Self.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent) {
             return .terminateNow
         }
-        return mayDropSends("Quit") ? .terminateNow : .terminateCancel
+        guard !quitAgreed, appWindows.contains(where: { $0.isSendingHere }) else {
+            return .terminateNow
+        }
+        // Asked once this has answered, not from in here: AppKit asks an app
+        // one quit at a time, and a shutdown that came while the question was
+        // up waited behind it. From the run loop, not the main queue, which
+        // would stand still under the alert, and the sending with it.
+        RunLoop.main.perform { [weak self] in
+            guard let self, self.mayDropSends("Quit") else { return }
+            self.quitAgreed = true
+            sender.terminate(nil)
+        }
+        return .terminateCancel
     }
+    /// The question about files being sent was answered with Quit.
+    private var quitAgreed = false
 
     /// Whether a quit comes from the Mac shutting down, restarting or logging
     /// out, which says so in the event that asks for it.
@@ -581,6 +595,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // One application at a time, as Switch App: the stream closes and
             // the picker comes back over the same connection, and opens this.
             guard mayDropSends("Switch App") else { return }
+            // The app closed on the PC while that was asked, and the picker is
+            // back: opened from there, as any launcher is.
+            guard !appWindows.isEmpty else { return open(link: link, moved: moved) }
             pendingOpen = link
             closeForSwitch()
             return
@@ -658,6 +675,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? ", and files still being sent to it won't all arrive." : ".")
             alert.addButton(withTitle: "Open")
             alert.addButton(withTitle: "Cancel")
+            // Nor in the way of a shutdown; see `AppWindow.sendingAlert`.
+            alert.window.preventsApplicationTerminationWhenModal = false
             guard alert.runModal() == .alertFirstButtonReturn else {
                 Log.info("[app] kept the stream from \(current) rather than open \"\(link.name)\"")
                 return

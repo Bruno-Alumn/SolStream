@@ -61,3 +61,37 @@ final class OutputRestTests: XCTestCase {
         XCTAssertFalse(rest.allow(false))
     }
 }
+
+/// An output started after a rest, on a device that may never come back.
+final class OutputWakeTests: XCTestCase {
+    private let second: UInt64 = 1_000_000_000
+
+    func testOneThatAsksIsAlive() {
+        var wake = OutputWake()
+        XCTAssertFalse(wake.failed(asked: false, at: 100 * second), "it was never started")
+        wake.started(asked: false, at: 100 * second)
+        XCTAssertFalse(wake.failed(asked: false, at: 105 * second), "a slow speaker")
+        XCTAssertFalse(wake.failed(asked: true, at: 107 * second))
+        XCTAssertFalse(wake.failed(asked: false, at: 200 * second), "settled")
+    }
+
+    func testOneThatNeverAsksIsGivenUpOnce() {
+        var wake = OutputWake()
+        wake.started(asked: true, at: 100 * second)
+        XCTAssertTrue(wake.failed(asked: false, at: 107 * second))
+        XCTAssertFalse(wake.failed(asked: false, at: 120 * second))
+    }
+
+    /// Notification sounds, each over long before the time is up.
+    func testShortSoundsAddUp() {
+        var wake = OutputWake()
+        wake.started(asked: true, at: 100 * second)
+        XCTAssertFalse(wake.failed(asked: false, at: 101 * second))
+        wake.started(asked: false, at: 160 * second)
+        XCTAssertTrue(wake.failed(asked: false, at: 160 * second + 1))
+        // One that did come to life in between starts the count again.
+        wake.started(asked: true, at: 200 * second)
+        wake.started(asked: true, at: 260 * second)
+        XCTAssertFalse(wake.failed(asked: false, at: 261 * second))
+    }
+}

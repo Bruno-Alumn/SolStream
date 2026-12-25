@@ -132,7 +132,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// One sending at a time across every window: they share one connection,
     /// and the host keeps one upload at a time.
     private(set) static var isSendingFiles = false {
-        didSet { TransferHold.shared.set(isSendingFiles, for: "sending") }
+        // Held from when the files are read, not while an app is still to
+        // write the ones it promised: one that hangs never answers.
+        didSet { if !isSendingFiles { TransferHold.shared.set(false, for: "sending") } }
     }
     /// Stops this window's files on their way to the PC when it closes.
     private var sendingFiles: AgentConnection.UploadCancellation?
@@ -156,6 +158,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     deinit {
         lifeTimer?.invalidate()
         qualityTimer?.invalidate()
+        displayWatch.map(NotificationCenter.default.removeObserver)
     }
 
     init(session: StreamSession, agent: AgentConnection,
@@ -464,6 +467,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 window.center()
             }
             noteOwnFrame()
+            watchDisplays()
         }
         guard Follow.showActivates(quietly: quietly, appActive: NSApp.isActive) else {
             window?.orderFront(nil)
@@ -535,11 +539,32 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // The half nobody touched stays as it was kept: moved while the app
         // showed its small sign-in window, it keeps the size it had.
         let before = chosenPlace ?? placeKey.flatMap { StreamPlaces.place(for: $0, in: placeDefaults) }
+        // But not a corner on a display that has gone, with which the size
+        // would not be taken either.
         let corner = CGPoint(x: frame.minX, y: frame.maxY)
-        chosenPlace = .init(corner: moved ? corner : before?.corner ?? corner,
+        let kept = before.map(\.corner).flatMap {
+            WindowPlace.reachable($0, width: content.width, on: NSScreen.screens.map(\.visibleFrame))
+                ? $0 : nil
+        }
+        chosenPlace = .init(corner: moved ? corner : kept ?? corner,
                             size: resized ? content : before?.size ?? content)
         noteOwnFrame()
     }
+
+    /// A display came or went. macOS moves the windows for it about now, and
+    /// where they are once it has is where the next move by hand starts from.
+    private func watchDisplays() {
+        displayWatch = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil,
+            queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                guard let self, !self.isClosing, self.ownFrame != nil,
+                      self.ownScreens != NSScreen.screens.map(\.frame) else { return }
+                self.noteOwnFrame()
+            }
+        }
+    }
+    private var displayWatch: NSObjectProtocol?
 
     /// Keep where somebody put the window for the next time its app is opened.
     func rememberPlace() {
@@ -1823,6 +1848,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // files -- or a link to nothing -- is left out, and the note says so.
         let leftOut = urls.count - files.count
         Self.isSendingFiles = true
+        TransferHold.shared.set(true, for: "sending")
         sendingFiles = cancellation
         let sizes = files.map {
             Int64((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
@@ -2240,7 +2266,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
             let grew = window.frame.width > before.width || window.frame.height > before.height
             if grew, let visible = window.screen?.visibleFrame {
                 let origin = Self.onScreen(window.frame, visible: visible)
-                if origin != window.frame.origin { window.setFrameOrigin(origin) }
+                if origin != window.frame.origin {
+                    window.setFrameOrigin(origin)
+                    noteOwnFrame()
+                }
             }
         }
         requestResize(settle: true)

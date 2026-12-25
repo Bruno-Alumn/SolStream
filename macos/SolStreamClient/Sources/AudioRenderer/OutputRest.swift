@@ -63,3 +63,36 @@ struct OutputRest: Equatable {
         return true
     }
 }
+
+/// Whether an output started after a rest came to life, told by whether the
+/// device has asked for anything since.
+///
+/// Pure, as `OutputRest` is.
+struct OutputWake: Equatable {
+    /// Longer than the slowest speaker takes to start, an AirPlay one.
+    static let patience: UInt64 = 6_000_000_000
+
+    /// When the output was started, until the device has asked for something.
+    private var since: UInt64 = 0
+
+    /// The output is being started. When the last start never came to
+    /// anything either, it is counted from that one: between short sounds the
+    /// output rests again before the time is up, and each used to be waited
+    /// for anew, and none heard.
+    /// - Parameter asked: whether the device had asked since that last one.
+    mutating func started(asked: Bool, at now: UInt64) {
+        if since == 0 || asked { since = now }
+    }
+
+    /// Whether it is to be given up, and built anew.
+    mutating func failed(asked: Bool, at now: UInt64) -> Bool {
+        guard since != 0 else { return false }
+        if asked {
+            since = 0
+            return false
+        }
+        guard now > since, now - since > Self.patience else { return false }
+        since = 0
+        return true
+    }
+}

@@ -232,6 +232,35 @@ final class StreamWindowPlaceTests: XCTestCase {
         XCTAssertEqual(stored, kept)
     }
 
+    /// Its app made it larger at the edge of the display, and it was moved in
+    /// to be seen whole: this app's doing, not a new place.
+    func testAWindowThatGrewAtTheEdgeKeepsItsPlace() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        kept.corner = CGPoint(x: screen.maxX - 500, y: screen.minY + 440)
+        restore()
+        let before = frame.origin
+        window.hostResizedItself(to: CGSize(width: 1800, height: 1400))
+        settle()
+        XCTAssertNotEqual(frame.origin, before, "it was not moved in, and nothing is tested")
+        window.rememberPlace()
+        XCTAssertEqual(stored, kept)
+    }
+
+    /// Kept on a display that has gone, and opened in the middle of this one:
+    /// a new size there comes with a corner that can be opened at.
+    func testASizeIsNotKeptWithACornerOutOfReach() throws {
+        kept.corner = CGPoint(x: 90_000, y: 90_000)
+        StreamPlaces.keep(kept, for: "app", in: defaults)
+        XCTAssertFalse(window.restorePlace(others: []))
+        window.show(quietly: true)
+        defer { window.window?.orderOut(nil) }
+        settle()
+        window.window?.setContentSize(NSSize(width: 620, height: 380))
+        window.rememberPlace()
+        XCTAssertEqual(stored?.size, CGSize(width: 620, height: 380))
+        XCTAssertEqual(stored?.corner, CGPoint(x: frame.minX, y: frame.maxY))
+    }
+
     /// Stepped off another window of the same app: not a further step each
     /// time it is opened.
     func testSteppingOffAnotherWindowIsNotKept() {

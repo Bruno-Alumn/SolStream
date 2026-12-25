@@ -58,6 +58,26 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertLessThanOrEqual(ring.available, 50 * 96)
     }
 
+    /// A headset can take a second or more.
+    func testASoundThatStartsASlowOutputIsKeptWhole() {
+        let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+        ring.startOver()
+        XCTAssertTrue(ring.awaitsSound)
+        XCTAssertFalse(ring.wasAsked)
+        XCTAssertEqual(read(960, from: ring), [Int16](repeating: 0, count: 960))
+        XCTAssertTrue(ring.wasAsked, "it is alive, with nothing to play yet")
+        XCTAssertFalse(ring.hasPlayed)
+        let written = stereo(frames: 72_000)
+        for packet in 0..<300 {
+            write(Array(written[(packet * 480)..<((packet + 1) * 480)]), to: ring)
+        }
+        XCTAssertFalse(ring.awaitsSound)
+        XCTAssertEqual(read(960, from: ring), Array(written[..<960]), "the beginning was cut")
+        XCTAssertEqual(ring.framesDropped, 0)
+        ring.startOver()
+        XCTAssertFalse(ring.wasAsked, "asked before the rest, which says nothing")
+    }
+
     func testRoundTripsExactly() {
         let ring = AudioRingBuffer(prefillMilliseconds: 0)
         let input = stereo(frames: 240)
