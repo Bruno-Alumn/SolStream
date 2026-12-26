@@ -1462,6 +1462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The picker's launch path without the picker, for `--launch` and tests.
     private func startLaunching(host: String, agentHost: String, matching query: String) {
+        MetalView.prepare()
         let agent = AgentConnection(host: agentHost)
         self.agent = agent
         agent.onState = Self.logAgentState
@@ -1850,6 +1851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// canvas has to match the capture display exactly: when it does, the
     /// scale factor is 1.0 and every crop is pixel-exact rather than resampled.
     private func startSingleApp(host: String, agentHost: String, matching query: String) {
+        MetalView.prepare()
         let queries = query.split(separator: ",").map {
             $0.trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty }
