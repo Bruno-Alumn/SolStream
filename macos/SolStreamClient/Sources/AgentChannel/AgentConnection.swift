@@ -1157,12 +1157,7 @@ public final class AgentConnection {
                 case .waiting, .failed: break
                 default: return
                 }
-                // Silenced first: its last states are about a socket that is
-                // no longer this object's, and `.failed` would nil the new one.
-                stale.stateUpdateHandler = nil
-                stale.cancel()
-                self.connection = nil
-                self.failPending(AgentError.disconnected)
+                self.letGo(of: stale)
             }
             Log.info("[agent] trying \(self.host) again")
             self.openConnection()
@@ -1613,9 +1608,28 @@ public final class AgentConnection {
     /// How long a changed network is left before it is tried.
     var networkSettles: TimeInterval = 1
 
-    /// The next try to reconnect now, if one is being waited for.
+    /// Forget a connection that never came up, for another to take its place.
+    private func letGo(of stale: NWConnection) {
+        // Silenced first: its last states are about a socket that is no
+        // longer this object's, and `.failed` would nil the new one.
+        stale.stateUpdateHandler = nil
+        stale.cancel()
+        connection = nil
+        failPending(AgentError.disconnected)
+    }
+
+    /// The next try to reconnect now: in place of the wait for it, or of one
+    /// still out with no answer, which set off on the network there was and
+    /// had its whole timeout and the backoff after it to go. Not of one at an
+    /// address the PC may have moved to, which goes back by failing.
     private func tryNow(_ why: String) {
-        guard wantsConnection, connection == nil, reconnectPending else { return }
+        guard wantsConnection, reconnectAttempt > 0 else { return }
+        if let out = connection {
+            guard !socketWasReady, movedFrom == nil else { return }
+            letGo(of: out)
+        } else if !reconnectPending {
+            return
+        }
         Log.info("[agent] \(why); trying \(host) now")
         reconnectGeneration += 1
         reconnectPending = false

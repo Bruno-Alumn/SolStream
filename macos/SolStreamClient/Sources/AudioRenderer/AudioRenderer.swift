@@ -503,13 +503,11 @@ public final class AudioRenderer {
 
         // Only now: `playAudio` gates on this, and everything it lets through
         // goes to a buffer the render callback is the sole reader of.
-        rest.withLock {
-            $0 = OutputRest(startedAt: DispatchTime.now().uptimeNanoseconds, allowed: $0.isAllowed)
-        }
+        rest.withLock { $0.restarted(at: DispatchTime.now().uptimeNanoseconds) }
         // Told it started is not yet started: with the device or CoreAudio's
         // server going at that moment nothing was ever asked for, and the
         // sound stayed off for the session. See `neverWoke`.
-        wake.withLock { $0.started(asked: true, at: DispatchTime.now().uptimeNanoseconds) }
+        wake.withLock { $0.built(at: DispatchTime.now().uptimeNanoseconds) }
         state.withLock { if !$0.stopped { $0.running = true } }
         failureLock.withLock { $0 = nil }
         Log.info("[audio] output unit running at 48 kHz, 16-bit stereo")

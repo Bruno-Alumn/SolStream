@@ -60,6 +60,12 @@ final class AudioStallTests: XCTestCase {
         let renderer = AudioRenderer()
         renderer.isMuted = true
         if let failure = renderer.failure { throw XCTSkip("no sound output here: \(failure)") }
+        let end = Date().addingTimeInterval(5)
+        while !renderer.ringBuffer.wasAsked, Date() < end { usleep(10_000) }
+        guard renderer.ringBuffer.wasAsked else {
+            renderer.stop()
+            throw XCTSkip("the sound output here asks for nothing")
+        }
         return renderer
     }
 
