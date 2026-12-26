@@ -6132,6 +6132,7 @@ void TestLeftBehind() {
     CHECK(PassUnderWay(true, 5000, 5000));
     CHECK(PassUnderWay(true, 5000, 5000 + kRestorePassPatienceMs - 1));
     CHECK(!PassUnderWay(true, 5000, 5000 + kRestorePassPatienceMs));
+    CHECK(PassUnderWay(true, 5000, 4999));
     CHECK(!PassUnderWay(false, 5000, 5000));
 
     // What is still owed is tried again a few times, further apart each time,

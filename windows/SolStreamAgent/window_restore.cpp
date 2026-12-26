@@ -191,7 +191,8 @@ bool RestoreToCome(const std::vector<OwedWindow>& owed, const std::vector<uint64
 }
 
 bool PassUnderWay(bool running, uint64_t began, uint64_t now) {
-    return running && now - began < kRestorePassPatienceMs;
+    // `began` may be a tick after `now`: another thread writes it.
+    return running && (now < began || now - began < kRestorePassPatienceMs);
 }
 
 bool WaitWhileBusy(const std::function<bool()>& busy,

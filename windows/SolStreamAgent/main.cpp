@@ -5336,7 +5336,6 @@ void RestoreOwedPass() {
 
 /// One pass, then the next try at whatever it could not give back.
 DWORD WINAPI RestoreOwedProc(LPVOID) {
-    g_owed_pass_at = GetTickCount64();
     RestoreOwedPass();
     // The retry first, as in RestoreReleasedSlots.
     ScheduleOwedRetry(false);
