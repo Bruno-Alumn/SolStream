@@ -369,6 +369,7 @@ final class InputBetweenKeysTests: XCTestCase {
     func testDeleteWithShiftTakesTheAccentBackToo() throws {
         let (capture, packets) = rig()
         defer { capture.disableCapture() }
+        try use("US", in: capture)   // the event says it is dead, whatever the layout says
         let shift = NSEvent.ModifierFlags(rawValue: shiftBits)
         capture.handleKeyEvent(keyEvent(0x27, "", ignoring: "¨", shift))
         capture.handleKeyEvent(keyEvent(0x33, "\u{7F}", ignoring: "\u{7F}", shift))
@@ -376,10 +377,11 @@ final class InputBetweenKeysTests: XCTestCase {
     }
 
     // Delete takes back the accent, and nothing the PC has.
-    func testDeleteAfterADeadKeyDeletesOnlyTheAccent() {
-        for typed in ["´\u{7F}", "´\u{8}", "\u{7F}"] {
+    func testDeleteAfterADeadKeyDeletesOnlyTheAccent() throws {
+        for (typed, layout) in [("´\u{7F}", "US"), ("´\u{8}", "Spanish-ISO"), ("\u{7F}", "US")] {
             let (capture, packets) = rig()
             defer { capture.disableCapture() }
+            try use(layout, in: capture)
             capture.handleKeyEvent(keyEvent(0x27, "", ignoring: "´"))
             capture.handleKeyEvent(keyEvent(0x27, "´", ignoring: "´", [], .keyUp))
             XCTAssertEqual(packets(), [])

@@ -973,7 +973,9 @@ public final class InputCapture {
                     maskAltTap()
                 }
                 swallowedDeadKeys.insert(event.keyCode)
-                accentWaits = left?.accentWaits ?? true
+                // One that typed nothing left its accent, whatever the layout
+                // says: that may have been switched since.
+                accentWaits = (event.characters ?? "").isEmpty || left?.accentWaits ?? true
                 accentState = left?.state ?? 0
                 followsDeadKey = false
                 return true
