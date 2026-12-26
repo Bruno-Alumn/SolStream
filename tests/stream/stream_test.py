@@ -874,7 +874,9 @@ def closed_or_hung(control):
             answer = control.read()
             while answer.get("type") != "clipboard":
                 answer = control.read()
-            return answer
+            # Held longer than the host waits, on a slow machine: ask again, with
+            # the number it gave for what is there.
+            return look(answer["seq"]) if answer.get("unchanged") else answer
 
         # copy_here fails where the host takes the clipboard from it.
         check(copy_during({"seq": number}).get("text") == words,

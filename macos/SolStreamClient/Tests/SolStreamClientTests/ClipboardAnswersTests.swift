@@ -299,6 +299,35 @@ final class ClipboardAnswersTests: XCTestCase {
         }
     }
 
+    /// The same with the stream replaced as soon as the password was seen.
+    func testAPictureThatDidNotComeAtOnceDoesNotGoOverAPasswordAtTheNextStream() {
+        pc.marks = true; pc.copy("words"); open()
+        pc.copyPicture(q); pc.unreadable = true; sync(1)
+        mac("secret", pw: true); bridge.syncNow(); drain()
+        pc.unreadable = false; open()
+        XCTAssertEqual(macText, "secret")
+    }
+
+    /// A copy the PC refused, after a picture there that did not come at once:
+    /// what was copied there since stays.
+    func testACopyRefusedAfterAPictureThatDidNotComeLooksFirst() {
+        pc.marks = true; pc.copy("words"); open()
+        pc.copyPicture(q); pc.unreadable = true; sync(1)
+        pc.refuses = true; mac("X"); sync(1)
+        pc.refuses = false; pc.copy("newer"); sync(4)
+        XCTAssertEqual(pc.text, "newer"); XCTAssertEqual(macText, "newer")
+    }
+
+    /// The picture that crossed last, copied again once the PC has one that
+    /// cannot come here: the PC does not hold it any more.
+    func testTheSamePictureGoesAgainAfterOneThatCannotBeRead() {
+        pc.marks = true; pc.copy("words"); open()
+        macPicture(); sync(3)
+        pc.copyPicture(q); pc.unreadable = true; sync(4)
+        macPicture(); sync(4)
+        XCTAssertEqual(pc.writes.count, 2)
+    }
+
     /// A picture that was never read, from before sync or since, is older than
     /// a password copied here after it, however often its number moves, and at
     /// the next stream.

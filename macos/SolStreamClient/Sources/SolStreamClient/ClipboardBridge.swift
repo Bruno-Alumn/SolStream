@@ -635,6 +635,15 @@ final class ClipboardBridge {
         }
     }
 
+    /// A picture that did not come is asked for again, but not once there is
+    /// something newer here, `changeCount`: that kept its number from the host,
+    /// which then could not say that it was the same, and from the next stream.
+    private func giveUpOlderPicture(_ changeCount: Int) {
+        if lastRemoteSequence == nil, !adoptsRemoteBaseline, let over = pictureIsOver, over != changeCount {
+            lastRemoteSequence = retriedImageSequence
+        }
+    }
+
     private func tick() {
         // Reached from an answer as well as from the timer, and an answer can
         // arrive after a stop.
@@ -652,6 +661,7 @@ final class ClipboardBridge {
             filesNoteAtBaseline = nil
             tellFilesCopied(changeCount)
         }
+        giveUpOlderPicture(changeCount)
         if changeCount != lastLocalChangeCount {
             if Self.isPrivate(types: pasteboard.types) {
                 lastLocalChangeCount = changeCount
@@ -796,12 +806,7 @@ final class ClipboardBridge {
         // A copy made here while the answer is on its way is newer than
         // anything the answer can say.
         let changeCountAsked = pasteboard.changeCount
-        // A picture that did not come is asked for again, but not once there
-        // is something newer here: that kept its number from the host, which
-        // then could not say that it was the same.
-        if lastRemoteSequence == nil, !adoptsRemoteBaseline, let over = pictureIsOver, over != changeCountAsked {
-            lastRemoteSequence = retriedImageSequence
-        }
+        giveUpOlderPicture(changeCountAsked)
         let isFirst = lastRemoteSequence == nil
         askHost { [weak self, starts] remote, hadPicture in
             DispatchQueue.main.async {
@@ -1535,6 +1540,8 @@ final class ClipboardBridge {
                 }
                 guard starts == self.starts else { return }
                 guard let png else {
+                    // The PC has it all the same, and no picture of this Mac's.
+                    self.lastSyncedImage = nil
                     // Asked again at the next poll, once: most often another
                     // program had the PC's clipboard open. A picture the host
                     // cannot send at all is not asked for every second.
