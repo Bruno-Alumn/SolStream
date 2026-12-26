@@ -250,6 +250,90 @@ final class InputBetweenKeysTests: XCTestCase {
         XCTAssertEqual(typed(packets()), "°â", "\(packets())")
     }
 
+    /// Pressed while typing and held on into a game, with ⌥ meanwhile: Alt has
+    /// the key under it, and is no tap of its own.
+    func testOptionOverAKeyHeldIntoAGameIsNoTapOfAlt() throws {
+        for repeats in 2...4 {
+            let mac = try XCTUnwrap(MacLayout.installed("com.apple.keylayout.US", keyboardType: 41))
+            InputCapture.pointerMode = .desktop
+            let (capture, packets) = rig()
+            defer { capture.disableCapture() }
+            try use("US", in: capture)
+            capture.handleKeyEvent(keyEvent(0x0E, "e", ignoring: "e"))
+            InputCapture.pointerMode = .gaming
+            capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", option, .flagsChanged))
+            var state: UInt32 = 0
+            for _ in 0..<repeats {
+                let press = mac.press(0x0E, optionKey, after: state)
+                state = press.state
+                capture.handleKeyEvent(keyEvent(0x0E, press.types, ignoring: "e", option, isRepeat: true))
+            }
+            capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", [], .flagsChanged))
+            let alt = packets().indices.filter {
+                packets()[$0][0] == SMTInput.Kind.keyScan.rawValue && packets()[$0][3] == 0x38
+            }
+            XCTAssertEqual(alt.count, 2, "\(packets())")
+            guard alt.count == 2 else { continue }
+            XCTAssertGreaterThan(alt[1] - alt[0], 1, "\(repeats) repeats: \(packets())")
+        }
+    }
+
+    /// ⌘C held, a program's key without ⌘, and both let go of where this window
+    /// hears nothing: C comes up at the next key.
+    func testAChordLetGoOfElsewhereAfterAProgramsKeyComesUpAtTheNextKey() throws {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        let command = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x8)
+        var down: Set<UInt16> = [0x08], flags = command
+        capture.isKeyPhysicallyDown = { down.contains($0) }
+        capture.modifierFlagsNow = { flags }
+        capture.handleKeyEvent(keyEvent(0x37, "", ignoring: "", command, .flagsChanged))
+        capture.handleKeyEvent(keyEvent(0x08, "c", ignoring: "c", command))
+        capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p"))
+        capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p", [], .keyUp))
+        (down, flags) = ([0x07], [])
+        capture.handleKeyEvent(keyEvent(0x07, "x", ignoring: "x"))
+        let last = packets().last { $0[0] == SMTInput.Kind.keyScan.rawValue && $0[3] == 0x2E }
+        XCTAssertEqual(last?[4], 0, "\(packets())")
+    }
+
+    /// Held, a key can type its accent for good, with nothing left waiting:
+    /// Delete is then the PC's.
+    func testDeleteAfterAHeldKeyThatTypedItsAccentGoesToThePC() throws {
+        let shift = NSEvent.ModifierFlags(rawValue: shiftBits)
+        // The layout, a dead key before, the key held with its modifiers at each event.
+        let cases: [(String, [(UInt16, NSEvent.ModifierFlags)], UInt16, [NSEvent.ModifierFlags])] = [
+            ("NewZealand", [], 0x32, [shift, [], []]),
+            ("Brazilian-ABNT2", [(0x21, [])], 0x16, [shift, shift]),
+            ("Brazilian-ABNT2", [(0x16, shift)], 0x27, [[], []]),
+        ]
+        for (layout, before, code, holds) in cases {
+            let mac = try XCTUnwrap(MacLayout.installed("com.apple.keylayout." + layout, keyboardType: 41))
+            let (capture, packets) = rig()
+            defer { capture.disableCapture() }
+            try use(layout, in: capture)
+            var state: UInt32 = 0, waits = false, onMac = ""
+            func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags, again: Bool) {
+                let modifiers = InputCapture.layoutModifiers(flags)
+                let press = mac.press(code, modifiers, after: state)
+                (state, waits) = (press.state, press.accentWaits)
+                onMac += press.types
+                capture.handleKeyEvent(keyEvent(code, press.types, ignoring: mac.character(code, modifiers),
+                                                flags, isRepeat: again))
+            }
+            for (code, flags) in before {
+                press(code, flags, again: false)
+                capture.handleKeyEvent(keyEvent(code, "x", ignoring: "x", flags, .keyUp))
+            }
+            for (index, flags) in holds.enumerated() { press(code, flags, again: index > 0) }
+            capture.handleKeyEvent(keyEvent(code, "x", ignoring: "x", [], .keyUp))
+            XCTAssertFalse(waits, "\(layout): nothing waits on the Mac, which shows \(onMac)")
+            let sent = packets().count
+            capture.handleKeyEvent(keyEvent(0x33, "\u{7F}", ignoring: "\u{7F}"))
+            XCTAssertEqual(typed(Array(packets()[sent...])), "<0E>", "\(layout), after \(onMac)")
+        }
+    }
+
     /// The same, held on: ^ is typed and another waits, which Delete takes back
     /// and nothing more.
     func testDeleteAfterAHeldKeyThatBecameDeadTakesTheAccentAlone() throws {

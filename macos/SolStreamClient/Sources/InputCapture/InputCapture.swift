@@ -995,7 +995,7 @@ public final class InputCapture {
             let fromProgram = isOther && !Self.mayBeComposed(event.characters)
             // Delete takes the waiting accent back. The PC never had it, and
             // would delete what was typed before.
-            let accentWaited = accentWaits
+            let accentWaited = accentWaits, stateBefore = accentState
             if event.type == .keyDown {
                 // A dead key after another types the first one's accent, and
                 // its own waits, if the layout has it so.
@@ -1075,10 +1075,12 @@ public final class InputCapture {
                     character = keyCharacters[event.keyCode]
                     letter = keyLetters[event.keyCode]
                     // What it types by now: ´ and then E held is "éee".
-                    if character != nil, !afterDeadKey, event.modifierFlags.isDisjoint(with: [.command, .control]) {
+                    if character != nil, typesMacCharacters, !afterDeadKey,
+                       event.modifierFlags.isDisjoint(with: [.command, .control]) {
                         // Dead by now, Shift or ⌥ having come or gone, whether
                         // it types nothing or the accent before.
                         if (characters ?? "").isEmpty || pressAlone(event)?.isDead == true {
+                            (accentWaits, accentState) = (accentWaited, stateBefore)
                             repeatDeadKey(event)
                             return true
                         }
@@ -1250,7 +1252,10 @@ public final class InputCapture {
     private func repeatDeadKey(_ event: NSEvent) {
         guard typesMacCharacters, event.modifierFlags.isDisjoint(with: [.command, .control]) else { return }
         let left = pressAfter(event, accentWaits ? accentState : 0)
-        accentWaits = left?.accentWaits ?? (event.characters ?? "").isEmpty
+        // Where the event typed other than the layout says, nothing is known to
+        // wait, and Delete is the PC's.
+        accentWaits = left.map { $0.accentWaits && $0.types == event.characters ?? "" }
+            ?? (event.characters ?? "").isEmpty
         accentState = left?.state ?? 0
         if let typed = event.characters, !typed.isEmpty { sendText(typed) }
         // Also for one that typed nothing: Alt would come up alone.
@@ -1713,7 +1718,8 @@ public final class InputCapture {
         }
         let commandWentUp = (commandLifted || lastDeviceFlags & Self.commandBits != 0)
             && !flags.contains(.command)
-        commandLifted = false
+        // Held on here all the same, for a program's key without it.
+        commandLifted = commandWentUp && modifierFlagsNow().contains(.command)
         lastDeviceFlags = held
         if commandWentUp {
             releaseChordKeys()
