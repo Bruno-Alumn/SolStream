@@ -371,7 +371,7 @@ std::optional<bool> ClipboardOnlyLeft(DWORD since, DWORD* number) {
         return std::nullopt;
     }
     // One picture is not told from another here, nor are files.
-    return says(kLeft) && !says(",\"image\":") && ClipboardSequence() == *number;
+    return says(kLeft) && ClipboardSequence() == *number;
 }
 
 void ClipboardLookOnce() {
