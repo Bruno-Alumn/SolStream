@@ -7357,6 +7357,25 @@ void TestReleaseDoubts() {
     typed_whole(2);
     comes_up();
 
+    // Lifted for a character and put back, arriving or not: held as before,
+    // and in doubt as before.
+    const INPUT lifted[] = {release, press};
+    const auto lift = [&](Reach reach) {
+        CHECK(doubts.Sending(lifted, 2));
+        doubts.Sent(lifted, 2, 2, reach, reach);
+    };
+    for (const Reach reach : {kNo, kUnknown, kYes}) {
+        sent(press, kYes, kYes);
+        lift(reach);
+        CHECK(!doubts.Any());
+        sent(release, kNo, kNo);
+        CHECK(doubts.Any());
+        lift(reach);
+        down = {VK_LCONTROL};
+        sends = 0;
+        comes_up();
+    }
+
     // Let go of in vain, pressed in vain, and that release refused.
     stuck();
     sent(press, kNo, kNo);

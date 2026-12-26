@@ -99,25 +99,30 @@ public:
         const bool dropped = before == Reach::kNo && after == Reach::kNo;
         for (UINT i = 0; i < count; ++i) {
             bool up = false;
+            bool first_up = false;
             Key* key = Find(inputs[i], &up);
-            if (!key) { continue; }
-            const bool certain = i < sent && arrived;
-            const bool in_vain = i >= sent || dropped;
-            if (certain) {
+            // Once for a key: how it ends, and how it began.
+            if (!key || !IsLastOfItsKey(inputs, count, i, &first_up)) { continue; }
+            const bool refused = i >= sent;
+            if (first_up && !up) {
+                // Lifted for a character that does not take it, and put back:
+                // still held, or still in doubt.
+                key->pressed_again = key->was_pressed_again;
+            } else if (!refused && arrived) {
                 *key = Key{};
                 key->went_down = !up;
-            } else if (Tapped(inputs, count, i)) {
+            } else if (up && !first_up) {
                 // As the Shift of a character typed whole. The key stays what
                 // it was: the Mac may be holding it.
                 key->pressed_again = key->was_pressed_again;
-                if (up && !in_vain && !key->went_down) { Doubt(*key, inputs[i]); }
+                if (!refused && !dropped && !key->went_down) { Doubt(*key, inputs[i]); }
             } else if (up) {
                 key->pressed_again = false;
                 // Refused, it is owed elsewhere.
-                if (i < sent && key->went_down) { Doubt(*key, inputs[i]); }
-            } else if (i >= sent) {
+                if (!refused && key->went_down) { Doubt(*key, inputs[i]); }
+            } else if (refused) {
                 key->pressed_again = key->was_pressed_again;
-            } else if (!in_vain) {
+            } else if (!dropped) {
                 *key = Key{};
                 key->went_down = true;
             }
@@ -183,15 +188,18 @@ private:
         key.up = up;
     }
 
-    /// Whether an input is half of a press and a release sent as one.
-    static bool Tapped(const INPUT* inputs, UINT count, UINT index) {
+    /// Whether an input is the last of its key among those sent as one, and
+    /// whether the first of them lets go of it.
+    static bool IsLastOfItsKey(const INPUT* inputs, UINT count, UINT index, bool* first_up) {
         bool up = false;
-        bool other_up = false;
         const int key = VirtualKeyOf(inputs[index], &up);
-        for (UINT i = up ? 0 : index + 1; i < (up ? index : count); ++i) {
-            if (VirtualKeyOf(inputs[i], &other_up) == key && other_up != up) { return true; }
+        for (UINT i = index + 1; i < count; ++i) {
+            if (VirtualKeyOf(inputs[i], &up) == key) { return false; }
         }
-        return false;
+        for (UINT i = 0; i <= index; ++i) {
+            if (VirtualKeyOf(inputs[i], first_up) == key) { break; }
+        }
+        return true;
     }
 
     mutable std::mutex lock_;
