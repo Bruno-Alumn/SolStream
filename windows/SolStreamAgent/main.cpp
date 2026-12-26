@@ -99,6 +99,7 @@
 #include "window_restore.h"
 #include "crash_report.h"
 #include "updater.h"
+#include "integrity.h"
 #include "util.h"
 #include "wire_fields.h"
 
@@ -3583,7 +3584,7 @@ solstream::HdrWatch g_hdr_watch;
 /// Look at the displays once, and answer the questions they settle: whether
 /// the capture display has to be chosen again, whether the Mac has to be told
 /// they changed, and whether the display chosen is one nobody can see. And
-/// keep HDR off on SolStream's own. Watcher
+/// keep HDR off on the virtual display while a Mac streams from it. Watcher
 /// thread only, which runs in every host, headless and session 0 included.
 void LookAtDisplays() {
     const std::vector<Display> displays = EnumerateDisplays();
@@ -3603,7 +3604,17 @@ void LookAtDisplays() {
         Log("[agent] the displays changed%s", told ? "; told the Mac" : "");
     }
     std::string hdr;
-    solstream::KeepHdrOff(solstream::VirtualDisplayDevice(), g_hdr_watch, hdr);
+    // Only then: with no Mac here it may be in use for something else, and
+    // whoever turned HDR on would see it go off again and again.
+    std::wstring ours;
+    if (g_clients_connected.load() > 0
+        && InterlockedCompareExchange(&g_push_authorised, 0, 0) != 0) {
+        ours = solstream::VirtualDisplayDevice();
+        if (ours != CaptureDisplay()) {
+            ours.clear();
+        }
+    }
+    solstream::KeepHdrOff(ours, g_hdr_watch, hdr);
     if (!hdr.empty()) {
         Log("[display] %s", hdr.c_str());
     }
@@ -4676,7 +4687,6 @@ void WaitForWatcher(HWND window) {
         (unsigned long long) IdFromWindow(window));
 }
 
-extern const char* const kBlockedUnknown;
 std::string InputBlockedReason(std::string& app);
 
 /// Put a locked window back if anything moved or resized it, and everything
@@ -4824,9 +4834,8 @@ DWORD WINAPI WatcherProc(LPVOID) {
         if (now - released_at >= 200 && solstream::media::AnyReleaseInDoubt()) {
             released_at = now;
             std::string app;
-            const std::string blocked = InputBlockedReason(app);
-            if (blocked != kBlockedUnknown) {
-                solstream::media::LookAtReleasesInDoubt(blocked.empty());
+            if (InputBlockedReason(app).empty()) {
+                solstream::media::LookAtReleasesInDoubt();
             }
         }
 #endif
@@ -4845,6 +4854,11 @@ DWORD WINAPI WatcherProc(LPVOID) {
         NotifyStreamedWindows();
         FollowNewWindows();
         interval = holding || g_window_set_dirty.load() ? kWatchActiveMs : kWatchIdleMs;
+#ifdef SOLSTREAM_MEDIA
+        if (solstream::media::AnyReleaseInDoubt()) {
+            interval = kWatchActiveMs;
+        }
+#endif
     }
 }
 
@@ -7075,30 +7089,9 @@ bool OnUserDesktop() {
     return _wcsicmp(InputDesktopName().c_str(), L"Default") == 0;
 }
 
-/// A process's mandatory integrity level (SECURITY_MANDATORY_*_RID); 0 when
-/// it cannot be read, and MAXDWORD when the token is refused us -- another
-/// user's elevated app, or SYSTEM's: either way above this host.
-DWORD IntegrityOf(HANDLE process) {
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) {
-        return GetLastError() == ERROR_ACCESS_DENIED ? MAXDWORD : 0;
-    }
-    DWORD level = 0;
-    DWORD size = 0;
-    GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &size);
-    std::vector<unsigned char> buffer(size);
-    if (size > 0 && GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), size, &size)) {
-        const auto* label = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buffer.data());
-        const DWORD count = *GetSidSubAuthorityCount(label->Label.Sid);
-        level = count > 0 ? *GetSidSubAuthority(label->Label.Sid, count - 1) : 0;
-    }
-    CloseHandle(token);
-    return level;
-}
-
 /// What InputBlockedReason says when it cannot tell: no window in front for
 /// a moment, a process gone. The last answer stands.
-const char* const kBlockedUnknown = "?";
+constexpr const char* kBlockedUnknown = "?";
 
 /// Why the Mac's input cannot reach the PC now: "secureDesktop" -- a UAC
 /// prompt, Ctrl+Alt+Del or the lock screen has it -- "screenSaver", or
@@ -7119,7 +7112,7 @@ std::string InputBlockedReason(std::string& app) {
     // the life of the host.
     static DWORD own = 0;
     if (own == 0) {
-        own = IntegrityOf(GetCurrentProcess());
+        own = solstream::IntegrityOf(GetCurrentProcess());
         if (own == 0 || own == MAXDWORD) {
             own = 0;
             return kBlockedUnknown;
@@ -7137,7 +7130,7 @@ std::string InputBlockedReason(std::string& app) {
     if (!process) {
         return kBlockedUnknown;
     }
-    const DWORD theirs = IntegrityOf(process);
+    const DWORD theirs = solstream::IntegrityOf(process);
     std::string reason;
     if (theirs == 0) {
         reason = kBlockedUnknown;

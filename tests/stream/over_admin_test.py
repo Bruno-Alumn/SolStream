@@ -147,10 +147,12 @@ def test(token):
             check(ctrl_is_down(), "Windows drops the release there, and Ctrl stays down")
         stream.run(lambda: not ctrl_is_down(), 5, "Ctrl stayed down")
         check(True, "the host lets go of it once that window is gone")
-        # And leaves a hand at the PC alone, with nothing in the way.
-        ctrl(1)
-        ctrl(0)
-        stream.run(lambda: not ctrl_is_down(), 5, "Ctrl stayed down")
+        # Pressed and let go of over it, Ctrl never went down: down afterwards,
+        # it is held by a hand at the PC.
+        with administrators_window(stream):
+            ctrl(1)
+            check(not ctrl_is_down(), "nor does Windows let it go down there")
+            ctrl(0)
         user.keybd_event(0x11, CTRL_SCAN, 0, 0)
         until = time.monotonic() + 1.5
         stream.run(lambda: time.monotonic() > until, 5, "")

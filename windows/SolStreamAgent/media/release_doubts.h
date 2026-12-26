@@ -7,9 +7,10 @@
 // until somebody pressed them again. Nor can the host see it there and then:
 // GetAsyncKeyState says up for every key while such a window is in front.
 //
-// So what was let go of just before such a window was seen in front is looked
-// at once input reaches the PC again, and let go of again if it is down after
-// all. With no such window, a key that is down is held by a hand at the PC.
+// So what was let go of with such a window in front is looked at once input
+// reaches the PC again, and let go of again if it is down after all. Nothing
+// else is: a key that is down then is held by a hand at the PC. Nor is one that
+// was pressed over such a window too, which never went down.
 //
 // Apart from input.cpp, which builds only with MSVC, so that updater_tests.cpp
 // can check it. Used from the threads that send input and from the watcher.
@@ -62,47 +63,51 @@ public:
     /// How often in a row a key has to be found up to be believed: a window
     /// that comes in front just before the look has every key look up.
     static constexpr int kSeenUp = 2;
-    /// How often one that is found down is let go of. Down after that, it is
-    /// a hand at the PC's own keyboard that holds it.
-    static constexpr int kTries = 3;
+    /// How often one that is found down is let go of: once more, as such a
+    /// window can come in front again just before. Down after that, it is a
+    /// hand at the PC's own keyboard that holds it.
+    static constexpr int kTries = 2;
 
-    /// Before `count` inputs are sent. What they press is held for a reason,
-    /// from before Windows has it, or a look in between would let go of it.
-    void Sending(const INPUT* inputs, UINT count) {
+    /// Before `count` inputs are sent; whether there is a key or a button
+    /// among them, and Sent has to be told. What they press is held for a
+    /// reason, from before Windows has it, or a look in between would let go
+    /// of it.
+    bool Sending(const INPUT* inputs, UINT count) {
         std::lock_guard<std::mutex> guard(lock_);
+        bool any = false;
         for (UINT i = 0; i < count; ++i) {
             bool up = false;
             const int key = VirtualKeyOf(inputs[i], &up);
+            any = any || key != 0;
             if (key != 0 && !up) { Forget(key); }
         }
+        return any;
     }
 
-    /// The first `count` of them were sent, or so Windows says. One pressed
+    /// The first `count` of them were sent, or so Windows says, with a window
+    /// in front that is out of reach `before` that, and `after`. One pressed
     /// again further on, as in a chord sent whole, is held.
-    void Sent(const INPUT* inputs, UINT count) {
+    void Sent(const INPUT* inputs, UINT count, bool before, bool after) {
         std::lock_guard<std::mutex> guard(lock_);
         for (UINT i = 0; i < count; ++i) {
             bool up = false;
             const int key = VirtualKeyOf(inputs[i], &up);
             if (key == 0) { continue; }
             Forget(key);
-            if (up) { doubts_.push_back({key, inputs[i], false, 0, 0}); }
+            const auto never = std::find(never_down_.begin(), never_down_.end(), key);
+            const bool was_down = never == never_down_.end();
+            if (!was_down) { never_down_.erase(never); }
+            if (!up) {
+                if (before && after) { never_down_.push_back(key); }
+            } else if (was_down && (before || after)) {
+                doubts_.push_back({key, inputs[i], 0, 0});
+            }
         }
     }
 
     bool Any() const {
         std::lock_guard<std::mutex> guard(lock_);
         return !doubts_.empty();
-    }
-
-    /// A window that input does not reach is in front: what was let go of
-    /// lately may have been dropped.
-    void OutOfReach() {
-        std::lock_guard<std::mutex> guard(lock_);
-        for (Doubt& doubt : doubts_) {
-            doubt.dropped = true;
-            doubt.seen_up = 0;
-        }
     }
 
     /// With input reaching the PC: let go of what is down after all, by
@@ -117,15 +122,14 @@ public:
                 continue;
             }
             doubt.seen_up = 0;
-            if (++doubt.tries <= kTries && doubt.dropped) {
+            if (++doubt.tries <= kTries) {
                 send(doubt.up);
                 ++sent;
             }
         }
         doubts_.erase(std::remove_if(doubts_.begin(), doubts_.end(),
                                      [](const Doubt& doubt) {
-                                         return doubt.seen_up >= kSeenUp || doubt.tries > kTries
-                                                || (doubt.tries > 0 && !doubt.dropped);
+                                         return doubt.seen_up >= kSeenUp || doubt.tries > kTries;
                                      }),
                       doubts_.end());
         return sent;
@@ -135,7 +139,6 @@ private:
     struct Doubt {
         int key;
         INPUT up;
-        bool dropped;   // it may have been: see OutOfReach
         int seen_up;
         int tries;
     };
@@ -147,7 +150,8 @@ private:
     }
 
     mutable std::mutex lock_;
-    std::vector<Doubt> doubts_;   // one a key at most
+    std::vector<Doubt> doubts_;     // one a key at most
+    std::vector<int> never_down_;   // pressed over a window out of reach
 };
 
 }  // namespace solstream::media

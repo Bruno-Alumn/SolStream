@@ -1,5 +1,6 @@
 #include "input.h"
 
+#include "../integrity.h"
 #include "release_doubts.h"
 #include "keys.h"
 #include "pointer_math.h"
@@ -31,9 +32,12 @@ UINT SendTagged(UINT count, INPUT* inputs, int size) {
             inputs[i].ki.dwExtraInfo = kMacInputSignature;
         }
     }
-    g_doubts.Sending(inputs, count);
+    if (!g_doubts.Sending(inputs, count)) {
+        return SendInput(count, inputs, size);
+    }
+    const bool before = FrontIsOutOfReach();
     const UINT sent = SendInput(count, inputs, size);
-    g_doubts.Sent(inputs, sent);
+    g_doubts.Sent(inputs, sent, before, FrontIsOutOfReach());
     return sent;
 }
 
@@ -469,11 +473,7 @@ void InputInjector::Reset() {
 
 bool AnyReleaseInDoubt() { return g_doubts.Any(); }
 
-void LookAtReleasesInDoubt(bool reaches) {
-    if (!reaches) {
-        g_doubts.OutOfReach();
-        return;
-    }
+void LookAtReleasesInDoubt() {
     const int again = g_doubts.Look(
         [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; },
         // Not SendTagged: the lock is held.

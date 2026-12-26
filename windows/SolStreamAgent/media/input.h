@@ -206,8 +206,7 @@ private:
 /// of over a window that this host's input does not reach; see release_doubts.h.
 bool AnyReleaseInDoubt();
 
-/// Look, and let go of it again if so. `reaches`: whether this host's input
-/// reaches the window in front now; without it, there is only that to note.
-void LookAtReleasesInDoubt(bool reaches);
+/// Look, and let go of it again if so. Only with input reaching the PC.
+void LookAtReleasesInDoubt();
 
 }  // namespace solstream::media

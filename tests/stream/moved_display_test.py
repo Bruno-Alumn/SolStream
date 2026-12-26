@@ -295,6 +295,9 @@ def test(address, token, artifacts):
     finally:
         control.ask({"cmd": "media", "op": "stop"}, "media")
     print("Moved from under a window that does not answer", flush=True)
+    # Off every display for that long, as a Mac never leaves it, a window held
+    # there loses what it has drawn.
+    control.ask({"cmd": "lock", "on": 0, "id": window["id"]}, "locked")
     left_behind(control, first, below, artifacts)
     print("HDR", flush=True)
     high_colour(first["name"])
