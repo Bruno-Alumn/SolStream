@@ -355,10 +355,12 @@ bool InputInjector::ApplyOne(unsigned char kind, const unsigned char* body,
                 if (pressed) { NoteMacPress(); }
                 return pressed;
             }
-            // By position over a letter still down, its release lost: the
-            // letter's key goes first, or nothing would ever let go of it.
-            if (down && slot >= 0 && IsLetterKey(charKeys_[slot])) {
-                LetGo(charKeys_[slot]);
+            // By position over a letter or a character whose release was lost,
+            // or that ReleaseAll let go of: that key goes first, and is
+            // forgotten, or the release to come would be of it and not of
+            // this one, which would stay down.
+            if (down && slot >= 0 && charKeys_[slot] != 0) {
+                if (charKeys_[slot] != kCharTyped) { LetGo(charKeys_[slot]); }
                 charKeys_[slot] = 0;
             }
             if (!BuildScanKeyInput(code, down, &input)) { return false; }

@@ -90,14 +90,23 @@ final class CanvasGrowthTests: XCTestCase {
 
     /// A PC with a virtual display, and what it was asked.
     private final class PC {
-        private let gate = NSLock()
+        private let gate = NSCondition()
+        static let patience: TimeInterval = 30
         private var seen: [String] = []
         private var shown: CGSize
         /// What its display would become for a size asked for; nil from a host
         /// from before it could be asked.
         var offers: (CGSize) -> CGSize? = { $0 }
         var isFullScreen = false
-        var delay: TimeInterval = 0
+        /// What it is asked and does not answer until this is nil again.
+        var holds: String? {
+            get { locked { held } }
+            set {
+                locked { held = newValue }
+                gate.broadcast()
+            }
+        }
+        private var held: String?
         /// Whether it says that it changed its display.
         var answers = true
         /// Whether it lets go of the connection when it is to change it, once.
@@ -122,6 +131,10 @@ final class CanvasGrowthTests: XCTestCase {
                 CGSize(width: request[width] as? Int ?? 0, height: request[height] as? Int ?? 0)
             }
             let command = request["cmd"] as? String ?? ""
+            func waitWhileHeld() {
+                let limit = Date().addingTimeInterval(PC.patience)
+                locked { while held == command, gate.wait(until: limit) {} }
+            }
             switch command {
             case "displays":
                 let now = self.size
@@ -130,7 +143,7 @@ final class CanvasGrowthTests: XCTestCase {
             case "canvasLook":
                 let wanted = size("w", "h")
                 said("look", wanted)
-                Thread.sleep(forTimeInterval: delay)
+                waitWhileHeld()
                 guard let offered = offers(wanted) else { return #"{"type":"error","message":"unknown cmd"}"# }
                 return #"{"type":"canvasLook","ok":true,"w":\#(Int(offered.width)),"h":\#(Int(offered.height)),"#
                     + #""fullScreen":\#(isFullScreen)}"#
@@ -141,7 +154,7 @@ final class CanvasGrowthTests: XCTestCase {
                     hangsUp = false
                     return nil
                 }
-                Thread.sleep(forTimeInterval: delay)
+                waitWhileHeld()
                 self.size = offers(wanted) ?? wanted
                 return #"{"type":"canvas","ok":\#(answers),"w":\#(Int(wanted.width)),"h":\#(Int(wanted.height))}"#
             case "media":
@@ -158,8 +171,15 @@ final class CanvasGrowthTests: XCTestCase {
     private static let book = CGSize(width: 3024, height: 1964)
     private static let monitor = CGSize(width: 3840, height: 2160)
 
-    private static func spin(_ seconds: TimeInterval, until ready: () -> Bool = { false }) {
+    /// For `seconds`, however late the machine gets to it.
+    private static func spin(_ seconds: TimeInterval) {
         let end = Date().addingTimeInterval(seconds)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while Date() < end
+    }
+
+    /// Until `ready`, which on a busy Mac can take its time.
+    private static func wait(until ready: () -> Bool) {
+        let end = Date().addingTimeInterval(PC.patience)
         while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     }
 
@@ -183,11 +203,11 @@ final class CanvasGrowthTests: XCTestCase {
         let agent = AgentConnection(host: "::1", port: port, token: Self.token)
         defer { agent.disconnect() }
         agent.connect()
-        Self.spin(5) { agent.isConnected }
+        Self.wait { agent.isConnected }
         XCTAssertTrue(agent.isConnected)
         var listed = false
         agent.refreshDisplays { _ in DispatchQueue.main.async { listed = true } }
-        Self.spin(5) { listed }
+        Self.wait { listed }
         let size = pc.size
         app.agent = agent
         app.mediaRequest = .init()
@@ -206,7 +226,7 @@ final class CanvasGrowthTests: XCTestCase {
     func testTheStreamIsOpenedAgainAtTheLargerSize() throws {
         let pc = PC(Self.book)
         try streaming(from: pc) { app, _ in
-            Self.spin(3) { pc.log.count >= 3 }
+            Self.wait { pc.log.count >= 3 }
             XCTAssertEqual(pc.log, ["look 3840x2160", "canvas 3840x2160", "open 3840x2160"])
             XCTAssertEqual(app.streamDisplay, Self.display(3840, 2160))
             XCTAssertEqual(app.streamConfig?.width, 3840)
@@ -221,7 +241,7 @@ final class CanvasGrowthTests: XCTestCase {
         let pc = PC(Self.book)
         pc.answers = false
         try streaming(from: pc) { app, _ in
-            Self.spin(3) { pc.log.count >= 3 }
+            Self.wait { pc.log.count >= 3 }
             XCTAssertEqual(pc.log.last, "open 3840x2160")
             XCTAssertEqual(app.streamDisplay, Self.display(3840, 2160))
         }
@@ -271,7 +291,7 @@ final class CanvasGrowthTests: XCTestCase {
             XCTAssertTrue(app.pictureLive)
             pc.isFullScreen = false
             app.screensChanged(after: 0.01)
-            Self.spin(3) { pc.log.count >= 4 }
+            Self.wait { pc.log.count >= 4 }
             XCTAssertEqual(pc.log.last, "open 3840x2160")
         }
     }
@@ -284,7 +304,7 @@ final class CanvasGrowthTests: XCTestCase {
             agent.refreshDisplays()
             Self.spin(0.3)
             app.recoverMedia(host: "::1", agent: agent)   // as `checkDisplay` does
-            Self.spin(2) { pc.log.contains("open 1920x1080") }
+            Self.wait { pc.log.contains("open 1920x1080") }
             app.pictureLive = true
             Self.spin(1.2)
             XCTAssertEqual(app.streamDisplay, Self.display(1920, 1080))
@@ -294,13 +314,15 @@ final class CanvasGrowthTests: XCTestCase {
 
     func testAMoveWhileThePCIsAskedIsNotForgotten() throws {
         let pc = PC(Self.book)
-        pc.delay = 0.5
+        pc.holds = "canvasLook"
         pc.offers = { $0 == Self.monitor ? $0 : Self.book }
         try streaming(from: pc, wanting: CGSize(width: 4096, height: 1600)) { app, _ in
-            Self.spin(3) { (app.canvasChange != nil) }
+            Self.wait { (app.canvasChange != nil) }
             app.canvasesWanted = { _, _ in [Self.monitor] }
             app.screensChanged(after: 0.01)
-            Self.spin(4) { pc.log.last == "open 3840x2160" }
+            Self.spin(0.1)
+            pc.holds = nil
+            Self.wait { pc.log.last == "open 3840x2160" }
             XCTAssertEqual(pc.log, ["look 4096x1600", "look 3840x2160", "canvas 3840x2160", "open 3840x2160"])
         }
     }
@@ -310,19 +332,19 @@ final class CanvasGrowthTests: XCTestCase {
     func testAStreamThatEndsWhileThePCIsAskedComesBack() throws {
         for lost in [false, true] {
             let pc = PC(Self.book)
-            pc.delay = 0.8
+            pc.holds = "canvasLook"
             try streaming(from: pc) { app, agent in
                 let session = AppWindow.unshownSession()
                 app.wire(session, host: "::1", agent: agent)
-                Self.spin(3) { app.canvasChange != nil }
+                Self.wait { app.canvasChange != nil }
                 XCTAssertNotNil(app.canvasChange, "precondition")
                 if lost { session.onLiveness?(.lost) } else { session.onPhase?(.failed("the PC ended the stream")) }
-                Self.spin(6) { pc.log.contains { $0.hasPrefix("open") } }
+                pc.holds = nil
+                Self.wait { pc.log.contains { $0.hasPrefix("open") } }
                 XCTAssertEqual(Array(pc.log.prefix(2)), ["look 3840x2160", "open 3024x1964"], "lost: \(lost)")
-                pc.delay = 0
                 app.pictureLive = false
                 app.pictureLive = true
-                Self.spin(4) { pc.log.last == "open 3840x2160" }
+                Self.wait { pc.log.last == "open 3840x2160" }
                 XCTAssertEqual(pc.log.last, "open 3840x2160", "\(pc.log)")
             }
         }
@@ -334,16 +356,16 @@ final class CanvasGrowthTests: XCTestCase {
         let pc = PC(Self.book)
         pc.hangsUp = true
         try streaming(from: pc) { app, agent in
-            Self.spin(3) { pc.log.last == "canvas 3840x2160" }
-            Self.spin(2) { !agent.isConnected }
-            Self.spin(10) { agent.isConnected && app.canvasChange == nil }
+            Self.wait { pc.log.last == "canvas 3840x2160" }
+            Self.wait { !agent.isConnected }
+            Self.wait { agent.isConnected && app.canvasChange == nil }
             XCTAssertTrue(agent.isConnected)
             // Another size, for want of `onReconnected`, which has the same asked for again.
             app.canvasesWanted = { _, _ in [CGSize(width: 3840, height: 2150)] }
             pc.offers = { _ in Self.monitor }
             app.pictureLive = false
             app.pictureLive = true
-            Self.spin(4) { pc.log.last == "open 3840x2160" }
+            Self.wait { pc.log.last == "open 3840x2160" }
             XCTAssertEqual(pc.log.last, "open 3840x2160", "\(pc.log)")
         }
     }
@@ -357,30 +379,32 @@ final class CanvasGrowthTests: XCTestCase {
             var asks = 0
             pc.offers = { _ in Self.monitor }
             app.canvasesWanted = { _, _ in [CGSize(width: 3840, height: 2160 - asks)] }
-            for round in 1...3 {
-                Self.spin(3) { pc.log.filter { $0.hasPrefix("canvas") }.count == round }
-                Self.spin(2) { !agent.isConnected }
-                Self.spin(12) { agent.isConnected && app.canvasChange == nil }
+            for round in 1...2 {
+                Self.wait { pc.log.filter { $0.hasPrefix("canvas") }.count == round }
+                Self.wait { !agent.isConnected }
+                Self.wait { agent.isConnected && app.canvasChange == nil }
                 asks += 1
                 pc.hangsUp = true
                 app.pictureLive = false
                 app.pictureLive = true
             }
-            XCTAssertLessThanOrEqual(pc.log.filter { $0.hasPrefix("canvas") }.count, 2, "\(pc.log)")
+            Self.wait { pc.log.filter { $0.hasPrefix("look") }.count == 3 }
+            Self.spin(1)
+            XCTAssertEqual(pc.log.filter { $0.hasPrefix("canvas") }.count, 2, "\(pc.log)")
         }
     }
 
     /// The picture stalls as the PC is asked, and comes back.
     func testAStallWhileThePCIsAskedOnlyPutsItOff() throws {
         let pc = PC(Self.book)
-        pc.delay = 0.6
+        pc.holds = "canvasLook"
         try streaming(from: pc) { app, _ in
-            Self.spin(3) { app.canvasChange != nil }
+            Self.wait { app.canvasChange != nil }
             app.pictureLive = false      // `.stalled`
-            Self.spin(3) { app.canvasChange == nil }
-            pc.delay = 0
+            pc.holds = nil
+            Self.wait { app.canvasChange == nil }
             app.pictureLive = true       // `.live`
-            Self.spin(3) { pc.log.last == "open 3840x2160" }
+            Self.wait { pc.log.last == "open 3840x2160" }
             XCTAssertEqual(pc.log.last, "open 3840x2160", "\(pc.log)")
         }
     }
@@ -389,12 +413,37 @@ final class CanvasGrowthTests: XCTestCase {
     /// the new display, with another restart after it.
     func testARestartMeanwhileWaitsForTheNewSize() throws {
         let pc = PC(Self.book)
-        pc.delay = 0.4
+        pc.holds = "canvas"
         try streaming(from: pc) { app, agent in
-            Self.spin(3) { pc.log.contains { $0.hasPrefix("canvas") } }
+            Self.wait { pc.log.contains { $0.hasPrefix("canvas") } }
             app.recoverMedia(host: "::1", agent: agent)
-            Self.spin(4) { pc.log.contains { $0.hasPrefix("open") } }
+            pc.holds = nil
+            Self.wait { pc.log.contains { $0.hasPrefix("open") } }
             XCTAssertEqual(pc.log, ["look 3840x2160", "canvas 3840x2160", "open 3840x2160"])
+        }
+    }
+
+    /// The picture is not taken away under a mouse button that is held: not
+    /// from a click made before the PC was asked, nor from one as it answers.
+    func testNothingIsChangedUnderAHeldMouseButton() throws {
+        var buttons = 1
+        let pc = PC(Self.book)
+        pc.holds = "canvasLook"
+        try streaming(from: pc) { app, _ in
+            app.buttonsPressedNow = { buttons }
+            Self.spin(1.2)
+            XCTAssertEqual(pc.log, [], "held as it would be asked")
+            buttons = 0
+            Self.wait { app.canvasChange != nil }
+            buttons = 1
+            pc.holds = nil
+            Self.wait { app.canvasChange == nil }
+            Self.spin(1.2)
+            XCTAssertEqual(pc.log, ["look 3840x2160"], "held as it answers")
+            XCTAssertTrue(app.pictureLive)
+            buttons = 0
+            Self.wait { pc.log.last == "open 3840x2160" }
+            XCTAssertEqual(pc.log, ["look 3840x2160", "look 3840x2160", "canvas 3840x2160", "open 3840x2160"])
         }
     }
 }

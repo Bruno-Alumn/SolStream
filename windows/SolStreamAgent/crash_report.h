@@ -14,9 +14,9 @@ namespace solstream {
 /// this program again with its own command line and `--after-crash <pid>`;
 /// then it writes crash.dmp beside the log (stacks and thread state only,
 /// overwritten each time) and ends the process. Covers faults the system
-/// raises and an uncaught C++ exception, and std::terminate, a pure virtual
-/// call and an invalid parameter to the C runtime; not a fail-fast (/GS,
-/// heap corruption), which ends the process without running any of this.
+/// raises, an uncaught C++ exception and std::terminate on any thread, a pure
+/// virtual call and an invalid parameter to the C runtime; not a fail-fast
+/// (/GS, heap corruption), which ends the process without running any of this.
 /// Everything the handler needs is worked out here, ahead of time: a crashing
 /// process may have a broken heap.
 void InstallCrashReport(bool restart);

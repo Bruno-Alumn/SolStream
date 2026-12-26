@@ -53,10 +53,10 @@ final class InputBetweenKeysTests: XCTestCase {
 
     private func keyEvent(_ code: UInt16, _ characters: String, ignoring: String,
                           _ flags: NSEvent.ModifierFlags = [],
-                          _ type: NSEvent.EventType = .keyDown) -> NSEvent {
+                          _ type: NSEvent.EventType = .keyDown, isRepeat: Bool = false) -> NSEvent {
         NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
                          windowNumber: 0, context: nil, characters: characters,
-                         charactersIgnoringModifiers: ignoring, isARepeat: false, keyCode: code)!
+                         charactersIgnoringModifiers: ignoring, isARepeat: isRepeat, keyCode: code)!
     }
 
     /// Answers for the layout with one of macOS's own, whatever this Mac has.
@@ -151,16 +151,19 @@ final class InputBetweenKeysTests: XCTestCase {
     /// Presses one key after another as macOS would say them, each with the
     /// accent on it that the ones before it left.
     private func type(_ keys: [(UInt16, NSEvent.ModifierFlags)], on name: String,
-                      in capture: InputCapture) throws {
+                      in capture: InputCapture, repeats: [Int] = []) throws {
         try use(name, in: capture)
         let mac = try XCTUnwrap(MacLayout.installed("com.apple.keylayout." + name, keyboardType: 41))
         var state: UInt32 = 0
-        for (code, flags) in keys {
+        for (index, (code, flags)) in keys.enumerated() {
             let modifiers = InputCapture.layoutModifiers(flags)
-            let pressed = mac.press(code, modifiers, after: state)
-            state = pressed.state
             let plain = mac.character(code, modifiers & shiftKey)
-            capture.handleKeyEvent(keyEvent(code, pressed.types, ignoring: plain, flags))
+            for time in 0...(index < repeats.count ? repeats[index] : 0) {
+                let pressed = mac.press(code, modifiers, after: state)
+                state = pressed.state
+                capture.handleKeyEvent(keyEvent(code, pressed.types, ignoring: plain, flags,
+                                                isRepeat: time > 0))
+            }
             capture.handleKeyEvent(keyEvent(code, plain, ignoring: plain, flags, .keyUp))
         }
     }
@@ -204,10 +207,72 @@ final class InputBetweenKeysTests: XCTestCase {
         }
     }
 
+    /// A key held down, a dead one or the one after it, types here what it
+    /// types on this Mac.
+    func testAKeyHeldAroundAnAccentRepeatsItself() throws {
+        let none = NSEvent.ModifierFlags(), shift = NSEvent.ModifierFlags(rawValue: shiftBits)
+        let cases: [(String, [(UInt16, NSEvent.ModifierFlags)], [Int], String)] = [
+            // ⌥N is Alt there, however long: no accent for the O.
+            ("US", [(0x2D, option), (0x1F, none)], [1], "<Alt 31><Alt 31>o"),
+            ("US", [(0x2D, option), (0x1F, none)], [2], "<Alt 31><Alt 31><Alt 31>o"),
+            // The accent is on the first of them.
+            ("Spanish-ISO", [(0x27, none), (0x0E, none)], [0, 2], "éee"),
+            ("Spanish-ISO", [(0x27, none), (0x0E, none)], [2, 0], "´´é"),
+            ("Brazilian-ABNT2", [(0x27, none), (0x00, none)], [1], "'a"),
+            ("German", [(0x2D, option), (0x31, none)], [1], "~~"),
+            // It alone, and then spaces.
+            ("Spanish-ISO", [(0x27, none), (0x31, none)], [0, 2], "´  "),
+            // Dead, typed twice, and dead again.
+            ("Brazilian-ABNT2", [(0x16, shift), (0x16, shift)], [2, 1], "^^"),
+        ]
+        for (layout, keys, repeats, expected) in cases {
+            let (capture, packets) = rig()
+            defer { capture.disableCapture() }
+            try type(keys, on: layout, in: capture, repeats: repeats)
+            XCTAssertEqual(typed(packets()), expected, "\(layout) \(keys.map(\.0)) \(repeats) \(packets())")
+        }
+    }
+
+    /// ° held on a German Mac, and Shift let go of: the key is ^ now, which
+    /// waits.
+    func testAKeyThatBecomesDeadWhileHeldTypesNothingMore() throws {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        try use("German", in: capture)
+        let shift = NSEvent.ModifierFlags(rawValue: shiftBits)
+        capture.handleKeyEvent(keyEvent(0x0A, "°", ignoring: "°", shift))
+        capture.handleKeyEvent(keyEvent(0x0A, "", ignoring: "^", isRepeat: true))
+        capture.handleKeyEvent(keyEvent(0x0A, "^", ignoring: "^", [], .keyUp))
+        capture.handleKeyEvent(keyEvent(0x00, "â", ignoring: "a"))
+        XCTAssertEqual(typed(packets()), "°â", "\(packets())")
+    }
+
+    /// C held under ⌘ while a program types, and let go of before ⌘, which
+    /// macOS does not say.
+    /// Nor that ⌘ was, when another app has the keyboard by then.
+    func testAKeyLetGoOfUnderCommandAfterTypedTextIsLetGoOf() {
+      for elsewhere in [false, true] {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        let command = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x8)
+        var down: Set<UInt16> = [0x08]
+        capture.isKeyPhysicallyDown = { down.contains($0) }
+        capture.modifierFlagsNow = { command }
+        capture.handleKeyEvent(keyEvent(0x37, "", ignoring: "", command, .flagsChanged))
+        capture.handleKeyEvent(keyEvent(0x08, "c", ignoring: "c", command))
+        capture.sendText("é")
+        down = [0x07]
+        capture.handleKeyEvent(elsewhere ? keyEvent(0x07, "x", ignoring: "x")
+                                         : keyEvent(0x37, "", ignoring: "", [], .flagsChanged))
+        let last = packets().last { $0[0] == SMTInput.Kind.keyScan.rawValue && $0[3] == 0x2E }
+        XCTAssertEqual(last?[4], 0, "C stays down, elsewhere \(elsewhere): \(packets())")
+      }
+    }
+
     /// A program types after an ⌥ dead key: that has no accent on it.
     func testTextFromAProgramAfterAnOptionDeadKeyIsWhole() throws {
         for (program, expected) in [("Hi", "Hi"), ("\r", "<1C>"), ("\t", "<0F>"), (" ", " "),
-                                    ("é", "é"), ("日", "日"), ("€", "€")] {
+                                    ("é", "é"), ("日", "日"), ("€", "€"), ("A", "A"), ("å", "å")] {
             let (capture, packets) = rig()
             defer { capture.disableCapture() }
             try use("US", in: capture)

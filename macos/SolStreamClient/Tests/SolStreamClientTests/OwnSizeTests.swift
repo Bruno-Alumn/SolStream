@@ -37,6 +37,7 @@ extension AppWindow {
 /// heavy app starting.
 final class SlowToAnswerTests: XCTestCase {
     private var delays: [TimeInterval] = []
+    private var settleDelay: TimeInterval = 0
 
     /// The PC here asks for no token, which a Mac that has one for its
     /// address does not take.
@@ -46,16 +47,23 @@ final class SlowToAnswerTests: XCTestCase {
         store = try TemporaryPairings()
         delays = AppWindow.placementRetryDelays
         AppWindow.placementRetryDelays = [0.05, 0.05, 0.05, 0.05]
+        // The look taken at every window as it opens asks once more, and on a
+        // busy Mac in the middle of what is counted here.
+        settleDelay = AppWindow.settleDelay
+        AppWindow.settleDelay = 1000
     }
 
     override func tearDown() {
         AppWindow.placementRetryDelays = delays
+        AppWindow.settleDelay = settleDelay
         store = nil
     }
 
     /// What the PC was asked, in order, by a window placed on one that
     /// answers `place` and `lock` as told, by how many of each came before.
-    /// - Parameter then: done after `seconds`, and given as long again.
+    /// - Parameter then: done after `seconds`, and given as long again. Longer
+    ///   both times while the PC is still being asked: on a busy Mac the tries,
+    ///   a twentieth of a second apart, took more than their time.
     private func asked(for seconds: TimeInterval, place: @escaping (Int) -> Bool,
                        lock: @escaping (Int) -> Bool,
                        then: ((AppWindow) -> Void)? = nil) throws -> [String] {
@@ -93,14 +101,24 @@ final class SlowToAnswerTests: XCTestCase {
         spin(until: { agent.isConnected }, 5)
         XCTAssertTrue(agent.isConnected)
         let window = AppWindow.unshown(agent: agent)
+        func settle() {
+            spin(until: { false }, seconds)
+            var count = -1, since = Date()
+            spin(until: {
+                gate.lock()
+                defer { gate.unlock() }
+                if seen.count != count { (count, since) = (seen.count, Date()) }
+                return Date().timeIntervalSince(since) > 0.3
+            }, 20)
+        }
         window.placeAndLock()
-        spin(until: { false }, seconds)
+        settle()
         if let then {
             gate.lock()
             seen.append("then")
             gate.unlock()
             then(window)
-            spin(until: { false }, seconds)
+            settle()
         }
         gate.lock()
         defer { gate.unlock() }
@@ -135,8 +153,7 @@ final class SlowToAnswerTests: XCTestCase {
         let before = seen.prefix { $0 != "then" }
         XCTAssertEqual(before.last, "lock", "\(seen)")
         let after = seen.drop { $0 != "then" }.filter { $0 == "place" }.count
-        // And the look it takes at every window a second after it opens.
-        XCTAssertGreaterThanOrEqual(after, 5, "\(seen)")
+        XCTAssertEqual(after, 5, "\(seen)")
     }
 
     /// One that never does is not asked for ever.

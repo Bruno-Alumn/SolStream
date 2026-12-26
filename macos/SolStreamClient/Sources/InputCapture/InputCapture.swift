@@ -607,9 +607,7 @@ public final class InputCapture {
     /// Whether a key is physically down on this Mac right now, by macOS key
     /// code. Replaceable so the tests decide rather than the keyboard of the
     /// Mac running them.
-    var isKeyPhysicallyDown: (UInt16) -> Bool = { code in
-        CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code))
-    }
+    var isKeyPhysicallyDown: (UInt16) -> Bool = { HandsAtMac.isDown(key: $0) }
 
     /// `isKeyPhysicallyDown` has been seen to answer: it said a key was down
     /// while that key's own press was being handled. Until then its "up" is
@@ -670,6 +668,10 @@ public final class InputCapture {
                 guard let self else { return }
                 self.sensitivity = CGFloat(Self.gamingSensitivity)
                 self.readMouseSettings()
+                // From here on the keys go past the input method: a word half
+                // made is typed before them. In a dialog too, whose own mode
+                // stays as it is.
+                if Self.pointerMode == .gaming { self.settleComposition(under: self.modifierFlagsNow()) }
                 // Desktop gives the mouse back; following switched on in a
                 // menu does too. Asked of the pointer as it is, which is over
                 // whatever control changed the setting, not the picture.
@@ -696,7 +698,7 @@ public final class InputCapture {
                 forName: NSWorkspace.screensDidSleepNotification, object: nil,
                 queue: .main, using: release))
         }
-        syncCapsLock(to: NSEvent.modifierFlags.contains(.capsLock))
+        syncCapsLock(to: HandsAtMac.modifiers.contains(.capsLock))
         // A game that already has its cursor hidden gets the mouse back as the
         // window comes forward, as one running on this Mac would -- if the
         // pointer is over the picture. Never after ⌃⌥, until a click.
@@ -857,6 +859,7 @@ public final class InputCapture {
     private func liftForText(from flags: NSEvent.ModifierFlags) {
         maskLayoutSwitch()
         syncModifiers(to: flags.subtracting([.command, .control, .option]))
+        commandLifted = flags.contains(.command)
     }
 
     /// The keyboard is about to go to another app. A Korean syllable is a
@@ -947,7 +950,10 @@ public final class InputCapture {
             // itself. Sent by position, the PC would have composed with the
             // accent at that place on its own layout -- or typed a quote.
             if swallowedDeadKeys.contains(event.keyCode) {
-                if event.isARepeat { return true }
+                if event.isARepeat {
+                    repeatDeadKey(event)
+                    return true
+                }
                 swallowedDeadKeys.remove(event.keyCode)
                 // A press anew is one of its own: under ⌘ macOS may never
                 // deliver the release, and it would be swallowed too.
@@ -994,7 +1000,9 @@ public final class InputCapture {
                 // A dead key after another types the first one's accent, and
                 // its own waits, if the layout has it so.
                 accentWaits = accentWaited && isDead && left?.accentWaits ?? true
-                accentState = left?.state ?? 0
+                // Held, one that went to the PC goes on composing here.
+                accentState = held != nil && followsDeadKey
+                    ? pressAfter(event, accentState)?.state ?? 0 : left?.state ?? 0
                 if accentWaited, held == nil, event.keyCode == 0x33,
                    event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
                     keysSentAsText.insert(event.keyCode)
@@ -1011,7 +1019,8 @@ public final class InputCapture {
             // except the key after a dead key, see `followsDeadKey`.
             let afterDeadKey = followsDeadKey && !fromProgram
             if event.type == .keyDown {
-                followsDeadKey = isDead && !accentWaits && !accentWaited
+                // Its repeats leave an accent on the next key as it does.
+                followsDeadKey = (isDead && !accentWaits && !accentWaited) || (followsDeadKey && held != nil)
             }
             var keyCode = event.keyCode
             // Space typed while ⌥ is still down from the dead key before it:
@@ -1065,6 +1074,19 @@ public final class InputCapture {
                 if held != nil {
                     character = keyCharacters[event.keyCode]
                     letter = keyLetters[event.keyCode]
+                    // What it types by now: ´ and then E held is "éee".
+                    if character != nil, !afterDeadKey, event.modifierFlags.isDisjoint(with: [.command, .control]) {
+                        // Nothing: dead by now, Shift having come or gone.
+                        if (characters ?? "").isEmpty {
+                            repeatDeadKey(event)
+                            return true
+                        }
+                        if !event.modifierFlags.contains(.option) {
+                            character = characters == " " ? " "
+                                : Self.characterToSend(characters: characters, flags: event.modifierFlags,
+                                                       isOptionLetter: { _ in false }) ?? character
+                        }
+                    }
                 } else if typesMacCharacters {
                     // By position, an accent no ASCII has would be Alt+Space,
                     // which opens the window's own menu on the PC.
@@ -1215,8 +1237,26 @@ public final class InputCapture {
         characters?.count == 1 && characters?.utf8.allSatisfy { $0 < 0x80 } == false
     }
 
+    /// A dead key held down that waits here: from the second on it types the
+    /// accent before it, and one may be left waiting.
+    private func repeatDeadKey(_ event: NSEvent) {
+        guard typesMacCharacters, event.modifierFlags.isDisjoint(with: [.command, .control]) else { return }
+        let left = pressAfter(event, accentWaits ? accentState : 0)
+        accentWaits = left?.accentWaits ?? (event.characters ?? "").isEmpty
+        accentState = left?.state ?? 0
+        guard let typed = event.characters, !typed.isEmpty else { return }
+        sendText(typed)
+        if event.modifierFlags.contains(.option) {
+            syncModifiers(to: event.modifierFlags)
+            maskAltTap()
+        }
+    }
+
     /// What a key types with no dead key before it.
     private func withoutAccent(_ event: NSEvent) -> String? {
+        // A program's own, where its key would have typed the accent as well.
+        if let typed = event.characters, typed == event.charactersIgnoringModifiers,
+           pressAfter(event, accentState)?.types != typed { return typed }
         if let alone = pressAlone(event) { return alone.types }
         let plain = event.charactersIgnoringModifiers
         // Shift is in it already, and Caps Lock is not.
@@ -1455,7 +1495,7 @@ public final class InputCapture {
 
     /// The modifiers held on this Mac right now. Replaceable so the tests
     /// decide rather than the keyboard of the Mac running them.
-    var modifierFlagsNow: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
+    var modifierFlagsNow: () -> NSEvent.ModifierFlags = { HandsAtMac.modifiers }
 
     /// A session has just started, or restarted, under this capture: events
     /// sent before it were dropped. Brings the host's Caps Lock and modifiers
@@ -1663,12 +1703,18 @@ public final class InputCapture {
                                    modifiers: modifiers))
             }
         }
-        let commandWentUp = lastDeviceFlags & Self.commandBits != 0 && !flags.contains(.command)
+        let commandWentUp = (commandLifted || lastDeviceFlags & Self.commandBits != 0)
+            && !flags.contains(.command)
+        commandLifted = false
         lastDeviceFlags = held
         if commandWentUp {
             releaseChordKeys()
         }
     }
+
+    /// ⌘ is up on the PC alone, for text typed under it: a key let go of here
+    /// before ⌘ is still to be let go of there. See `liftForText`.
+    private var commandLifted = false
 
     /// A virtual key code Windows leaves unassigned: no program acts on it.
     private static let maskKey: UInt16 = 0xE8
@@ -1769,6 +1815,7 @@ public final class InputCapture {
         swallowedDeadKeys.removeAll()
         heldButtons.removeAll()
         lastDeviceFlags = 0
+        commandLifted = false
         followsDeadKey = false
         accentWaits = false
         modifiersAlone = false
@@ -2091,7 +2138,7 @@ public final class InputCapture {
 
     /// The Mac's buttons held right now. Replaceable so the tests decide
     /// rather than the mouse of the Mac running them.
-    var buttonsPressedNow: () -> Int = { NSEvent.pressedMouseButtons }
+    var buttonsPressedNow: () -> Int = { HandsAtMac.buttons }
 
     /// Not private so the packets a click or a move produces can be tested
     /// against real `NSEvent`s, as `handleKeyEvent`'s are.
@@ -2628,7 +2675,7 @@ public final class InputCapture {
         if let pointerStandIn { return pointerStandIn() }
         guard let view = targetView, let window = view.window,
               !window.inLiveResize else { return nil }
-        let onScreen = NSEvent.mouseLocation
+        let onScreen = HandsAtMac.pointer
         guard NSWindow.windowNumber(at: onScreen, belowWindowWithWindowNumber: 0)
                 == window.windowNumber else { return nil }
         let point = view.convert(window.convertPoint(fromScreen: onScreen), from: nil)
@@ -2676,7 +2723,7 @@ public final class InputCapture {
         guard pointerStandIn == nil, let view = targetView, let window = view.window else {
             return true
         }
-        return !isInResizeBand(window.convertPoint(fromScreen: NSEvent.mouseLocation), of: view)
+        return !isInResizeBand(window.convertPoint(fromScreen: HandsAtMac.pointer), of: view)
     }
 
     /// Where an event falls in the picture, or nil when it is outside it.

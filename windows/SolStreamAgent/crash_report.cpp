@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <dbghelp.h>
 
+#include <csignal>
 #include <cstdlib>
 #include <cwchar>
 #include <exception>
@@ -20,8 +21,8 @@ wchar_t g_command_line[8192];
 volatile bool g_restart = false;
 ULONGLONG g_installed_at = 0;
 volatile LONG g_crashing = 0;
-/// How many times in a row the host may come back after a crash: a host
-/// that crashes every few minutes should stay down and say so, not churn.
+/// How many times the host may come back after a crash since it was started: a
+/// host that crashes every few minutes should stay down and say so, not churn.
 constexpr int kMaxRestarts = 5;
 
 using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
@@ -135,6 +136,18 @@ void OnTerminate() {
     ReportAndEnd(ERROR_UNHANDLED_EXCEPTION, nullptr, "std::terminate");
 }
 
+/// `std::set_terminate` holds for the thread that calls it alone, with MSVC,
+/// and nearly all of the host's work is on others. An exception nothing caught
+/// there -- no memory, no more threads -- went from the default handler to
+/// abort(), which ends the process past every handler but this one: nothing
+/// in the log, and the host gone until the next logon.
+void OnAbort(int) {
+    // Taken away as it is called: without it another thread's abort(), while
+    // this one writes its report, ended the process before the next was started.
+    std::signal(SIGABRT, OnAbort);
+    OnTerminate();
+}
+
 void OnPureCall() {
     ReportAndEnd(ERROR_INVALID_FUNCTION, nullptr, "pure virtual call");
 }
@@ -158,7 +171,7 @@ void InstallCrashReport(bool restart) {
         g_write_dump = (MiniDumpWriteDumpFn) (void*) GetProcAddress(dbghelp, "MiniDumpWriteDump");
     }
     // Each restart adds one more --after-crash to the command line it passes
-    // on, so the count of them is how many times in a row this has happened.
+    // on, so the count of them is how many times this has happened.
     int restarts = 0;
     for (const wchar_t* at = GetCommandLineW(); (at = wcsstr(at, L"--after-crash")) != nullptr;
          at += 13) {
@@ -175,6 +188,7 @@ void InstallCrashReport(bool restart) {
     g_installed_at = GetTickCount64();
     SetUnhandledExceptionFilter(OnCrash);
     std::set_terminate(OnTerminate);
+    std::signal(SIGABRT, OnAbort);
 #ifdef _MSC_VER
     _set_purecall_handler(OnPureCall);
     _set_invalid_parameter_handler(OnInvalidParameter);

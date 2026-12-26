@@ -11,16 +11,22 @@ final class ClipboardAnswersTests: XCTestCase {
     final class PC {
         var seq = 100, text = "", png: Data?, down = false, refuses = false, loses = false, marks = false, ours = false, files = false
         var asked: (() -> Void)?
+        /// Its number moved last as the program that had copied was closed.
+        var left = false
+        /// The picture there cannot be given, as one too big.
+        var unreadable = false
+        func closeTheProgram() { seq += 1; left = marks }
         var writes: [String] = [], pulls = 0, marksAsked = 0, busy = 0
-        func copy(_ t: String, files: Bool = false) { self.files = files; text = t; png = nil; ours = false; seq += 3 }
-        func copyPicture(_ d: Data) { text = ""; png = d; ours = false; seq += 3 }
+        func copy(_ t: String, files: Bool = false) { self.files = files; text = t; png = nil; ours = false; left = false; seq += 3 }
+        func copyPicture(_ d: Data) { text = ""; png = d; ours = false; left = false; seq += 3 }
         var host: ClipboardBridge.Host {
             .init(read: { [unowned self] since, done in
                 if down { return done(nil) }
                 let same = since == seq
                 done(.init(text: same ? "" : text, sequence: seq, isUnchanged: same, wasTruncated: false,
                            isPrivate: false, hasImage: !same && png != nil, isOurs: marks && !same ? ours : nil,
-                           isEmpty: marks && !same ? text.isEmpty && png == nil && !files : nil))
+                           isEmpty: marks && !same ? text.isEmpty && png == nil && !files : nil,
+                           isLeft: !same && left && since != nil))
             }, write: { [unowned self] t, done in
                 writes.append(t)
                 if down || refuses { return done(nil) }
@@ -28,7 +34,7 @@ final class ClipboardAnswersTests: XCTestCase {
                 let s = seq; seq += 1
                 if loses { down = true; loses = false; return done(AgentConnection.answerLost) }
                 done(s)
-            }, readImage: { [unowned self] _, done in pulls += 1; done(png.map { $0 + Data([0]) }) },
+            }, readImage: { [unowned self] _, done in pulls += 1; done(unreadable ? nil : png.map { $0 + Data([0]) }) },
                writeImage: { [unowned self] d, done in
                 writes.append("picture")
                 if down || refuses { return done(nil) }
@@ -38,7 +44,7 @@ final class ClipboardAnswersTests: XCTestCase {
                 done(s)
             }, imageMark: { [unowned self] s, done in
                 marksAsked += 1; asked?()
-                if down || busy > 0 || s != seq { busy -= 1; return done(nil) }
+                if down || unreadable || busy > 0 || s != seq { busy -= 1; return done(nil) }
                 done(png.map { AgentConnection.pictureMark(of: $0 + Data([0])) })
             }, name: "a-pc")
         }
@@ -50,10 +56,10 @@ final class ClipboardAnswersTests: XCTestCase {
     override func tearDown() { bridge?.stop(); bridge = nil; board.releaseGlobally() }
     func drain() { let e = expectation(description: "d"); DispatchQueue.main.async { e.fulfill() }; wait(for: [e], timeout: 2) }
     func sync(_ n: Int = 1) { for _ in 0..<n { bridge.syncNow(); drain(); drain(); drain() } }
-    func open() {
+    func open(resuming: Bool = false) {
         bridge?.stop()
         bridge = ClipboardBridge(host: pc.host, pasteboard: board, settleTime: 0, polls: false) { true }
-        bridge.start(resuming: false); sync(2)
+        bridge.start(resuming: resuming); sync(2)
     }
     func mac(_ t: String, pw: Bool = false) {
         board.clearContents(); board.setString(t, forType: .string)
@@ -211,6 +217,146 @@ final class ClipboardAnswersTests: XCTestCase {
             XCTAssertEqual(board.changeCount, copy, which)
             XCTAssertTrue(pc.ours, "and it reaches the PC, \(which)")
         } } }
+    }
+
+    /// Words, files or a picture copied on the PC, and then something here that
+    /// does not cross. The program on the PC is closed, and with it the number
+    /// of its clipboard moves.
+    func testAClosedProgramOnThePCBringsNothingBack() {
+        for picture in [false, true] { for resuming in [false, true] {
+            let which = "picture \(picture), sync turned on \(resuming)"
+            pc = PC(); pc.marks = true
+            func copyThere() { if picture { pc.copyPicture(q) } else { pc.copy("words") } }
+            copyThere()
+            open(resuming: resuming)
+            mac("secret", pw: true)
+            sync(2)
+            pc.closeTheProgram(); sync(4)
+            XCTAssertEqual(macText, "secret", which)
+            pc.closeTheProgram(); bridge.stop(); open()
+            XCTAssertEqual(macText, "secret", "at the next stream, \(which)")
+            // The same, copied again.
+            copyThere(); sync(4)
+            XCTAssertNotEqual(macText, "secret", "what was copied there since, \(which)")
+        } }
+    }
+
+    /// Sync turned off and on again in Settings, with nothing copied meanwhile:
+    /// what the PC has is older than what is copied here from then on.
+    func testWhatThePCHeldAsSyncWasTurnedOffAndOnIsNoNewer() {
+        for picture in [false, true] { for refused in [false, true] {
+            let which = "picture \(picture), refused \(refused)"
+            pc = PC(); pc.marks = true
+            if picture { pc.copyPicture(q) } else { pc.copy("words") }
+            open()
+            bridge.stop(); bridge.forgetHandledCopies(); bridge.start(resuming: true); sync(2)
+            pc.refuses = refused
+            mac("mine", pw: !refused); sync(3)
+            XCTAssertEqual(macText, "mine", "precondition, \(which)")
+            if refused { pc.seq += 1 } else { pc.closeTheProgram() }
+            sync(4)
+            XCTAssertEqual(macText, "mine", which)
+        } }
+    }
+
+    /// A picture that cannot be read, and then another by a program that is
+    /// gone at once: the host cannot tell them apart, and says it is the same.
+    func testAPictureAfterOneThatCannotBeReadComes() {
+        pc.marks = true; pc.copy("words"); open()
+        pc.copyPicture(q); pc.unreadable = true; sync(4)
+        pc.copyPicture(Data([4, 5, 6])); pc.unreadable = false; pc.left = true; sync(4)
+        XCTAssertEqual(board.data(forType: .png), Data([4, 5, 6, 0]))
+    }
+
+    /// A picture that was never read, from before sync or since, is older than
+    /// a password copied here after it, however often its number moves, and at
+    /// the next stream.
+    func testAPictureThatWasNeverReadIsNoNewerWhenItsProgramIsClosed() {
+        for (before, reopened) in [(true, false), (true, true), (false, false), (false, true)] {
+            let which = "from before sync \(before), another stream \(reopened)"
+            pc = PC(); pc.marks = true
+            if before {
+                pc.copyPicture(q); pc.busy = 1; open(resuming: true)
+            } else {
+                pc.copy("words"); open()
+                pc.copyPicture(q); pc.unreadable = true; sync(4)
+            }
+            mac("secret", pw: true); sync(2)
+            if reopened { open() }
+            pc.unreadable = false
+            for _ in 0..<2 { pc.closeTheProgram(); sync(3) }
+            XCTAssertEqual(macText, "secret", which)
+        }
+    }
+
+    /// Sync is turned off and on while the PC is still being asked, or a
+    /// picture is on its way there or here: what comes of it is not applied.
+    func testAnAnswerFromBeforeSyncWasTurnedOffSaysNothing() {
+        for request in ["read", "picture there", "words there", "picture here"] {
+            pc = PC(); pc.marks = true; pc.copy("words")
+            var late: [() -> Void] = [], holds = false
+            func later(_ answer: @escaping () -> Void) { if holds { late.append(answer) } else { answer() } }
+            var host = pc.host
+            let (read, write, readImage, writeImage) = (host.read, host.write, host.readImage, host.writeImage)
+            host.read = { since, done in read(since) { answer in later { done(answer) } } }
+            host.write = { text, done in write(text) { answer in later { done(answer) } } }
+            host.writeImage = { png, done in writeImage(png) { answer in later { done(answer) } } }
+            host.readImage = { number, done in readImage(number) { png in later { done(png) } } }
+            bridge?.stop()
+            bridge = ClipboardBridge(host: host, pasteboard: board, settleTime: 0, polls: false) { true }
+            bridge.start(resuming: false); sync(2)
+            switch request {
+            case "picture there": macPicture()
+            case "words there": mac("mine")
+            case "picture here": pc.copyPicture(q)
+            default: break
+            }
+            if request == "picture here" {
+                // Asked for what is there first, and then for the picture.
+                bridge.syncNow(); drain(); holds = true; drain(); drain()
+            } else {
+                holds = true; bridge.syncNow(); drain()
+                XCTAssertEqual(late.count, 1, "precondition, \(request)")
+            }
+            bridge.stop(); bridge.forgetHandledCopies()
+            if request.hasSuffix("there") { pc.copy("copied while it was off") }
+            mac("secret", pw: true)
+            bridge.start(resuming: true)
+            holds = false
+            late.forEach { $0() }
+            sync(3)
+            XCTAssertEqual(macText, "secret", request)
+            pc.closeTheProgram(); sync(3)
+            XCTAssertEqual(macText, "secret", "\(request), and the program was closed")
+        }
+    }
+
+    /// Sync is turned on over a picture on the PC, which refuses the first
+    /// copy it is sent. It is asked for its mark while it can still be.
+    func testAPictureFromBeforeSyncWasTurnedOnIsNoNewer() {
+        for marks in [false, true] {
+            pc = PC(); pc.marks = marks; pc.copyPicture(q)
+            open(resuming: true)
+            pc.refuses = true; pc.busy = 100; mac("X")
+            let copy = board.changeCount
+            sync(3)
+            pc.seq += 1; pc.busy = 0; sync(4)
+            XCTAssertEqual(board.changeCount, copy, "marks \(marks)")
+            XCTAssertEqual(pc.pulls, 0)
+        }
+    }
+
+    /// A program holds the PC's clipboard from the start, so that the picture
+    /// is never asked for its mark, and then it is closed.
+    func testAPictureThatCouldNotBeAskedForIsNoNewerWhenItsProgramIsClosed() {
+        pc.marks = true; pc.copyPicture(q); pc.busy = 100
+        open(resuming: true)
+        pc.refuses = true; mac("X")
+        let copy = board.changeCount
+        sync(3)
+        pc.closeTheProgram(); sync(4)
+        XCTAssertEqual(board.changeCount, copy)
+        XCTAssertEqual(pc.pulls, 0)
     }
 
     /// This Mac's own earlier picture, on a host that does not say whose it is.

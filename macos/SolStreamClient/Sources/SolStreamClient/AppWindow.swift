@@ -1419,6 +1419,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// Shown, but not to be seen until the first placement; see `show`.
     private var revealWhenPlaced = false
 
+    /// See `settleOnce`. Replaceable for the tests.
+    static var settleDelay: TimeInterval = 1.2
+
     /// One more fit, a moment after the window first opens.
     ///
     /// The first placement lands while the application is still reacting to
@@ -1432,7 +1435,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     private func settleOnce() {
         guard !didSettle else { return }
         didSettle = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay) { [weak self] in
             guard let self, !self.isClosing,
                   !(self.window?.inLiveResize ?? false) else { return }
             self.requestResize(settle: true)

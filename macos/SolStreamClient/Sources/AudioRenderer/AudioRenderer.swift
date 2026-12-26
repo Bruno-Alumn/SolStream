@@ -342,6 +342,8 @@ public final class AudioRenderer {
     func rebuild() {
         guard !state.withLock({ $0.stopped || $0.running }) else { return }
         tearDownUnit()
+        // What waited as the old output died, however long ago that was.
+        ringBuffer.startOver(afterRest: false)
         setupAudio()
         if isRunning { Log.info("[audio] sound started on a later try") }
     }
@@ -1076,7 +1078,10 @@ final class AudioRingBuffer {
 
     /// The output starts after a rest: what is still here is the silence it
     /// ended with, and what was read before says nothing of a stall after.
-    func startOver() {
+    /// - Parameter afterRest: sound is only now on its way. Otherwise it has
+    ///   been coming all along, and does not pile up while a device is slow
+    ///   to take it.
+    func startOver(afterRest: Bool = true) {
         os_unfair_lock_lock(lock)
         tail = head
         filled = 0
@@ -1087,7 +1092,7 @@ final class AudioRingBuffer {
         playedSinceLook = 0
         lastPlayed = 0
         lastAsked = 0
-        startingOver = true
+        startingOver = afterRest
         os_unfair_lock_unlock(lock)
     }
 

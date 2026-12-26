@@ -93,12 +93,34 @@ final class InputMethodRoutingTests: XCTestCase {
 
     private let kKey: UInt16 = 0x28, returnKey: UInt16 = 0x24, spaceKey: UInt16 = 0x31
 
+    // Gaming mode, where nothing goes to an input method, is what a test run
+    // that was killed can leave behind.
+    override func setUp() {
+        super.setUp()
+        InputCapture.pointerMode = .desktop
+    }
+
     func testWithNoInputMethodSelectedKeysGoToThePC() {
         let rig = Rig()
         rig.selected = false
         rig.press(kKey, "k")
         XCTAssertEqual(rig.toInputMethod, [])
         XCTAssertEqual(rig.toPC.map(\.pressed), [true, false])
+    }
+
+    /// ⌃⌘G in the middle of a word: in gaming mode the keys go past the input
+    /// method, and what was composed was typed after them, or never.
+    /// In a dialog as well, which has no gaming mode for the mouse.
+    func testGoingToGamingModeTypesTheWordFirst() {
+        for dialog in [false, true] {
+            InputCapture.pointerMode = .desktop
+            let rig = Rig()
+            rig.capture.allowsPointerCapture = !dialog
+            rig.compose()
+            InputCapture.pointerMode = .gaming
+            rig.press(kKey, "k")
+            XCTAssertEqual(rig.sent, ["text", "+4b", "-4b"], "dialog \(dialog)")
+        }
     }
 
     func testATypingKeyAndItsReleaseGoToTheInputMethod() {

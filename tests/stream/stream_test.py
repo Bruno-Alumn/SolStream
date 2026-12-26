@@ -787,6 +787,81 @@ def copy_here(text, kind=13):
     assert copied, "Windows did not take the copy"
 
 
+class Copier:
+    """Another program that copies, and is closed or hangs; see copier.py."""
+
+    def __enter__(self):
+        self.program = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).with_name("copier.py"))],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        return self
+
+    def tell(self, step):
+        print(step, file=self.program.stdin, flush=True)
+        assert self.program.stdout.readline().strip() == "ok", f"the copying program failed at {step!r}"
+
+    def __exit__(self, *_):
+        self.program.kill()
+        self.program.wait()
+
+
+def settled(control):
+    """What is on the clipboard, once its number has stopped moving."""
+    look = lambda: control.ask({"cmd": "clipboard"}, "clipboard")
+    now = look()
+    for _ in range(20):
+        time.sleep(0.1)
+        before, now = now, look()
+        if now["seq"] == before["seq"]:
+            break
+    return now
+
+
+def closed_or_hung(control):
+    """The program that copied something is closed, or does not answer."""
+    def look(since=None):
+        ask = {"cmd": "clipboard"} if since is None else {"cmd": "clipboard", "seq": since}
+        return control.ask(ask, "clipboard")
+
+    words = f"copied by a program {time.time()}"
+    with Copier() as program:
+        program.tell(f"promise {words}")
+        first = settled(control)
+        check(first.get("text") == words and "left" not in first, "what a program copies is a copy")
+        program.tell("close")
+        gone = look(first["seq"])
+        check(gone["seq"] != first["seq"] and gone.get("text") == words,
+              "closing it moves the clipboard's number and nothing else")
+        check(gone.get("left") is True, "and the Mac is told that this is no copy")
+        check(look(first["seq"]).get("left") is True, "as often as it asks")
+    with Copier() as program:
+        program.tell(f"copy {words}")
+        again = look(gone["seq"])
+        check(again.get("text") == words and "left" not in again, "the same words copied again are one")
+        program.tell(f"promise {words} and more")
+        program.tell("close")
+        check("left" not in look(again["seq"]), "and so are others, whose program was closed at once")
+
+    with Copier() as program:
+        before = settled(control)
+        program.tell("promise never seen")
+        program.tell("hang")
+        started = time.monotonic()
+        answer = look(before["seq"])
+        took = time.monotonic() - started
+        check(took < 3, f"a program that hangs with its copy does not hold the Mac up ({took:.1f} s)")
+        check(answer.get("ok") is False, "which is told to ask again")
+        program.tell("copy after all")
+        check(settled(control).get("text") == "after all", "and gets what is copied once it answers")
+
+    # Known to the Mac, and new to the host, as after it was started again.
+    with Copier() as program:
+        program.tell("promise not looked at")
+        number = ctypes.windll.user32.GetClipboardSequenceNumber()
+        check(look(number).get("unchanged") is True, "what the Mac has is not sent again")
+        program.tell("close")
+        check(look(number).get("left") is True, "and is known for it once its program is closed")
+
+
 class DevMode(ctypes.Structure):
     _fields_ = [("device", ctypes.c_wchar * 32), ("versions", ctypes.c_ushort * 2),
                 ("size", ctypes.c_ushort), ("extra", ctypes.c_ushort), ("fields", ctypes.c_ulong),
@@ -1075,7 +1150,7 @@ def held_through_silence(stream, log):
     The host keeps it for six seconds, then lets go, and says so once it hears
     the Mac again; after a gap of between five and six, on hearing it.
     """
-    w = 0x57
+    w, e = 0x57, 0x45
 
     def released():
         # tkinter's 2 is a key pressed and 3 one let go of.
@@ -1091,6 +1166,9 @@ def held_through_silence(stream, log):
     for gap, held_until in ((8, 5), (5.4, 5.2)):
         before = stream.lettings_go
         stream.input(8, struct.pack(">HBB", 0x11, 1, 0))
+        if gap > 7:
+            # And the key where R is, held for the E it is on the Mac.
+            stream.input(8, struct.pack(">HBB", 0x13, 1, 0) + "e".encode("utf-16-be"))
         stream.settle("W was never acknowledged")
         time.sleep(0.2)
         silence(held_until)
@@ -1116,6 +1194,19 @@ def held_through_silence(stream, log):
             stream.run(lambda: len(shortcut()) >= 4, 3, f"Ctrl-C never came whole: {shortcut()}")
             check(shortcut() == [("2", "17"), ("2", "67"), ("3", "17"), ("3", "67")],
                   "a shortcut pressed in the silence is one")
+            # That key again, for a Mac that cannot say what it types by now:
+            # R, and its release is not of the E there was.
+            for down in (1, 0):
+                stream.input(8, struct.pack(">HBB", 0x13, down, 0))
+            stream.settle("R was never acknowledged")
+
+            def pressed_again():
+                return [tuple(line.split()[:2]) for line in
+                        log.read_text(encoding="utf-8").splitlines()[seen:]
+                        if line.split()[1:2] in ([str(e)], ["82"])]
+            stream.run(lambda: len(pressed_again()) >= 2, 3, f"R never came whole: {pressed_again()}")
+            check(pressed_again() == [("2", "82"), ("3", "82")],
+                  "a key let go of in the silence is another one after it")
     # Known to be up: a release of its own changes nothing.
     stream.input(8, struct.pack(">HBB", 0x11, 0, 0))
     stream.settle("W's release was never acknowledged")
@@ -1245,6 +1336,7 @@ def test(host_exe, address, token, artifacts, target):
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(back.get("text") == text and back.get("mark") == "",
               "the same words copied on the PC are not the Mac's")
+        closed_or_hung(control)
         data = os.urandom(5000)
         sent = control.ask({"cmd": "upload", "name": "SolStream cafe\u0301 \u1112\u1161\u11ab.bin", "offset": 0,
                             "total": len(data), "data": base64.b64encode(data).decode()},
@@ -1268,11 +1360,17 @@ def test(host_exe, address, token, artifacts, target):
 
         def send_picture(meanwhile=None, **more):
             for offset, part in ((0, png[:half]), (half, png[half:])):
-                if offset and meanwhile:
+                if offset and callable(meanwhile):
+                    meanwhile()
+                elif offset and meanwhile:
                     control.ask({"cmd": "clipboard", "text": meanwhile}, "clipboard")
                 answer = control.ask({"cmd": "clipboardImage", "offset": offset, "total": len(png),
                                       "data": base64.b64encode(part).decode(), **more}, "clipboardImage")
             return answer
+
+        def bitmap(red):
+            return (struct.pack("<IiiHHIIiiII", 40, 64, 64, 1, 32, 0, 0, 0, 0, 0, 0)
+                    + bytes((10, 20, red, 0)) * 64 * 64)
 
         newer = f"copied while the picture came {time.time()}"
         answer = send_picture(meanwhile=newer)
@@ -1280,6 +1378,20 @@ def test(host_exe, address, token, artifacts, target):
         check(answer.get("seq") == 0, "and the Mac is told it is not there")
         back = control.ask({"cmd": "clipboard", "seq": 0}, "clipboard")
         check(back.get("text") == newer, "which stays, and is given to the Mac")
+        for looked_at in (True, False):
+            with Copier() as program:
+                program.tell("promise copied before the picture")
+                if looked_at:
+                    settled(control)
+                answer = send_picture(meanwhile=lambda: program.tell("close"))
+            back = control.ask({"cmd": "clipboard"}, "clipboard")
+            check(answer.get("seq") and back.get("image") and not back.get("text"),
+                  "a program closed meanwhile has copied nothing newer")
+        with Copier() as program:
+            program.tell("picture 40")
+            settled(control)
+            answer = send_picture(meanwhile=lambda: copy_here(bitmap(41), 8))
+            check(answer.get("seq") == 0, "another picture copied meanwhile is newer")
         answer = send_picture()
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(answer.get("done") and not back.get("text"),
@@ -1298,10 +1410,6 @@ def test(host_exe, address, token, artifacts, target):
                 time.sleep(0.2)
                 seq = control.ask({"cmd": "clipboard"}, "clipboard")["seq"]
             raise Failed(f"the picture is not given: {got}")
-
-        def bitmap(red):
-            return (struct.pack("<IiiHHIIiiII", 40, 64, 64, 1, 32, 0, 0, 0, 0, 0, 0)
-                    + bytes((10, 20, red, 0)) * 64 * 64)
 
         seen = []
         for copy in (send_picture, send_picture, lambda: copy_here(bitmap(30), 8),

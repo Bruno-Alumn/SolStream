@@ -2397,6 +2397,10 @@ public final class AgentConnection {
         /// Whether there is nothing at all, rather than something that does
         /// not cross, as files. Nil from a host that does not say.
         public var isEmpty: Bool?
+        /// It is what was there before, and its number moved only as the
+        /// program that copied it was closed. A host from before it could tell
+        /// never says so.
+        public var isLeft = false
     }
 
     /// Sent with everything put on a host's clipboard, kept there beside it,
@@ -2460,7 +2464,8 @@ public final class AgentConnection {
                                                       rtf: message["rtf"] as? String).travelling(),
                                        isOurs: (message["mark"] as? String)
                                            .map { $0 == Self.clipboardMark },
-                                       isEmpty: message["empty"] as? Bool))
+                                       isEmpty: message["empty"] as? Bool,
+                                       isLeft: message["left"] as? Bool ?? false))
         }
     }
 
@@ -2792,6 +2797,8 @@ public final class AgentConnection {
         var offset = 0
         var reads = 0
         var reading = false
+        // The one the PC's part of the file came over, and goes with.
+        weak var carrier: NWConnection?
         func finish(_ path: String?) {
             reader.close()
             completion(path)
@@ -2840,6 +2847,13 @@ public final class AgentConnection {
             watch(number)
         }
         func put(_ chunk: Data, encoded: String) {
+            // Replaced while this chunk was read: to the new one it is out of
+            // order, and the PC says no more than that.
+            if offset == 0 { carrier = connection }
+            guard offset == 0 || connection === carrier else {
+                refused?(Self.connectionLostMidUpload)
+                return finish(nil)
+            }
             send(["cmd": "upload", "name": name, "offset": offset, "total": size,
                   "data": encoded]) { [weak self] result in
                 guard let self else { return finish(nil) }

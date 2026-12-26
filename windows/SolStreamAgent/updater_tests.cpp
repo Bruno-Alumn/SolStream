@@ -39,12 +39,16 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <stdexcept>
+#include <thread>
 #include <cstring>
 
 #include "agent_crypto.h"
 #include "app_icons.h"
 #include "capture_display.h"
 #include "clipboard.h"
+#include "clipboard_look.h"
+#include "crash_report.h"
 #include "display_mode.h"
 #include "display_setup.h"
 #include "transfer.h"
@@ -7162,6 +7166,49 @@ void TestLeftDown() {
 
 /// A key let go of over a window that Windows keeps input from is let go of
 /// again once it is found down, and one that is held is not.
+void TestClipboardLook() {
+    ClipboardLook look;
+    CHECK(look.New(0));
+    CHECK(!look.Left(10, -1, true, 1, 1000));    // a program copied it
+    CHECK(!look.Left(10, 10, true, 1, 1000));
+    CHECK(look.Left(11, 10, false, 1, 9000));    // and was closed
+    CHECK(look.Left(11, 10, false, 1, 9100));    // asked again, or by another Mac
+    CHECK(!look.Left(11, -1, false, 1, 9100));   // by one that has nothing
+    CHECK(look.Left(13, 11, false, 1, 9200));    // it moves in steps
+    CHECK(look.Left(13, 10, false, 1, 9300));
+    CHECK(!look.Left(13, 9, false, 1, 9300));    // something else was there then
+    CHECK(!look.Left(15, 13, true, 1, 9400));    // the same words, copied again
+    CHECK(!look.Left(17, 15, false, 2, 9500));   // others, by a program that owns nothing
+    CHECK(!look.Left(19, 17, false, 2, 9600));   // which copies them again
+    look.Left(21, 19, true, 3, 9700);
+    CHECK(look.New(22) && !look.New(21));
+    look.Forget(22);                             // a password in between
+    CHECK(!look.New(22));
+    CHECK(!look.Left(24, 21, false, 3, 9800));
+    // An owner that was not there yet as it was first looked at.
+    ClipboardLook late;
+    late.Left(5, -1, false, 1, 1000);
+    late.Same(5, true, 1100);
+    CHECK(late.Left(6, 5, false, 1, 1200));
+    // The same words copied again by a program that owns nothing, long after
+    // the first was closed: its number moved with it, or did not.
+    CHECK(!late.Left(8, 6, false, 1, 5000));
+    ClipboardLook eager;
+    eager.Left(5, -1, true, 1, 1000);
+    eager.Same(5, false, 2000);
+    eager.Same(5, false, 3000);
+    CHECK(!eager.Left(7, 5, false, 1, 5000));
+    // Not looked at for long, as while no Mac was here: that may be the owner's.
+    ClipboardLook away;
+    away.Left(5, -1, true, 1, 1000);
+    CHECK(away.Left(6, 5, false, 1, 9000000));
+    // The numbers start again.
+    ClipboardLook round;
+    round.Left(0xFFFFFFFF, -1, true, 1, 1000);
+    CHECK(round.Left(1, 0xFFFFFFFFLL, false, 1, 1100));
+    CHECK(!round.Left(1, 0xFFFFFFFELL, false, 1, 1100));
+}
+
 void TestReleaseDoubts() {
     using media::ReleaseDoubts;
     using media::VirtualKeyOf;
@@ -7665,7 +7712,39 @@ void TestSharedSettingsFolder(const std::wstring& scratch) {
     RemoveTree(ours);
 }
 
+constexpr wchar_t kCrashOnAThread[] = L"--crash-on-a-thread";
+
+/// An exception that nothing catches, on a thread that is not the main one, is
+/// written down as a crash is.
+void TestCrashOnAThread() {
+    wchar_t self[MAX_PATH] = {0};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring line = L"\"" + std::wstring(self) + L"\" " + kCrashOnAThread;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(self, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                        &startup, &process)) {
+        CHECK(!"the test could not start itself");
+        return;
+    }
+    const bool ended = WaitForSingleObject(process.hProcess, 60000) == WAIT_OBJECT_0;
+    if (!ended) {
+        TerminateProcess(process.hProcess, 1);
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    std::string log;
+    CHECK(ended && ReadSmallFile(LocalDataPath(L"solstream.log"), 4096, log));
+    CHECK(log.find("[crash] std::terminate") != std::string::npos);
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && wcscmp(argv[1], kCrashOnAThread) == 0) {
+        InstallCrashReport(false);
+        std::thread([] { throw std::runtime_error("nothing catches this"); }).join();
+        return 0;
+    }
     if (argc != 2) {
         std::fputs("usage: SolStreamUpdaterTests <path to tests/update-vector>\n", stderr);
         return 2;
@@ -7693,6 +7772,7 @@ int wmain(int argc, wchar_t** argv) {
     std::replace(vector.begin(), vector.end(), L'/', L'\\');
 
     TestVersions();
+    TestCrashOnAThread();
     TestAppIds();
     TestIconArtwork();
     TestSystemIcons(scratch);
@@ -7827,6 +7907,7 @@ int wmain(int argc, wchar_t** argv) {
     TestKeyboardHolder();
     TestHeldPlace();
     TestLeftDown();
+    TestClipboardLook();
     TestReleaseDoubts();
     TestResampler();
     TestAudioTree();
