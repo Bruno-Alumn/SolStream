@@ -1129,7 +1129,15 @@ def test(host_exe, address, token, artifacts, target):
     check(refused.get("type") == "error", "it lists no windows without it")
     wrong = stranger.authenticate(os.urandom(16))
     check(wrong.get("ok") is False, "it refuses a wrong token")
+    # Nobody without the token rolls the log away: it keeps two megabytes.
+    for _ in range(200):
+        stranger.socket.sendall(b"x" * 20000 + b"\n")
+        answer = stranger.read()
+        if answer.get("type") != "error":
+            raise Failed(f"a line too long is answered with {answer}")
     stranger.close()
+    said = (artifacts / "host.txt").read_text(errors="replace").count("skipping it")
+    check(0 < said <= 60, f"200 lines too long are {said} in the log")
     time.sleep(1)
 
     control = network_change(address, token, *place_held(address, token))

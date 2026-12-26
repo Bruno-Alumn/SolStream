@@ -99,6 +99,11 @@ jobs:
           path: stream-test
           if-no-files-found: ignore
 
+      - name: Come back after a crash that hangs, and after an installer
+        run: |
+          $version = Get-Content VERSION -TotalCount 1
+          python tests/stream/comes_back_test.py --host-exe "dist\SolStreamSetup-$version.exe"
+
       # The setup, uninstall and host windows, found and used through UI
       # Automation and MSAA as Narrator and NVDA do, and closed while they are
       # being read. It never presses Install; see tests/windows/access_test.py.

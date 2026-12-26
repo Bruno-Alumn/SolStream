@@ -214,6 +214,56 @@ def left_behind(control, first, below, artifacts):
           "the display is back")
 
 
+class ColourInfo(ctypes.Structure):
+    """DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, and in its first five members the
+    header of every such question."""
+    _fields_ = [("type", ctypes.c_int), ("size", ctypes.c_uint), ("adapter", ctypes.c_uint * 2),
+                ("id", ctypes.c_uint), ("flags", ctypes.c_uint), ("encoding", ctypes.c_uint),
+                ("bits", ctypes.c_uint)]
+
+
+def colour_target(name):
+    """The adapter and target of the display called `name`, as Windows' display
+    configuration has them."""
+    user32 = ctypes.windll.user32
+    paths, modes = ctypes.c_uint(), ctypes.c_uint()
+    user32.GetDisplayConfigBufferSizes(2, ctypes.byref(paths), ctypes.byref(modes))
+    path, mode = (ctypes.c_uint * 18 * paths.value)(), (ctypes.c_byte * 64 * modes.value)()
+    check(user32.QueryDisplayConfig(2, ctypes.byref(paths), path, ctypes.byref(modes), mode, None) == 0,
+          "the display configuration is read")
+    for one in path[:paths.value]:
+        source = (ctypes.c_uint * 21)(1, 84, one[0], one[1], one[2])
+        if (user32.DisplayConfigGetDeviceInfo(source) == 0
+                and bytes(source)[20:].decode("utf-16-le").split("\0")[0] == name):
+            return (ctypes.c_uint * 2)(one[5], one[6]), one[7]
+    raise Failed(f"{name} is not in the display configuration")
+
+
+def high_colour(name):
+    """HDR turned on for the display while the host runs is turned off again."""
+    user32 = ctypes.windll.user32
+    adapter, target = colour_target(name)
+
+    def info():
+        colour = ColourInfo(9, ctypes.sizeof(ColourInfo), adapter, target)
+        result = user32.DisplayConfigGetDeviceInfo(ctypes.byref(colour))
+        return colour.flags if result == 0 else None
+
+    print("  advanced colour:", info(), flush=True)
+    if not (info() or 0) & 1:
+        print("  skipped: Windows offers no HDR on it here", flush=True)
+        return
+    for time_round in ("once", "and again"):
+        state = (ctypes.c_uint * 6)(10, 24, adapter[0], adapter[1], target, 1)
+        check(user32.DisplayConfigSetDeviceInfo(state) == 0, f"HDR is turned on, {time_round}")
+        check(info() & 2, "Windows says it is on")
+        deadline = time.monotonic() + 12
+        while info() & 2 and time.monotonic() < deadline:
+            time.sleep(0.3)
+        check(not info() & 2, "and the host turns it off")
+        time.sleep(4)
+
+
 def test(address, token, artifacts):
     control = Control(address, token)
     check(control.authenticate(pushes="title displaysChanged").get("ok"), "pairs")
@@ -246,6 +296,8 @@ def test(address, token, artifacts):
         control.ask({"cmd": "media", "op": "stop"}, "media")
     print("Moved from under a window that does not answer", flush=True)
     left_behind(control, first, below, artifacts)
+    print("HDR", flush=True)
+    high_colour(first["name"])
     print("Made larger", flush=True)
     enlarged(control, address, window, artifacts)
     control.close()

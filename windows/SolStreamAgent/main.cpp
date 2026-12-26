@@ -314,29 +314,47 @@ thread_local std::string t_peer = "an unknown address";
 /// seconds, and the rest counted. Each one used to be written, and a loop of
 /// connects from anywhere on the network rolled the whole log away in
 /// seconds -- what the accept loop's own failure line was already limited for.
-void LogArrival(const char* fmt, ...) {
-    static std::mutex lock;
-    static solstream::LogBudget budget;
-    char line[512];
-    va_list args;
-    va_start(args, fmt);
-    const int written = std::vsnprintf(line, sizeof(line), fmt, args);
-    va_end(args);
-    if (written < 0) {
-        return;
-    }
-    unsigned missed = 0;
-    {
-        std::lock_guard<std::mutex> guard(lock);
-        if (!budget.Spend(GetTickCount64(), missed)) {
+struct LimitedLog {
+    const char* about;
+    std::mutex lock;
+    solstream::LogBudget budget;
+
+    void Write(const char* fmt, va_list args) {
+        char line[512];
+        if (std::vsnprintf(line, sizeof(line), fmt, args) < 0) {
             return;
         }
+        unsigned missed = 0;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (!budget.Spend(GetTickCount64(), missed)) {
+                return;
+            }
+        }
+        if (missed != 0) {
+            Log("[agent] %u lines about %s were left out before this one", missed, about);
+        }
+        Log("%s", line);
     }
-    if (missed != 0) {
-        Log("[agent] %u lines about connections arriving were left out before this one",
-            missed);
-    }
-    Log("%s", line);
+};
+
+void LogArrival(const char* fmt, ...) {
+    static LimitedLog log{"connections arriving", {}, {}};
+    va_list args;
+    va_start(args, fmt);
+    log.Write(fmt, args);
+    va_end(args);
+}
+
+/// The same for what a client is refused, which one that has proved nothing
+/// can bring about as fast as it can send. Counted apart, or it would leave
+/// out who arrived.
+void LogRefusal(const char* fmt, ...) {
+    static LimitedLog log{"refusals", {}, {}};
+    va_list args;
+    va_start(args, fmt);
+    log.Write(fmt, args);
+    va_end(args);
 }
 
 /// The local address a datagram to `peer` would leave from, or empty when
@@ -3559,10 +3577,12 @@ std::atomic<bool> g_displays_said_changed{false};
 
 /// What the displays were at the last look. Watcher thread only.
 solstream::LayoutWatch g_layout_watch;
+solstream::HdrWatch g_hdr_watch;
 
 /// Look at the displays once, and answer the questions they settle: whether
 /// the capture display has to be chosen again, whether the Mac has to be told
-/// they changed, and whether the display chosen is one nobody can see. Watcher
+/// they changed, and whether the display chosen is one nobody can see. And
+/// keep HDR off on SolStream's own. Watcher
 /// thread only, which runs in every host, headless and session 0 included.
 void LookAtDisplays() {
     const std::vector<Display> displays = EnumerateDisplays();
@@ -3580,6 +3600,11 @@ void LookAtDisplays() {
         const bool told = PushFeature(solstream::kPushDisplaysChanged,
                                       "{\"type\":\"displaysChanged\"}");
         Log("[agent] the displays changed%s", told ? "; told the Mac" : "");
+    }
+    std::string hdr;
+    solstream::KeepHdrOff(solstream::VirtualDisplayDevice(), g_hdr_watch, hdr);
+    if (!hdr.empty()) {
+        Log("[display] %s", hdr.c_str());
     }
     g_capture_visibility.invisible = WorkOutCaptureDisplayIsInvisible(
         displays, g_capture_visibility.capture, g_capture_visibility.rescue_to);
@@ -5864,7 +5889,7 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
 #endif  // SOLSTREAM_MEDIA
         }
         ++auth_failures;
-        Log("[agent] rejected a bad auth proof from %s (%d on this connection)",
+        LogRefusal("[agent] rejected a bad auth proof from %s (%d on this connection)",
             t_peer.c_str(), auth_failures);
         return "{\"type\":\"auth\",\"ok\":false,\"message\":\"bad token\"}";
     }
@@ -5875,7 +5900,7 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
     // `channelCrypto` is only negotiated in the v2 branch above.
     if (std::string ignored; FieldString(line, "token", ignored)) {
         ++auth_failures;
-        Log("[agent] refused a cleartext token from %s: this host authenticates with a "
+        LogRefusal("[agent] refused a cleartext token from %s: this host authenticates with a "
             "v2 proof only (%d refusal%s on this connection)",
             t_peer.c_str(), auth_failures, auth_failures == 1 ? "" : "s");
         return "{\"type\":\"auth\",\"ok\":false,\"message\":\"this host needs a "
@@ -5885,7 +5910,7 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
     // shut against the paired Mac, which is the attacker's goal rather than
     // his cost. See kMaxAuthFailures.
     ++auth_failures;
-    Log("[agent] rejected a bad token from %s (%d refusal%s on this connection)",
+    LogRefusal("[agent] rejected a bad token from %s (%d refusal%s on this connection)",
         t_peer.c_str(), auth_failures, auth_failures == 1 ? "" : "s");
     return "{\"type\":\"auth\",\"ok\":false,\"message\":\"bad token\"}";
 }
@@ -7774,7 +7799,7 @@ void ServeClient(SOCKET client) {
             // wrong has to be told so, or the Mac shows a token sheet that never
             // says the token was refused and the person retypes the same thing.
             if (!authenticated && auth_failures >= kMaxAuthFailures) {
-                Log("[agent] dropping the client at %s after %d refused proofs",
+                LogRefusal("[agent] dropping the client at %s after %d refused proofs",
                     t_peer.c_str(), auth_failures);
                 return;
             }
@@ -7814,7 +7839,7 @@ void ServeClient(SOCKET client) {
                 return;
             }
 #endif
-            Log("[agent] request over %zu bytes, skipping it", limit);
+            LogRefusal("[agent] request over %zu bytes, skipping it", limit);
             buffer.clear();
             scanned = 0;
             discarding = true;
@@ -9027,7 +9052,9 @@ int wmain(int argc, wchar_t** argv) {
         if (after_crash != 0) {
             // The copy that crashed still holds the name until it is gone.
             Log("[agent] starting again after a crash of process %lu", after_crash);
-            solstream::WaitForCrashedCopy(after_crash);
+            if (solstream::WaitForCrashedCopy(after_crash)) {
+                Log("[agent] it had stopped answering in its own crash; ended it");
+            }
             std::vector<INPUT> ups = solstream::LetGoOfLeftDown(
                 [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; });
             if (!ups.empty()) {
@@ -9106,6 +9133,20 @@ int wmain(int argc, wchar_t** argv) {
     // comes back -- except a --headless copy, which somebody started by hand
     // and is watching.
     solstream::InstallCrashReport(!headless);
+    // And after an installer that closes whatever uses a file it replaces,
+    // through Windows' Restart Manager: only a program registered like this
+    // is started again, and the logon task runs at logon alone. Crashes are
+    // the line above's, and a restart of the PC the logon task's.
+    if (!headless) {
+        const std::wstring arguments =
+            solstream::RestartArguments(std::vector<std::wstring>(argv + 1, argv + argc));
+        const HRESULT registered = RegisterApplicationRestart(
+            arguments.c_str(), RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT);
+        if (FAILED(registered)) {
+            Log("[agent] Windows will not start SolStream again after an installer closes it "
+                "(0x%08lX)", (unsigned long) registered);
+        }
+    }
 
     // Normal priority, however this copy was started, and before anything that
     // captures, encodes or starts an application: see RaiseToNormalPriority.

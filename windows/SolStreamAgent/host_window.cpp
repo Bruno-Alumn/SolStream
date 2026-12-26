@@ -4307,6 +4307,20 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                 // this on its way out; ending the session never gets there.
                 g_end_session_handler();
             }
+            if (wparam && (lparam & ENDSESSION_CLOSEAPP) && g_mode == WindowMode::Host
+                && !g_job_running) {
+                // An installer waits for this process to be gone, and Windows
+                // does not end it as it does at sign-out. Left running, the
+                // host had given everything up and was in the installer's way
+                // all the same. Started again afterwards: see
+                // RegisterApplicationRestart in main.cpp.
+                g_quitting = true;
+                {
+                    std::lock_guard<std::mutex> lock(g_mutex);
+                    g_closed = true;
+                }
+                DestroyWindow(window);
+            }
             return 0;
 
         case WM_DESTROY:

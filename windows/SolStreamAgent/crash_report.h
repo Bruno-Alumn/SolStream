@@ -27,7 +27,9 @@ void InstallCrashReport(bool restart);
 void DisableCrashRestart();
 
 /// For a copy started by InstallCrashReport: waits up to 15 s for the copy
-/// that crashed to be gone, so its single-instance name is free.
-void WaitForCrashedCopy(unsigned long pid);
+/// that crashed to be gone, so its single-instance name is free. One still
+/// there then hangs in writing its dump, and holds the name and the port for
+/// good: it is ended. True when that was done.
+bool WaitForCrashedCopy(unsigned long pid);
 
 }  // namespace solstream

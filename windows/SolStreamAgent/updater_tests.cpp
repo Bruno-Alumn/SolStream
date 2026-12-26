@@ -5721,6 +5721,30 @@ void TestCaptureDisplayIsStale() {
     CHECK(!CaptureDisplayIsStale(L"", {}, L""));
 }
 
+/// HDR is turned off each time it goes on, and not at every look while it
+/// stays on.
+void TestHdrWatch() {
+    HdrWatch watch;
+    CHECK(!watch.TurnOff(false));
+    CHECK(watch.TurnOff(true));
+    CHECK(!watch.TurnOff(true));   // Windows refused
+    CHECK(!watch.TurnOff(false));
+    CHECK(watch.TurnOff(true));
+    HdrWatch attached;             // on before the host first looked
+    CHECK(attached.TurnOff(true));
+}
+
+/// A host closed by an installer comes back as it was started, in the tray.
+void TestRestartArguments() {
+    CHECK(RestartArguments({}) == L"--background");
+    CHECK(RestartArguments({L"--listen-all", L"--background"}) == L"--listen-all --background");
+    CHECK(RestartArguments({L"--bind", L"10.0.0.2"}) == L"--bind 10.0.0.2 --background");
+    CHECK(RestartArguments({L"--listen-all", L"--background", L"--after-crash", L"4711",
+                            L"--after-crash", L"815"})
+          == L"--listen-all --background");
+    CHECK(RestartArguments({L"--log", L"C:\\a b"}) == L"--log \"C:\\a b\" --background");
+}
+
 /// The Mac is told when the displays have moved, and only then.
 void TestLayoutWatch() {
     const DisplayPlace monitor{L"\\\\.\\DISPLAY1", 0, 0, 2560, 1440};
@@ -7552,6 +7576,8 @@ int wmain(int argc, wchar_t** argv) {
     TestVideoCodecs();
     TestReceiveFailures();
     TestCaptureDisplayIsStale();
+    TestHdrWatch();
+    TestRestartArguments();
     TestLayoutWatch();
     TestRestorePlacement();
     TestWaitForRestore();

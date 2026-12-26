@@ -24,6 +24,8 @@
 #include <functional>
 #include <string>
 
+#include "capture_display.h"
+
 namespace solstream {
 
 /// The canvas SolStream sets up by default: 1800x1169 points at 2x, which is
@@ -79,6 +81,11 @@ bool WaitForVirtualDisplay(int width, int height, int tries);
 /// and turns "Use HDR" off on it if it is on. Nothing else -- it does not
 /// attach, resize, move or rescale it, or touch the driver's settings.
 void CheckVirtualDisplay(std::string& note);
+
+/// Look at "Use HDR" on `gdi_name`, SolStream's attached virtual display, and
+/// turn it off when `watch` says so. What was done, or why it could not be,
+/// goes into `note`; otherwise nothing.
+void KeepHdrOff(const std::wstring& gdi_name, HdrWatch& watch, std::string& note);
 
 /// The scaling SolStream's attached virtual display is at, as a percentage,
 /// when the window should offer Set up for it: not kDefaultScalePercent, and

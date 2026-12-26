@@ -921,6 +921,19 @@ bool TurnHdrOff(const DISPLAYCONFIG_PATH_INFO& path, const AdvancedColorInfo& in
     return true;
 }
 
+bool HdrIsOn(const DISPLAYCONFIG_PATH_INFO& path, AdvancedColorInfo& info) {
+    return GetAdvancedColour(path, info) && (info.flags & 0x2) != 0;
+}
+
+void SayHdrOff(const DISPLAYCONFIG_PATH_INFO& path, const AdvancedColorInfo& info,
+               std::string& note) {
+    std::string error;
+    Add(note, TurnHdrOff(path, info, error)
+                  ? "Turned HDR off on the virtual display, so colours arrive "
+                    "on your Mac the way Windows drew them."
+                  : error);
+}
+
 }  // namespace
 
 std::wstring VirtualDisplayDevice() {
@@ -1185,14 +1198,19 @@ bool ConfigureVirtualDisplay(int width, int height, int scale_percent,
     SetScale(path, scale_percent, note);
 
     AdvancedColorInfo colour{};
-    if (GetAdvancedColour(path, colour) && (colour.flags & 0x2) != 0) {
-        std::string hdr_error;
-        Add(note, TurnHdrOff(path, colour, hdr_error)
-                      ? "Turned HDR off on the virtual display, so colours arrive "
-                        "on your Mac the way Windows drew them."
-                      : hdr_error);
+    if (HdrIsOn(path, colour)) {
+        SayHdrOff(path, colour, note);
     }
     return true;
+}
+
+void KeepHdrOff(const std::wstring& gdi_name, HdrWatch& watch, std::string& note) {
+    DISPLAYCONFIG_PATH_INFO path{};
+    AdvancedColorInfo colour{};
+    const bool on = !gdi_name.empty() && FindPathFor(gdi_name, path) && HdrIsOn(path, colour);
+    if (watch.TurnOff(on)) {
+        SayHdrOff(path, colour, note);
+    }
 }
 
 int VirtualDisplayOffScale() {
@@ -1268,12 +1286,8 @@ void CheckVirtualDisplay(std::string& note) {
     // and left on it is what made streamed content arrive as a black
     // rectangle inside correctly drawn window chrome.
     AdvancedColorInfo colour{};
-    if (GetAdvancedColour(path, colour) && (colour.flags & 0x2) != 0) {
-        std::string hdr_error;
-        Add(note, TurnHdrOff(path, colour, hdr_error)
-                      ? "Turned HDR off on the virtual display, so colours arrive "
-                        "on your Mac the way Windows drew them."
-                      : hdr_error);
+    if (HdrIsOn(path, colour)) {
+        SayHdrOff(path, colour, note);
     }
 }
 
