@@ -1223,6 +1223,52 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(tries, 2, "the change was forgotten")
     }
 
+    /// Awake again, or on another Wi-Fi: the network is back and tried at
+    /// once, and hangs, as the PC is only reached through Tailscale, which
+    /// takes a moment more. Its coming up is tried too.
+    func testAVPNThatFollowsTheNetworkIsTried() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 0.2)
+            connection.close()
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.networkSettles = 0.3
+        let lock = NSLock()
+        var tell: ((Bool) -> Void)?
+        agent.watchPath = { queue, told in
+            lock.withLock { tell = { up in queue.async { told(up) } } }
+            queue.async { told(true) }
+            return {}
+        }
+        connectAndWaitForGreeting(agent)
+        host.stop()
+        agent.host = "127.0.0.2"        // hangs, as in the test above
+        var tries = 0
+        agent.onState = { if case .connecting = $0 { tries += 1 } }
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        wait(5) { tries == 1 && lock.withLock { tell != nil } }
+        wait(0.5) { false }
+        lock.withLock { tell }?(false)
+        lock.withLock { tell }?(true)
+        wait(0.25) { tries > 1 }
+        XCTAssertEqual(tries, 2, "the network that came back was not tried at once")
+        // The VPN's interface, its address and its routes.
+        for _ in 0..<3 {
+            wait(0.05) { false }
+            lock.withLock { tell }?(true)
+        }
+        wait(3) { tries > 2 }
+        XCTAssertEqual(tries, 3, "the VPN was not tried")
+        wait(1) { tries > 3 }
+        XCTAssertEqual(tries, 3, "tried once for each of its changes")
+    }
+
     /// The old try's last word, on its way as it was replaced, is not taken
     /// for the new one's.
     func testAReplacedTryDoesNotEndTheNewOne() throws {

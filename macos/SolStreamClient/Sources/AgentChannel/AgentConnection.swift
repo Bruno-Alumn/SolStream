@@ -1651,11 +1651,8 @@ public final class AgentConnection {
 
     /// Tells, on the queue it is given, whether this Mac has a network: now,
     /// and at every change. Returns how to stop. Replaceable for the tests.
-    var watchPath: (DispatchQueue, @escaping (Bool) -> Void) -> () -> Void = { queue, tell in
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { tell($0.status == .satisfied) }
-        monitor.start(queue: queue)
-        return { monitor.cancel() }
+    var watchPath: (DispatchQueue, @escaping (Bool) -> Void) -> () -> Void = {
+        NetworkWatch.start($0, tell: $1)
     }
 
     /// Come back after a socket we did not close.
