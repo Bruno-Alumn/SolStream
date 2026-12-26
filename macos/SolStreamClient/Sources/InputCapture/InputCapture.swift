@@ -480,7 +480,8 @@ public final class InputCapture {
                            characters: String? = nil, playing: Bool = false) -> Bool {
         if flags.contains(.function), flags.isDisjoint(with: [.command, .control, .option, .shift]) {
             if playing { return false }
-            if let characters, !characters.isEmpty, characters.allSatisfy(\.isASCII) {
+            if let characters, let first = characters.unicodeScalars.first,
+               first.isASCII || first.properties.name?.hasPrefix("LATIN") == true {
                 return ["f", "e", "d"].contains(characters.lowercased())
             }
             return [0x03, 0x0E, 0x02].contains(keyCode)

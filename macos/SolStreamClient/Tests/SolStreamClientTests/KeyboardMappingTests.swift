@@ -89,6 +89,8 @@ final class KeyboardMappingTests: XCTestCase {
             XCTAssertTrue(InputCapture.isReserved(keyCode: code, flags: [.function], characters: letter))
         }
         XCTAssertFalse(InputCapture.isReserved(keyCode: 0x00, flags: [.function], characters: "ф"))
+        // Turkish F has its own Latin letter where US E is.
+        XCTAssertFalse(InputCapture.isReserved(keyCode: 0x0E, flags: [.function], characters: "ğ"))
         // D is a step to the right in a game, whatever rests on 🌐.
         XCTAssertFalse(InputCapture.isReserved(keyCode: 0x02, flags: [.function], characters: "d",
                                                playing: true))
