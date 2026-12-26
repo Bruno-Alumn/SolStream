@@ -157,7 +157,8 @@ class Stream:
         self.first_is_key = None
         self.pongs, self.acknowledged, self.sequence, self.largest = 0, 0, 0, 0
         self.said_goodbye = False
-        self.conditions = 0
+        self.conditions, self.lettings_go = 0, 0
+        self.mute = False   # as if nothing sent arrived, while all of the host's does
         self.last_ping = 0.0
         self.last_frame = 0
         self.pending = []
@@ -207,7 +208,7 @@ class Stream:
                 raise Failed(f"{what} (after {seconds} s: {self.pictures} pictures, "
                              f"{self.decoded} decoded, {len(self.parts)} incomplete, "
                              f"{self.pongs} pongs, input acknowledged to {self.acknowledged})")
-            if now - self.last_ping > 0.1:
+            if not self.mute and now - self.last_ping > 0.1:
                 self.last_ping = now
                 self._packet(bytes([PING]) + struct.pack(">Q", int(now * 1e6)))
                 want_key = 0x01 if self._wants_key() else 0
@@ -231,6 +232,7 @@ class Stream:
                 self.pongs += 1
             elif body[0] == HOST_STAT:
                 self.conditions = body[1]
+                self.lettings_go = int.from_bytes(body[2:4], "big")
                 self.acknowledged = int.from_bytes(body[4:8], "big")
                 self.pending = [e for e in self.pending if e[0] > self.acknowledged]
             elif body[0] == BYE:
@@ -738,6 +740,35 @@ def web_app(control):
                            capture_output=True, check=False)
 
 
+def copy_here(text, kind=13):
+    """Put text on the clipboard as a program on the PC does, or with none, empty it.
+
+    `kind` is the format it is put there as: CF_UNICODETEXT, or the name of one."""
+    user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    kernel.GlobalAlloc.restype = kernel.GlobalLock.restype = ctypes.c_void_p
+    kernel.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel.GlobalLock.argtypes = kernel.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    user.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user.SetClipboardData.restype = ctypes.c_void_p
+    if isinstance(kind, str):
+        kind = user.RegisterClipboardFormatW(kind)
+    data = (text or "").encode("utf-16-le") + b"\0\0"
+    memory = kernel.GlobalAlloc(2, len(data))  # GMEM_MOVEABLE
+    ctypes.memmove(kernel.GlobalLock(memory), data, len(data))
+    kernel.GlobalUnlock(memory)
+    for _ in range(50):
+        if user.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("another program holds the clipboard")
+    user.EmptyClipboard()
+    copied = text is None or user.SetClipboardData(kind, memory)
+    user.CloseClipboard()
+    assert copied, "Windows did not take the copy"
+
+
 class DevMode(ctypes.Structure):
     _fields_ = [("device", ctypes.c_wchar * 32), ("versions", ctypes.c_ushort * 2),
                 ("size", ctypes.c_ushort), ("extra", ctypes.c_ushort), ("fields", ctypes.c_ulong),
@@ -834,6 +865,86 @@ def own_size(address, token):
                 process.kill()
                 control.close()
             time.sleep(1)
+
+
+# An app that does not answer from three seconds on, for six, and again three
+# seconds after: a game loading.
+LOADING = """
+using System; using System.Drawing; using System.Threading; using System.Windows.Forms;
+class Loading : Form {
+    [STAThread] static void Main() {
+        var game = new Loading { Text = "A Game", ClientSize = new Size(500, 300) };
+        var timer = new System.Windows.Forms.Timer { Interval = 3000 };
+        int times = 0;
+        timer.Tick += (s, e) => { timer.Stop(); Thread.Sleep(6000); if (++times < 2) timer.Start(); };
+        game.Shown += (s, e) => timer.Start();
+        Application.Run(game);
+    }
+}
+"""
+
+
+def slow_to_answer(address, token):
+    """A window that does not answer as it is placed goes there once it does."""
+    print("A window that does not answer", flush=True)
+    if not CSC.exists():
+        print("  skipped: nothing here to build one with", flush=True)
+        return
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        source, program = pathlib.Path(folder, "loading.cs"), pathlib.Path(folder, "Loading.exe")
+        source.write_text(LOADING)
+        subprocess.run([str(CSC), "/nologo", "/target:winexe", f"/out:{program}",
+                        "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", str(source)],
+                       check=True)
+        control = Control(address, token)
+        check(control.authenticate().get("ok"), "pairs")
+        process = subprocess.Popen([str(program)])
+
+        def game():
+            return next((w for w in control.ask({"cmd": "windows"}, "windows")["windows"]
+                         if w["title"] == "A Game"), None)
+
+        try:
+            deadline, window = time.monotonic() + 10, None
+            while window is None and time.monotonic() < deadline:
+                window = game()
+                time.sleep(0.2)
+            check(window, "it is listed")
+            time.sleep(3.5)
+            place = {"cmd": "place", "id": window["id"], "x": 60, "y": 70, "w": 640, "h": 400}
+            placed = control.ask(place, "placed")
+            check(placed.get("ok") is False and "try again" in placed.get("message", ""),
+                  f"while it does not answer, that is said: {placed}")
+            # Until it answers, and not placed again: held, it goes there.
+            deadline, locked = time.monotonic() + 15, {}
+            while not locked.get("ok") and time.monotonic() < deadline:
+                locked = control.ask({"cmd": "lock", "on": 1, "id": window["id"]}, "locked")
+            check(locked.get("ok"), f"held once it answers: {locked}")
+            deadline, at = time.monotonic() + 5, None
+            while at != (60, 70, 640, 400) and time.monotonic() < deadline:
+                time.sleep(0.2)
+                now = game()
+                at = (now["x"], now["y"], now["w"], now["h"])
+            check(at == (60, 70, 640, 400), f"and it is where it was asked to be: {at}")
+            # Held there, and moved as it stops answering again. The Mac is
+            # told no, and goes on showing the place it has it at.
+            deadline, placed = time.monotonic() + 8, {"ok": True}
+            moves = 0
+            while placed.get("ok") and time.monotonic() < deadline:
+                was = (60 + moves % 2 * 100, 70, 640, 400)
+                moves += 1
+                x = 60 + moves % 2 * 100
+                placed = control.ask({**place, "x": x}, "placed")
+                time.sleep(0.2)
+            check(placed.get("ok") is False, f"it stops answering again: {placed}")
+            time.sleep(7)
+            now = game()
+            at = (now["x"], now["y"], now["w"], now["h"])
+            check(at == was, f"and it stays where the Mac was last told it is, {was}: {at}")
+        finally:
+            process.kill()
+            control.close()
+        time.sleep(1)
 
 
 TITLED = """
@@ -940,6 +1051,58 @@ def displays_change(address, token):
         time.sleep(4)
 
 
+def held_through_silence(stream, log):
+    """W held while only the Mac's packets are lost.
+
+    The host keeps it for six seconds, then lets go, and says so once it hears
+    the Mac again; after a gap of between five and six, on hearing it.
+    """
+    w = 0x57
+
+    def released():
+        # tkinter's 2 is a key pressed and 3 one let go of.
+        events = [line.split()[0] for line in log.read_text(encoding="utf-8").splitlines()
+                  if line.split()[1:2] == [str(w)]]
+        return bool(events) and events[-1] == "3"
+
+    def silence(seconds):
+        stream.mute = True
+        until = time.monotonic() + seconds
+        stream.run(lambda: time.monotonic() >= until, seconds + 5, "")
+
+    for gap, held_until in ((8, 5), (5.4, 5.2)):
+        before = stream.lettings_go
+        stream.input(8, struct.pack(">HBB", 0x11, 1, 0))
+        stream.settle("W was never acknowledged")
+        time.sleep(0.2)
+        silence(held_until)
+        check(not released(), f"W is still held after {held_until} s of silence")
+        silence(gap - held_until)
+        if gap > 7:
+            check(released(), "and let go of by itself later")
+        check(stream.lettings_go == before, "which it does not say before it hears the Mac")
+        if gap > 7:
+            # Ctrl was held since before the silence, and is not said again.
+            stream.key(0x2E, modifiers=0x02)
+            seen = len(log.read_text(encoding="utf-8").splitlines())
+        stream.mute = False
+        stream.run(lambda: stream.lettings_go == before + 1, 3,
+                   "the host never said that it let go")
+        stream.run(lambda: released(), 3, "W stayed down")
+        check(True, f"heard again after {gap} s, it lets go and says so")
+        if gap > 7:
+            def shortcut():
+                return [tuple(line.split()[:2]) for line in
+                        log.read_text(encoding="utf-8").splitlines()[seen:]
+                        if line.split()[1:2] in (["17"], ["67"])]
+            stream.run(lambda: len(shortcut()) >= 4, 3, f"Ctrl-C never came whole: {shortcut()}")
+            check(shortcut() == [("2", "17"), ("2", "67"), ("3", "17"), ("3", "67")],
+                  "a shortcut pressed in the silence is one")
+    # Known to be up: a release of its own changes nothing.
+    stream.input(8, struct.pack(">HBB", 0x11, 0, 0))
+    stream.settle("W's release was never acknowledged")
+
+
 def test(host_exe, address, token, artifacts, target):
     print("Pairing", flush=True)
     stranger = Control(address, token)
@@ -1033,12 +1196,27 @@ def test(host_exe, address, token, artifacts, target):
         stream.key(0x42)
         expect("and back", "F8")
 
+        print("Held keys, and nothing heard from the Mac", flush=True)
+        held_through_silence(stream, artifacts / "keys.txt")
+
         print("Clipboard and files", flush=True)
         text = f"héllo {time.time()}"
         check(control.ask({"cmd": "clipboard", "text": text}, "clipboard").get("ok"),
               "the clipboard takes text")
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(back.get("text") == text, "and gives the same text back")
+        # Whose copy it is: this one's until anything here copies, the same
+        # words or not.
+        mark = "0123456789abcdef" * 2
+        check(back.get("mark") == "", "a copy sent without a mark has none")
+        control.ask({"cmd": "clipboard", "text": text, "html": f"<b>{text}</b>", "mark": mark}, "clipboard")
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(back.get("mark") == mark and text in back.get("html", ""),
+              "a marked copy gives its mark back beside its formatting")
+        copy_here(text)
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(back.get("text") == text and back.get("mark") == "",
+              "the same words copied on the PC are not the Mac's")
         data = os.urandom(5000)
         sent = control.ask({"cmd": "upload", "name": "SolStream cafe\u0301 \u1112\u1161\u11ab.bin", "offset": 0,
                             "total": len(data), "data": base64.b64encode(data).decode()},
@@ -1048,6 +1226,47 @@ def test(host_exe, address, token, artifacts, target):
         composed = path.stem.startswith("SolStream caf\u00e9 \ud55c")
         path.unlink()
         check(composed, f"under its name as Windows writes it: {path.name!a}")
+
+        def chunk(kind, body):
+            return (struct.pack(">I", len(body)) + kind + body
+                    + struct.pack(">I", zlib.crc32(kind + body)))
+
+        # 64 by 64, of colours that do not compress.
+        png = (b"\x89PNG\r\n\x1a\n"
+               + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + os.urandom(64 * 3) for _ in range(64))))
+               + chunk(b"IEND", b""))
+        half = len(png) // 2
+
+        def send_picture(meanwhile=None, **more):
+            for offset, part in ((0, png[:half]), (half, png[half:])):
+                if offset and meanwhile:
+                    control.ask({"cmd": "clipboard", "text": meanwhile}, "clipboard")
+                answer = control.ask({"cmd": "clipboardImage", "offset": offset, "total": len(png),
+                                      "data": base64.b64encode(part).decode(), **more}, "clipboardImage")
+            return answer
+
+        newer = f"copied while the picture came {time.time()}"
+        answer = send_picture(meanwhile=newer)
+        check(answer.get("done"), "a picture arrives after something newer was copied")
+        check(answer.get("seq") == 0, "and the Mac is told it is not there")
+        back = control.ask({"cmd": "clipboard", "seq": 0}, "clipboard")
+        check(back.get("text") == newer, "which stays, and is given to the Mac")
+        answer = send_picture()
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(answer.get("done") and not back.get("text"),
+              "with nothing newer the picture is on the clipboard")
+        check(back.get("image") and back.get("mark") == "", "without a mark, having been sent none")
+        send_picture(mark=mark)
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(back.get("image") and back.get("mark") == mark, "and with one when it was sent one")
+        copy_here("as files are", kind="SolStream Test")
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(back.get("text") == "" and not back.get("image") and back.get("empty") is False,
+              "something copied on the PC that does not cross is not nothing")
+        copy_here(None)
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(back.get("text") == "" and back.get("empty") is True, "and a clipboard that is emptied is")
 
         print("Asking for video again without having said so", flush=True)
         check("resend" not in stream.answer, "a Mac that does not ask for it is not offered it")
@@ -1114,6 +1333,7 @@ def test(host_exe, address, token, artifacts, target):
     control.close()
     time.sleep(1)
     own_size(address, token)
+    slow_to_answer(address, token)
     titles(address, token)
     displays_change(address, token)
 

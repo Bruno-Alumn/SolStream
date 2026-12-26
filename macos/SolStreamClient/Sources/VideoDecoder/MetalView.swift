@@ -12,7 +12,8 @@ import SolStreamLogging
 /// The drawable is sized to the incoming video rather than the view, so the
 /// picture is drawn pixel for pixel and the layer's `resizeAspect` gravity does the
 /// scaling. That keeps the picture from being cropped or stretched when the
-/// window isn't exactly the stream's size.
+/// window isn't exactly the stream's size. Not when it is a pixel or two off,
+/// though; see `drawnSize`.
 public final class MetalView: NSView {
     private let renderer: PictureRenderer
     private let commandQueue: MTLCommandQueue
@@ -80,6 +81,30 @@ public final class MetalView: NSView {
     /// second, the first time after each update.
     public static func prepare() {
         DispatchQueue.global(qos: .userInitiated).async { _ = PictureRenderer.shared }
+    }
+
+    /// How large to draw a picture in a view of `view` pixels: as it is, for
+    /// the layer to scale, or the view's own size when that is all but the
+    /// same. A window is whole points, two pixels each on a Retina display, so
+    /// a picture 1601 pixels wide is in one of 1602: centred in it, it was half
+    /// a pixel off, and every pixel of its text blended with the next. Three,
+    /// for the point of slack besides in `AppWindow.matchWindow`. Not in a
+    /// smaller view, which would show less of it.
+    static func drawnSize(_ picture: CGSize, in view: CGSize) -> CGSize {
+        let view = CGSize(width: view.width.rounded(), height: view.height.rounded())
+        guard picture.width >= 1, picture.height >= 1,
+              (0...3).contains(view.width - picture.width),
+              (0...3).contains(view.height - picture.height) else { return picture }
+        return view
+    }
+
+    /// This view's size in pixels when a picture of this size is drawn in it
+    /// pixel for pixel, from the top left; nil when it is scaled to fit. What
+    /// the pointer is mapped by, too.
+    public func sizeDrawingUnscaled(_ picture: CGSize) -> CGSize? {
+        let view = convertToBacking(bounds).size
+        let drawn = Self.drawnSize(picture, in: view)
+        return drawn == CGSize(width: view.width.rounded(), height: view.height.rounded()) ? drawn : nil
     }
 
     public override init(frame frameRect: NSRect) {
@@ -268,8 +293,19 @@ public final class MetalView: NSView {
         passedOn = true
     }
 
+    /// Hands a key to the input method; the tests' stand-in for one.
+    lazy var offersKey: (NSEvent) -> Bool = { [weak self] in self?.inputContext?.handleEvent($0) ?? false }
+    /// Set while a conversion key is with the input method: what it writes
+    /// the word as instead.
+    private var converted: String?
+    private var isConverting = false
+
     /// Set while a key is with the input method, when it passes the key on.
     private var passedOn = false
+    /// Set while the input method is told to forget its word.
+    private var isDiscarding = false
+    /// Tells it so; the tests' answers.
+    lazy var forgetsMarkedText: () -> Void = { [weak self] in self?.inputContext?.discardMarkedText() }
 
     // MARK: - The Edit menu
 
@@ -575,7 +611,7 @@ public final class MetalView: NSView {
         let crop = (sourceRect ?? full).intersection(full).integral
         guard crop.width >= 1, crop.height >= 1 else { return }
 
-        let size = CGSize(width: crop.width, height: crop.height)
+        let size = Self.drawnSize(crop.size, in: convertToBacking(bounds).size)
         if size != drawableSize {
             drawableSize = size
             metalLayer.drawableSize = size
@@ -591,7 +627,7 @@ public final class MetalView: NSView {
         }
         guard let drawable = metalLayer.nextDrawable(),
               let commandBuffer = commandQueue.makeCommandBuffer(),
-              renderer.draw(planes, from: (Int(crop.minX), Int(crop.minY)), into: drawable.texture,
+              renderer.draw(planes, part: crop, into: drawable.texture,
                             with: commandBuffer)
         else { return }
         // Not for a covered window: nothing drawn there need ever be shown,
@@ -819,8 +855,32 @@ extension MetalView: NSTextInputClient {
     /// methods below. True if it took the key.
     public func handToInputMethod(_ event: NSEvent) -> Bool {
         passedOn = false
-        let taken = inputContext?.handleEvent(event) ?? false
-        return taken && !passedOn
+        return offersKey(event) && !passedOn
+    }
+
+    /// Offer the input method a key with which it may write the word it is
+    /// composing another way, ⌃K in katakana. True if it did. If not, the word
+    /// is as it was and nothing was typed: a key it has no use for goes on to
+    /// AppKit, which may answer with a command or with text over the word, and
+    /// neither is meant.
+    public func handConversion(_ event: NSEvent) -> Bool {
+        guard !markedText.isEmpty else { return false }
+        passedOn = false
+        converted = markedText
+        isConverting = true
+        let taken = offersKey(event)
+        isConverting = false
+        guard taken, !passedOn, let converted, !converted.isEmpty else { return false }
+        setMarked(converted)
+        return true
+    }
+
+    /// Type what the input method is composing as it stands, with the input
+    /// method told.
+    public func settleComposition() {
+        let text = markedText
+        dropComposition()
+        if !text.isEmpty { onInsertText?(text) }
     }
 
     /// Drop whatever the input method is composing, with the input method
@@ -828,11 +888,17 @@ extension MetalView: NSTextInputClient {
     /// would hold every key there when it comes back.
     public func dropComposition() {
         guard !markedText.isEmpty else { return }
-        inputContext?.discardMarkedText()
+        // An input method that answers by typing the word is not heard: it is
+        // dropped, or typed once already by `settleComposition`.
+        isDiscarding = true
+        forgetsMarkedText()
+        isDiscarding = false
         setMarked("")
     }
 
     public func insertText(_ string: Any, replacementRange: NSRange) {
+        guard !isDiscarding else { return }
+        guard !isConverting else { return passedOn = true }
         let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
         setMarked("")
         guard !text.isEmpty else { return }
@@ -843,13 +909,14 @@ extension MetalView: NSTextInputClient {
     /// the PC until it does; the window shows it meanwhile (`onMarkedText`).
     public func setMarkedText(_ string: Any, selectedRange: NSRange,
                               replacementRange: NSRange) {
-        setMarked((string as? NSAttributedString)?.string ?? (string as? String) ?? "")
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        if isConverting { converted = text } else { setMarked(text) }
     }
 
     public func unmarkText() {
         // Settling is the input method's to do, with insertText; this only
         // forgets what was being composed.
-        setMarked("")
+        if isConverting { converted = nil } else { setMarked("") }
     }
 
     private func setMarked(_ text: String) {

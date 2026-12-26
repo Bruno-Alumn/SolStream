@@ -57,7 +57,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// the marker to another application -- or, matching nothing, lifted the
     /// one-open-at-a-time guard with it.
     private var isBusy = false
-    private var busyKey: String?
+    private(set) var busyKey: String?
     private var iconCache: [String: CGImage] = [:]
     private var requestedIcons: Set<String> = []
     /// Set by the owner so rows can ask the host for their icon.
@@ -332,17 +332,21 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         //
         // A launch already under way owns the list — the row is showing its
         // progress and the window it is waiting for is about to appear, which
-        // would rebuild the list out from under it. A list that has shown
-        // nothing yet is filled all the same: it took over an open from the one
-        // before it, and was empty until that ended.
-        guard !isBusy || !hasPresented else { return }
+        // would rebuild the list out from under it. A list with nothing in
+        // it, or not that row, is filled all the same: it took over an open
+        // from the one before it, and the PC may answer it in parts.
+        guard !isBusy || allRows.isEmpty
+                || busyKey.map({ key in !allRows.contains { $0.key == key } }) == true
+        else { return }
         // And nobody asked for this refresh, so it must not move the selection.
         // applyFilter drops it back to the first row, which is right when the
         // person is typing and wrong when something opened Notepad on the PC
         // while they were arrowing down the list.
         let keepKey = tableView.selectedRow >= 0 && tableView.selectedRow < rows.count
             ? rows[tableView.selectedRow].key : nil
-
+        // Nor put one where there was none: an open whose row is not here has
+        // none, and Return after it failed opened the first app there was.
+        let hadNone = keepKey == nil && !rows.isEmpty
         var built: [Row] = windows.map {
             // Only the exception is noted, quietly: an application that draws
             // its own window buttons, which therefore arrive inside the stream.
@@ -367,10 +371,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // the lists -- which follows a failed open -- would otherwise put the
         // counts over the reason a moment after it appeared.
         if !showsFailure, !isBusy {
-            statusLabel.stringValue = (note.map { $0 + "\n" } ?? "")
-                + "\(windows.count) window\(windows.count == 1 ? "" : "s") open"
-                + " · \(apps.count) app\(apps.count == 1 ? "" : "s")"
-            statusLabel.textColor = DS.textMuted
+            sayCounts()
         }
         // Where somebody had scrolled to, they still are: the PC's windows
         // coming, going and changing their titles refresh the list every few
@@ -383,6 +384,19 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if let keepKey, let again = rows.firstIndex(where: { $0.key == keepKey }) {
             tableView.selectRowIndexes(IndexSet(integer: again), byExtendingSelection: false)
             if sawSelection { tableView.scrollRowToVisible(again) }
+        } else if hadNone {
+            tableView.deselectAll(nil)
+        }
+        if isBusy {
+            // The row being opened, not the first: that one looked like it,
+            // and was what Return opened once this had failed. When it is not
+            // here, the one somebody has moved to since, or nothing.
+            if let opened = rows.firstIndex(where: { $0.key == busyKey }) {
+                tableView.selectRowIndexes(IndexSet(integer: opened), byExtendingSelection: false)
+                tableView.scrollRowToVisible(opened)
+            } else if !rows.contains(where: { $0.key == keepKey }) {
+                tableView.deselectAll(nil)
+            }
         }
         if !sawSelection, let clip, let origin {
             tableView.tile()    // to the height of the new list, or its end is not known
@@ -390,6 +404,15 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             tableView.enclosingScrollView?.reflectScrolledClipView(clip)
             refreshHover()
         }
+    }
+
+    private func sayCounts() {
+        let windows = allRows.filter(\.isRunning).count, apps = allRows.count - windows
+        let said = [note, told].compactMap { $0 }.joined(separator: " ")
+        statusLabel.stringValue = (said.isEmpty ? "" : said + "\n")
+            + "\(windows) window\(windows == 1 ? "" : "s") open"
+            + " · \(apps) app\(apps == 1 ? "" : "s")"
+        statusLabel.textColor = DS.textMuted
     }
 
     /// Select the row `choice` opens, so an open asked for from outside --
@@ -434,6 +457,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// opened from it: a stream whose app had gone on the PC -- crashed,
     /// started itself again, lost to a restart -- went back here without a word.
     private var note: String?
+    /// The last thing `tell` said, after it.
+    private var told: String?
 
     func note(_ text: String) {
         note = text
@@ -445,6 +470,21 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// The failure on the status line is the connection's, and goes when the
     /// connection comes back; one from an open stays until somebody acts.
     private var failureIsConnection = false
+
+    enum Failure { case connection, open }
+    var failureShown: Failure? {
+        showsFailure ? (failureIsConnection ? .connection : .open) : nil
+    }
+
+    /// Something said over the counts at once, not at the next refresh of
+    /// the list, which can be a long time coming.
+    func tell(_ text: String) {
+        told = text
+        MainActor.assumeIsolated { _ = statusVoice.say(text) }
+        // Nor over what is being waited for; the counts that follow say it.
+        guard hasPresented, !showsFailure, !isBusy, spinner.isHidden else { return }
+        sayCounts()
+    }
 
     func showFailure(_ message: String, isConnection: Bool = false) {
         showsFailure = true
@@ -493,9 +533,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// A launch is slow — a cold start is many seconds — so the row grows a
     /// progress line in place rather than a modal taking the window over. The
     /// list stays interactive; nothing about it moves.
-    func showBusy(_ message: String) {
+    /// - Parameter key: the row, for a list that takes the open over from the
+    ///   one before it and has no rows yet; the selected one otherwise.
+    func showBusy(_ message: String, key: String? = nil) {
         showsFailure = false
         note = nil
+        told = nil
         setSpinning(true)
         openingText = message
         statusLabel.textColor = DS.textMuted
@@ -506,7 +549,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // selection may have moved in between: the row is the first one's.
         if !isBusy {
             let selected = tableView.selectedRow
-            busyKey = selected >= 0 && selected < rows.count ? rows[selected].key : nil
+            busyKey = key ?? (selected >= 0 && selected < rows.count ? rows[selected].key : nil)
         }
         isBusy = true
         reloadRows(withKey: busyKey)
@@ -753,7 +796,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private func moveSelection(by delta: Int) {
         guard !rows.isEmpty else { return }
         let current = tableView.selectedRow
-        let next = min(max((current < 0 ? 0 : current) + delta, 0), rows.count - 1)
+        // With nothing selected, the first: ↓ went past it to the second.
+        let next = current < 0 ? 0 : min(max(current + delta, 0), rows.count - 1)
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
     }

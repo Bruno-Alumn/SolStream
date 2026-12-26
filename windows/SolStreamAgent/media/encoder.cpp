@@ -136,6 +136,12 @@ struct SurfaceLease : public IMFAsyncCallback {
 /// it holds, as before, is the lesser fault.
 constexpr int kStarvedFrames = 60;
 
+/// How many frames in a row the video processor may fail to convert before
+/// that is the encoder's failure. Each was only dropped, and none reached the
+/// encoder, so nothing was waited for either: the picture stood still for as
+/// long as the session lasted.
+constexpr int kUnconvertedFrames = 20;
+
 /// How long an encoder being shut down has to finish the pictures it was given.
 /// It holds one or two, a few milliseconds each; one that takes longer than
 /// this is stuck, and a stop or a resize must not wait on it.
@@ -229,6 +235,7 @@ struct Encoder::Impl {
     /// Capture-thread only: frames in a row that found no texture free, and
     /// whether the encoder's releases are no longer waited for.
     int starved = 0;
+    int unconverted = 0;   // in a row; capture thread, as `starved` is
     bool untracked = false;
 
     ID3D11Texture2D* sourceTexture = nullptr;   ///< weak, only for cache identity
@@ -1520,6 +1527,7 @@ void Encoder::Close() {
     }
     s.nextSlot = 0;
     s.starved = 0;
+    s.unconverted = 0;
     s.untracked = false;
     Release(s.processor);
     Release(s.enumerator);
@@ -1572,8 +1580,14 @@ bool Encoder::Submit(ID3D11Texture2D* bgra, UINT srcWidth, UINT srcHeight,
         if (!s.Convert(bgra, srcWidth, srcHeight, slot)) {
             s.FreeSlot(slot);
             s.dropped.fetch_add(1);
+            if (++s.unconverted == kUnconvertedFrames) {
+                Log("[media] %d pictures in a row could not be converted for the encoder",
+                    kUnconvertedFrames);
+                s.failed.store(true);
+            }
             return false;
         }
+        s.unconverted = 0;
     }
 
     std::lock_guard<std::mutex> guard(s.lock);

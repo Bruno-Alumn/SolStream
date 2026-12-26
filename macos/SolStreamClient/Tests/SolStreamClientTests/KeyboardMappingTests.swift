@@ -547,6 +547,109 @@ final class KeyboardMappingTests: XCTestCase {
         XCTAssertEqual(wire.packets.map(\.pressed), [true])
     }
 
+    // MARK: - A PC that let go of everything after a silence
+
+    /// The same session, so W and ⇧ are pressed again and let go of as ever.
+    func testWhatIsHeldIsPressedAgainOnAPCThatLetGo() {
+        let wire = Wire()
+        let shift = NSEvent.ModifierFlags(rawValue: shiftFlag | leftShiftBit)
+        wire.capture.modifierFlagsNow = { shift }
+        wire.capture.isKeyPhysicallyDown = { [wKey] in $0 == wKey }
+        var now: TimeInterval = 100
+        wire.capture.now = { now }
+        wire.send(.keyDown, keyCode: wKey, deviceFlags: shift.rawValue)
+        now += 4
+        wire.send(.keyDown, keyCode: wKey, deviceFlags: shift.rawValue)    // macOS repeating it
+        now += 1
+        wire.capture.hostLetGo()
+        XCTAssertEqual(wire.packets.map(\.code), [0xA0, 0x57, 0x57, 0xA0, 0x57])
+        XCTAssertEqual(wire.packets.map(\.pressed), [true, true, true, true, true])
+        wire.send(.keyUp, keyCode: wKey, deviceFlags: shift.rawValue)
+        wire.send(.flagsChanged, keyCode: 0x38, deviceFlags: 0)
+        XCTAssertEqual(wire.packets.suffix(2).map(\.code), [0x57, 0xA0])
+        XCTAssertEqual(wire.packets.suffix(2).map(\.pressed), [false, false])
+    }
+
+    /// Its press may have arrived after the PC let go: a key the hand has let
+    /// go of unseen is let go of there, once.
+    func testAKeyNoLongerHeldIsLetGoOfOnAPCThatLetGo() {
+        let wire = Wire()
+        wire.capture.modifierFlagsNow = { [] }
+        var down = true
+        wire.capture.isKeyPhysicallyDown = { _ in down }
+        wire.send(.keyDown, keyCode: wKey, deviceFlags: shiftFlag | leftShiftBit)
+        down = false
+        wire.capture.hostLetGo()
+        XCTAssertEqual(wire.packets.map(\.code), [0xA0, 0x57, 0xA0, 0x57])
+        XCTAssertEqual(wire.packets.map(\.pressed), [true, true, false, false])
+        wire.capture.hostLetGo()
+        XCTAssertEqual(wire.packets.count, 4, "nothing is held any more")
+    }
+
+    /// ⌘V as the stream comes back: its press is still on its way to the PC,
+    /// and pressed again it pasted twice. Its modifiers are never too many.
+    func testAKeyPressedJustNowIsNotPressedTwice() {
+        let wire = Wire()
+        let command = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x8)
+        wire.capture.modifierFlagsNow = { command }
+        wire.capture.isKeyPhysicallyDown = { _ in true }
+        var now: TimeInterval = 100
+        wire.capture.now = { now }
+        wire.send(.keyDown, keyCode: 0x09, deviceFlags: command.rawValue)
+        let before = wire.packets.count
+        now += 0.2
+        XCTAssertLessThan(InputCapture.carriedFor, TimeInterval(MediaClient.owedNanos) / 1e9)
+        wire.capture.hostLetGo()
+        XCTAssertEqual(wire.packets.dropFirst(before).map(\.code), [0xA2])
+        wire.send(.keyUp, keyCode: 0x09, deviceFlags: command.rawValue)
+        XCTAssertEqual(wire.packets.last?.code, 0x56)
+        XCTAssertEqual(wire.packets.last?.pressed, false, "its release goes as ever")
+    }
+
+    /// D held by a macro never shows on the keyboard, and stays held.
+    func testAKeyHeldBySoftwareIsPressedAgainOnAPCThatLetGo() {
+        let wire = Wire()
+        wire.capture.modifierFlagsNow = { [] }
+        wire.capture.isKeyPhysicallyDown = { [wKey] in $0 == wKey }
+        var now: TimeInterval = 100
+        wire.capture.now = { now }
+        wire.send(.keyDown, keyCode: wKey, deviceFlags: 0)
+        wire.send(.keyDown, keyCode: 0x02, deviceFlags: 0)
+        now += 10
+        wire.capture.hostLetGo()
+        XCTAssertEqual(Set(wire.packets.suffix(2).map(\.code)), [0x57, 0x44])
+        XCTAssertEqual(wire.packets.map(\.pressed), [true, true, true, true])
+    }
+
+    /// ⌃ and ⌘ are one key there, and Alt pressed for nothing is no tap; nor
+    /// are Ctrl and Shift, which would switch the keyboard's layout.
+    func testModifiersPressedAgainOnAPCThatLetGo() {
+        for (flags, codes) in [
+            (NSEvent.ModifierFlags([.control, .command]).rawValue | 0x1 | 0x8, [0xA2]),
+            (NSEvent.ModifierFlags.option.rawValue | 0x20, [0xA4, 0xE8, 0xE8]),
+            (NSEvent.ModifierFlags([.control, .shift]).rawValue | 0x1 | 0x2, [0xA0, 0xA2, 0xE8, 0xE8]),
+        ] as [(UInt, [UInt16])] {
+            let wire = Wire()
+            wire.capture.modifierFlagsNow = { NSEvent.ModifierFlags(rawValue: flags) }
+            wire.send(.flagsChanged, keyCode: 0x3A, deviceFlags: flags)
+            let before = wire.packets.count
+            wire.capture.hostLetGo()
+            XCTAssertEqual(wire.packets.dropFirst(before).map(\.code), codes)
+            XCTAssertEqual(wire.packets.dropFirst(before).first?.pressed, true)
+        }
+    }
+
+    func testAPCThatLetGoIsPressedNothingOnAKeyboardThatNeverAnswered() {
+        let wire = Wire()
+        wire.capture.modifierFlagsNow = { [] }
+        var down = false
+        wire.capture.isKeyPhysicallyDown = { _ in down }
+        wire.send(.keyDown, keyCode: wKey, deviceFlags: 0)
+        down = true
+        wire.capture.hostLetGo()
+        XCTAssertEqual(wire.packets.map(\.pressed), [true])
+    }
+
     // MARK: - Caps Lock, to a host that predates scan codes
 
     /// Caps Lock is a toggle on Windows, so each change on the Mac is one

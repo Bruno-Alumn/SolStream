@@ -207,9 +207,37 @@ final class StreamWindowPlaceTests: XCTestCase {
 
     /// The PC's app takes another size than asked, as one at its sign-in.
     private func fit(width: CGFloat, height: CGFloat) {
-        window.matchWindow(to: CGRect(x: 0, y: 0, width: width, height: height), scale: 1,
+        // At the screen's own scale: enlarged, a point is let be.
+        let scale = AppWindow.pixelsPerPoint(
+            backing: (window.window?.screen ?? NSScreen.main)?.backingScaleFactor ?? 1, isVirtual: true)
+        window.matchWindow(to: CGRect(x: 0, y: 0, width: width * scale, height: height * scale), scale: scale,
                            room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
         settle()
+    }
+
+    /// A point too large is left; a point too small would blur the picture.
+    func testAWindowAPointTooSmallGrowsToItsPicture() {
+        restore()
+        fit(width: 700, height: 500)
+        let content = { self.window.window?.contentView?.bounds.size }
+        fit(width: 699, height: 499)
+        XCTAssertEqual(content(), CGSize(width: 700, height: 500))
+        fit(width: 701, height: 500)
+        XCTAssertEqual(content(), CGSize(width: 701, height: 500))
+    }
+
+    /// The PC's screen is made the size of the one the app is shown on, not of
+    /// the one the app list happened to be on.
+    func testTheScreenAKeptPlaceIsOn() {
+        let laptop = NSRect(x: 0, y: 0, width: 1512, height: 944)
+        let desk = NSRect(x: 1512, y: 0, width: 2560, height: 1415)
+        func place(_ x: CGFloat) -> StreamPlaces.Place {
+            .init(corner: CGPoint(x: x, y: 900), size: CGSize(width: 800, height: 600))
+        }
+        XCTAssertEqual(StreamPlaces.screen(of: place(100), among: [laptop, desk]), 0)
+        XCTAssertEqual(StreamPlaces.screen(of: place(1300), among: [laptop, desk]), 1)
+        XCTAssertNil(StreamPlaces.screen(of: place(1600), among: [laptop]), "unplugged since")
+        XCTAssertNil(StreamPlaces.screen(of: place(100), among: []))
     }
 
     func testItOpensWhereItWasPut() {

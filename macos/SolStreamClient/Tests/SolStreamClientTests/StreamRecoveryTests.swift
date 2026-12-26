@@ -1,4 +1,5 @@
 import XCTest
+@testable import AgentChannel
 import MediaSession
 @testable import SolStreamClient
 
@@ -17,6 +18,40 @@ final class StreamRecoveryTests: XCTestCase {
         XCTAssertEqual(restarts.count, 5, "a refused restart is not counted")
         // Two minutes after the first, there is room again.
         XCTAssertFalse(AppDelegate.restartsExhausted(&restarts, now: start + 121))
+    }
+
+    /// Disconnect pressed as the stream was being stopped to restart it: the
+    /// PC is let go of before the restart gets to ask it for a new one. That
+    /// restart went on counting as under way, and no later stream could be
+    /// restarted until SolStream was opened again.
+    @MainActor
+    func testLeavingThePCDuringARestartEndsIt() throws {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        func startStreaming() -> AppWindow {
+            let agent = AgentConnection(host: "::1", port: 9)
+            app.agent = agent
+            app.mediaRequest = .init()
+            app.streamConfig = StreamConfig(audio: false)
+            app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver",
+                                              x: 0, y: 0, width: 3600, height: 2338,
+                                              isPrimary: true, isCaptured: true)
+            let window = AppWindow.unshown(agent: agent)
+            app.appWindows = [window]
+            return window
+        }
+        try autoreleasepool {
+            _ = startStreaming()
+            app.recoverMedia(host: "::1", agent: try XCTUnwrap(app.agent))
+            XCTAssertTrue(app.recoveringMedia)
+            app.leaveHost()
+            XCTAssertNil(app.agent)
+        }
+        let end = Date().addingTimeInterval(5)
+        while app.recoveringMedia, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertFalse(app.recoveringMedia, "the next stream could not be restarted")
     }
 
     /// While the PC stays away the card says why, in the channel's words -- not
@@ -71,5 +106,33 @@ final class StreamRecoveryTests: XCTestCase {
         XCTAssertTrue(StreamSession.startFailureText(.socket, host: "x").contains("quit and reopen"))
         XCTAssertTrue(StreamSession.startFailureText(.noRoute, host: "x").contains("network"))
         XCTAssertTrue(StreamSession.startFailureText(nil, host: "x").contains("Try Again"))
+    }
+
+    /// HEVC chosen on a Mac that cannot decode it: asked for again as it was,
+    /// each restart failed as the last had. Not for one that showed a picture,
+    /// or whose keyframes the network lost.
+    /// What that is decided on: the keyframes the decoder was given, and no
+    /// other pictures.
+    func testKeyframesGivenToTheDecoderAreCounted() {
+        let session = AppWindow.unshownSession()
+        XCTAssertEqual(session.keyframesTried, 0)
+        func give(isIdr: Bool, until count: UInt64) {
+            session.enqueueVideo(Data([0, 0, 0, 1, 0x40, 0x01, 0x0C]), isIdr: isIdr)
+            // One at a time: a keyframe takes the place of what waits before it.
+            let end = Date().addingTimeInterval(5)
+            while session.keyframesTried < count, Date() < end { usleep(1000) }
+        }
+        give(isIdr: true, until: 1)
+        give(isIdr: false, until: 1)
+        give(isIdr: true, until: 2)
+        XCTAssertEqual(session.keyframesTried, 2)
+    }
+
+    func testAStreamThisMacCannotDecodeIsAskedForInH264() {
+        XCTAssertTrue(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 2, decoded: 0))
+        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 2, decoded: 1))
+        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 1, decoded: 0))
+        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 0, decoded: 0))
+        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .h264, keyframes: 2, decoded: 0))
     }
 }

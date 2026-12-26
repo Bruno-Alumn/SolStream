@@ -128,6 +128,31 @@ final class MediaClientResendTests: XCTestCase {
         return (client, seen)
     }
 
+    /// Said ten times a second, and once a time it is news.
+    func testThePCLettingGoIsToldOnce() throws {
+        let host = try Host()
+        let (client, _) = open(host, resendsVideo: false)
+        defer { client.stop() }
+        XCTAssertTrue(host.listen(5) { host.keyframesAsked == 1 })
+        let told = Told()
+        client.onHostLetGo = { told.add() }
+        func report(_ count: UInt8) {
+            host.send(Data([SMT.typeHostStat, 0, 0, count]) + Data(count: 12))
+        }
+        for count in [0, 1, 1, 0, 1] as [UInt8] { report(count) }
+        XCTAssertFalse(host.listen(0.3) { told.count > 1 })
+        XCTAssertEqual(told.count, 1)
+        report(2)
+        XCTAssertTrue(host.listen(5) { told.count == 2 })
+    }
+
+    private final class Told {
+        private let lock = NSLock()
+        private var times = 0
+        func add() { lock.lock(); times += 1; lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return times }
+    }
+
     func testTheClientAsksForWhatWasLostAndGoesOn() throws {
         let host = try Host()
         let (client, seen) = open(host, resendsVideo: true)

@@ -218,7 +218,7 @@ public final class AgentConnection {
 
     /// The address dialled. Written on `queue`, when a lost PC is looked for at
     /// another; see `look(at:)`.
-    private var host: String {
+    var host: String {
         get { hostLock.lock(); defer { hostLock.unlock() }; return dialled }
         set { hostLock.lock(); dialled = newValue; hostLock.unlock() }
     }
@@ -497,6 +497,8 @@ public final class AgentConnection {
     /// Whether this socket reached `.ready`: once it has, the host was
     /// reached, and a failure is a drop rather than a reason it can't be.
     private var socketWasReady = false
+    /// When the last socket set off, in uptime.
+    private var dialledAt: TimeInterval = 0
     /// The greeting asked for a token this Mac does not have, and the
     /// question is with the user. A token supplied at any other time --
     /// from a second sheet, after the connection authenticated, before a new
@@ -530,6 +532,9 @@ public final class AgentConnection {
     /// it there: a token typed after that and refused as well was typed
     /// wrong, even if it is the same one.
     private var refusedStoredToken: String?
+    /// The token this address's own PC refused, until it takes another: most
+    /// likely it has been paired again. See `TokenStore.retire`.
+    private var refusedOwnToken: String?
 
     /// Whether what answers calls itself something other than the PC paired
     /// at this address: its router has given the address to another PC, most
@@ -539,6 +544,23 @@ public final class AgentConnection {
         guard let greetedName, let paired = TokenStore.name(for: host) else { return false }
         return paired.caseInsensitiveCompare(greetedName) != .orderedSame
     }
+    /// Prove the token this Mac holds for the PC's name at another address,
+    /// this address's own having been `refused`. On `queue`.
+    /// - Returns: whether the proof is on its way. What is held stays held
+    ///   then: its reply lets it go.
+    private func triesTokenByName(after refused: String) -> Bool {
+        guard let greetedName,
+              let byName = TokenStore.token(forPCNamed: greetedName, besides: refused),
+              byName != refusedNameToken else { return false }
+        Log.info("[agent] trying the token paired with \(greetedName) at another address")
+        token = byName
+        nameToken = byName
+        if authenticate(with: byName) { return true }
+        token = nil
+        nameToken = nil
+        return false
+    }
+
     /// The PC a token is asked for: the one that answered, when that is not
     /// the one paired here -- the token to type is on its window.
     private var askedName: String {
@@ -553,6 +575,7 @@ public final class AgentConnection {
     }
 
     public static func rememberToken(_ token: String, for host: String) {
+        TokenStore.wanted(token)
         TokenStore.set(token, for: host)
     }
 
@@ -598,6 +621,7 @@ public final class AgentConnection {
                     Log.info("[agent] keeping the token typed for \(self.host) for the "
                              + "next greeting")
                     self.token = trimmed
+                    TokenStore.wanted(trimmed)
                     // And that greeting now, not after a backoff of up to half
                     // a minute while the person who typed it watches a spinner.
                     // The reconnect already due finds this socket and stands down.
@@ -626,6 +650,7 @@ public final class AgentConnection {
                 return
             }
             self.token = trimmed
+            TokenStore.wanted(trimmed)
             // The other failure that is not the host's fault: the socket went
             // while the sheet was open. `authenticate` says false to that too,
             // and calling it impersonation would be just as wrong. Whatever
@@ -1157,12 +1182,7 @@ public final class AgentConnection {
                 case .waiting, .failed: break
                 default: return
                 }
-                // Silenced first: its last states are about a socket that is
-                // no longer this object's, and `.failed` would nil the new one.
-                stale.stateUpdateHandler = nil
-                stale.cancel()
-                self.connection = nil
-                self.failPending(AgentError.disconnected)
+                self.letGo(of: stale)
             }
             Log.info("[agent] trying \(self.host) again")
             self.openConnection()
@@ -1371,6 +1391,7 @@ public final class AgentConnection {
         silentBeats = 0
         unviableSince = nil
         socketWasReady = false
+        dialledAt = ProcessInfo.processInfo.systemUptime
         awaitingToken = false
         buffer.removeAll()
         authInFlight = false
@@ -1491,6 +1512,9 @@ public final class AgentConnection {
                 self.stopHeartbeat()
                 self.scheduleReconnect()
             case .waiting(let error):
+                // One queued as the socket was replaced still comes, and gave
+                // up the one that took its place.
+                guard self.connection === connection else { return }
                 self.connectionDidWait(error)
             case .cancelled:
                 self.report(.disconnected)
@@ -1578,26 +1602,69 @@ public final class AgentConnection {
     /// the host is wanted and away, and ended by a socket that is up.
     ///
     /// - Parameter lost: the path is known to have gone, so a network there
-    ///   now is one that came back. Otherwise it has to be seen to go first:
-    ///   a watch says what there is as it starts, and every failure of a PC
-    ///   that is merely off would call its own backoff off.
+    ///   now is one that came back. Otherwise it has to be seen to go or to
+    ///   change first: a watch says what there is as it starts, and every
+    ///   failure of a PC that is merely off would call its own backoff off.
     private func reconnectWhenThePathReturns(lost: Bool) {
         if !lost, stopPathWatch != nil { return }
         stopPathWatch?()
         pathWatches += 1
         let watch = pathWatches
-        var wasLost = lost
+        var wasLost = lost, isFirst = true, changes = 0
         stopPathWatch = watchPath(queue) { [weak self] satisfied in
             guard let self, self.stopPathWatch != nil, self.pathWatches == watch else { return }
+            changes += 1
             guard satisfied else { return wasLost = true }
-            guard wasLost else { return }
-            wasLost = false
-            guard self.wantsConnection, self.connection == nil, self.reconnectPending else { return }
-            Log.info("[agent] the network is back; trying \(self.host) now")
-            self.reconnectGeneration += 1
-            self.reconnectPending = false
-            self.openConnection()
+            let saysWhatThereIs = isFirst && !wasLost
+            isFirst = false
+            if wasLost {
+                wasLost = false
+                self.tryNow("the network is back")
+            } else if !saysWhatThereIs {
+                // There all along but another one now: Ethernet plugged in, a
+                // VPN up, another Wi-Fi. Those come as several changes at
+                // once, of which the first may not reach the PC yet.
+                let change = changes
+                self.queue.asyncAfter(deadline: .now() + self.networkSettles) { [weak self] in
+                    guard let self, self.stopPathWatch != nil, self.pathWatches == watch,
+                          changes == change else { return }
+                    self.tryNow("the network changed")
+                }
+            }
         }
+    }
+
+    /// How long a changed network is left before it is tried.
+    var networkSettles: TimeInterval = 1
+
+    /// Forget a connection that never came up, for another to take its place.
+    private func letGo(of stale: NWConnection) {
+        // Silenced first: its last states are about a socket that is no
+        // longer this object's, and `.failed` would nil the new one.
+        stale.stateUpdateHandler = nil
+        stale.cancel()
+        connection = nil
+        failPending(AgentError.disconnected)
+    }
+
+    /// The next try to reconnect now: in place of the wait for it, or of one
+    /// still out with no answer, which set off on the network there was and
+    /// had its whole timeout and the backoff after it to go. Not of one at an
+    /// address the PC may have moved to, which goes back by failing.
+    private func tryNow(_ why: String) {
+        guard wantsConnection, reconnectAttempt > 0 else { return }
+        if let out = connection {
+            // Nor of one that set off since: it is on the network there is.
+            guard !socketWasReady, movedFrom == nil,
+                  ProcessInfo.processInfo.systemUptime - dialledAt >= networkSettles else { return }
+            letGo(of: out)
+        } else if !reconnectPending {
+            return
+        }
+        Log.info("[agent] \(why); trying \(host) now")
+        reconnectGeneration += 1
+        reconnectPending = false
+        openConnection()
     }
 
     private func endPathWatch() {
@@ -1607,11 +1674,8 @@ public final class AgentConnection {
 
     /// Tells, on the queue it is given, whether this Mac has a network: now,
     /// and at every change. Returns how to stop. Replaceable for the tests.
-    var watchPath: (DispatchQueue, @escaping (Bool) -> Void) -> () -> Void = { queue, tell in
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { tell($0.status == .satisfied) }
-        monitor.start(queue: queue)
-        return { monitor.cancel() }
+    var watchPath: (DispatchQueue, @escaping (Bool) -> Void) -> () -> Void = {
+        NetworkWatch.start($0, tell: $1)
     }
 
     /// Come back after a socket we did not close.
@@ -2326,7 +2390,19 @@ public final class AgentConnection {
         public var hasImage: Bool = false
         /// The text's formatting, when the copy had some and it fit.
         public var rich = RichText()
+        /// Whether it is still what this Mac put there: true until anything
+        /// is copied on the PC, however often its sequence number moves. Nil
+        /// from a host that does not keep `clipboardMark`.
+        public var isOurs: Bool?
+        /// Whether there is nothing at all, rather than something that does
+        /// not cross, as files. Nil from a host that does not say.
+        public var isEmpty: Bool?
     }
+
+    /// Sent with everything put on a host's clipboard, kept there beside it,
+    /// and given back with every read. This run of SolStream's own, so another
+    /// Mac's copy, or one from before SolStream was restarted, is not ours.
+    static let clipboardMark = UUID().uuidString.replacingOccurrences(of: "-", with: "")
 
     /// Formatted text beside the plain text: HTML, as a web page or Word puts
     /// it, and RTF, as TextEdit or WordPad does. Each is optional, and an app
@@ -2381,7 +2457,10 @@ public final class AgentConnection {
                                        isPrivate: message["private"] as? Bool ?? false,
                                        hasImage: message["image"] as? Bool ?? false,
                                        rich: RichText(html: message["html"] as? String,
-                                                      rtf: message["rtf"] as? String).travelling()))
+                                                      rtf: message["rtf"] as? String).travelling(),
+                                       isOurs: (message["mark"] as? String)
+                                           .map { $0 == Self.clipboardMark },
+                                       isEmpty: message["empty"] as? Bool))
         }
     }
 
@@ -2436,15 +2515,28 @@ public final class AgentConnection {
         clipboardPayload(text, limit: maxClipboardSetBytes)
     }
 
+    /// What the two below say in place of a sequence when the last of a copy
+    /// was sent and the connection went before an answer came: the host may
+    /// have taken it. No sequence of Windows' is negative.
+    public static let answerLost = -1
+    private static func unanswered(_ result: Result<[String: Any], Error>) -> Int? {
+        guard case .failure(let error) = result else { return nil }
+        switch error as? AgentError {
+        case .notSent, .badRequest: return nil
+        default: return answerLost
+        }
+    }
+
     /// Put text on the host's clipboard, already in Windows' line endings: a
-    /// `clipboardPayload` once every LF has gained its CR.
+    /// `clipboardPayload` once every LF has gained its CR. The new clipboard
+    /// sequence, nil if it was not taken, or `answerLost`.
     public func setClipboard(_ text: String, rich: RichText = RichText(),
                              completion: ((Int?) -> Void)? = nil) {
         let (text, truncated) = Self.clipboardSetPayload(text)
         if truncated {
             Log.info("[clipboard] trimmed to \(text.utf8.count) bytes for the host")
         }
-        var request: [String: Any] = ["cmd": "clipboard", "text": text]
+        var request: [String: Any] = ["cmd": "clipboard", "text": text, "mark": Self.clipboardMark]
         // Formatting only with the whole text: cut, it would say more than
         // the text it travels with.
         if !truncated {
@@ -2455,7 +2547,7 @@ public final class AgentConnection {
         send(request) { result in
             guard case .success(let message) = result,
                   message["ok"] as? Bool == true else {
-                completion?(nil)
+                completion?(Self.unanswered(result))
                 return
             }
             completion?(message["seq"] as? Int)
@@ -2582,7 +2674,7 @@ public final class AgentConnection {
     }
 
     /// Put a PNG on the host's clipboard. The new clipboard sequence, or nil
-    /// if it was not taken.
+    /// if it was not taken, or `answerLost`.
     public func setClipboardImage(_ png: Data, completion: ((Int?) -> Void)? = nil) {
         guard !png.isEmpty, png.count <= Self.maxClipboardImageBytes else {
             completion?(nil)
@@ -2592,12 +2684,13 @@ public final class AgentConnection {
         func next() {
             let chunk = png.subdata(in: offset..<min(offset + Self.transferChunkBytes, png.count))
             send(["cmd": "clipboardImage", "offset": offset, "total": png.count,
-                  "data": chunk.base64EncodedString()]) { result in
+                  "mark": Self.clipboardMark, "data": chunk.base64EncodedString()]) { result in
                 guard case .success(let message) = result, message["ok"] as? Bool == true else {
                     if case .success(let message) = result, let why = message["message"] as? String {
                         Log.error("[clipboard] the host did not take the picture: \(why)")
                     }
-                    completion?(nil)
+                    // Without its last chunk the host has done nothing with it.
+                    completion?(offset + chunk.count == png.count ? Self.unanswered(result) : nil)
                     return
                 }
                 offset += chunk.count
@@ -2970,6 +3063,28 @@ public final class AgentConnection {
         }
     }
 
+    /// What `setCanvas` would make of the same request, changing nothing.
+    public struct CanvasLook: Sendable, Equatable {
+        public let size: CGSize
+        /// A streamed app is in full screen on that display, which a change of
+        /// its size would throw it out of.
+        public let isFullScreen: Bool
+    }
+
+    /// Nil from a host from before it could be asked.
+    public func lookAtCanvas(display: String, width: Int, height: Int,
+                             completion: @escaping (CanvasLook?) -> Void) {
+        send(["cmd": "canvasLook", "display": display, "w": width, "h": height]) { result in
+            guard case .success(let message) = result, message["ok"] as? Bool == true,
+                  let w = message["w"] as? Int, let h = message["h"] as? Int else {
+                completion(nil)
+                return
+            }
+            completion(CanvasLook(size: CGSize(width: w, height: h),
+                                  isFullScreen: message["fullScreen"] as? Bool ?? false))
+        }
+    }
+
     /// One window's live state. `isAlive` false means the user closed it.
     public func windowStatus(id: UInt64, completion: @escaping (RemoteWindowStatus?) -> Void) {
         send(["cmd": "window", "id": id]) { result in
@@ -3095,8 +3210,14 @@ public final class AgentConnection {
     /// the macOS window instead, which is the one they are actually looking at.
     /// `place` keeps working: the Mac asking for a size is what the lock exists to
     /// protect, not what it blocks.
-    public func setResizeLock(windowID: UInt64, _ on: Bool) {
-        send(["cmd": "lock", "id": windowID, "on": on ? 1 : 0]) { _ in }
+    /// - Parameter completion: whether the host did it. One whose window is not
+    ///   answering, or is still being given back, does not.
+    public func setResizeLock(windowID: UInt64, _ on: Bool, completion: ((Bool) -> Void)? = nil) {
+        send(["cmd": "lock", "id": windowID, "on": on ? 1 : 0]) { result in
+            guard let completion else { return }
+            guard case .success(let message) = result else { return completion(false) }
+            completion(message["ok"] as? Bool == true)
+        }
     }
 
     /// Ask the host to give this window the keyboard focus.
@@ -3250,7 +3371,7 @@ public final class AgentConnection {
                          completion: @escaping (Result<[String: Any], Error>) -> Void) {
         do {
             guard let connection = self.connection else {
-                completion(.failure(AgentError.disconnected))
+                completion(.failure(AgentError.notSent))
                 return
             }
             // Held, not dropped and not sent: see `authInFlight`. The wait is
@@ -3677,15 +3798,29 @@ public final class AgentConnection {
                 // the channel is what it should be: an impostor that answered
                 // "ok" to anything used to have the typed token stored under its
                 // address, and be shown as paired, and chosen automatically.
-                if let token {
-                    // Without anybody typing it, so nobody meant it to
-                    // replace the pairing of the PC known here before.
-                    if movedFrom != nil || nameToken != nil {
+                // Nor one forgotten since this connection took it up: coming
+                // back after a drop, or a PC that was only now switched on, is
+                // no reason to keep it again.
+                if let token,
+                   !TokenStore.isForgotten(token) || TokenStore.token(for: host) == token {
+                    // Without anybody typing it, nobody meant it to replace the
+                    // pairing of the PC known here before; nor when it was
+                    // typed for another PC than that one, which is the one the
+                    // sheet asked about.
+                    if movedFrom != nil || nameToken != nil || isAnotherPC {
                         TokenStore.keepPairing(at: host, replacedBy: token, named: greetedName)
                     }
-                    Self.rememberToken(token, for: host)
-                    if let greetedName { TokenStore.setName(greetedName, for: host) }
+                    TokenStore.set(token, for: host)
+                    if let greetedName {
+                        TokenStore.setName(greetedName, for: host)
+                        for refused in [refusedOwnToken, refusedNameToken] {
+                            if let refused, refused != token {
+                                TokenStore.retire(refused, forPCNamed: greetedName)
+                            }
+                        }
+                    }
                 }
+                refusedOwnToken = nil
                 stranger = nil
                 if nameToken == nil {
                     // It holds this address's own token, or the one a person
@@ -3746,23 +3881,19 @@ public final class AgentConnection {
                 // This PC's own token, when it is paired at another address.
                 // Looked for here because the greeting looks by name only
                 // when the address has no token, and it goes on having one.
-                if let greetedName, let byName = TokenStore.token(forPCNamed: greetedName),
-                   byName != refused, byName != refusedNameToken {
-                    Log.info("[agent] trying the token paired with \(greetedName) at another address")
-                    token = byName
-                    nameToken = byName
-                    // Whatever is held stays held: this proof's reply lets it go.
-                    if authenticate(with: byName) { return }
-                    token = nil
-                    nameToken = nil
-                }
+                if triesTokenByName(after: refused) { return }
                 awaitingToken = true
                 report(.needsToken(host: askedName, rejected: false))
             } else {
                 Log.error("[agent] token rejected")
                 // A token typed for another PC at this address says nothing
                 // about the one stored here; see above.
-                if !isAnotherPC { TokenStore.remove(for: host) }
+                let refused = token
+                let wasStored = refused != nil && refused == TokenStore.token(for: host)
+                if !isAnotherPC {
+                    if wasStored { refusedOwnToken = refused }
+                    TokenStore.remove(for: host)
+                }
 
                 // And forget it here too, not only on disk. It was cleared from
                 // UserDefaults and left in this object, so a reconnect before the
@@ -3772,6 +3903,9 @@ public final class AgentConnection {
                 // `rejected: true` about a token the person had never been shown.
                 token = nil
                 pendingEphemeral = nil
+                // Paired again, and its new token typed already, for another
+                // of its addresses: this Mac asked for what it held.
+                if wasStored, let refused, triesTokenByName(after: refused) { return }
                 awaitingToken = true
                 report(.needsToken(host: askedName, rejected: true))
             }
@@ -3954,7 +4088,7 @@ public final class AgentConnection {
             item.completion(.failure(error))
         }
         for item in held {
-            item.completion(.failure(error))
+            item.completion(.failure(AgentError.notSent))
         }
     }
 
@@ -4181,6 +4315,8 @@ public final class AgentConnection {
 
 public enum AgentError: Error {
     case disconnected
+    /// There was no connection to send it over: the host never saw it.
+    case notSent
     case badRequest
     /// A line arrived that could not be parsed, so replies can no longer be
     /// matched to the requests that asked for them.

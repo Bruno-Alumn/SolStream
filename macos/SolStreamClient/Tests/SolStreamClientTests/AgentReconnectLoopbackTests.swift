@@ -1116,7 +1116,6 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertTrue(agent.isReconnecting)
         // Two seconds between tries, at the quickest: no try comes at once.
         let quiet = tries
-        lock.withLock { tell }?(true)
         wait(0.5) { tries > quiet + 1 }
         XCTAssertLessThanOrEqual(tries, quiet + 1, "called off a backoff for a network never gone")
         wait(5) { tries > quiet + 1 }
@@ -1137,6 +1136,181 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         agent.disconnect()
         wait(5) { lock.withLock { stopped > 0 } }
         XCTAssertGreaterThan(lock.withLock { stopped }, 0, "still watched after leaving")
+    }
+
+    /// A network that is there all along but changes -- a VPN comes up,
+    /// Ethernet is plugged in -- is tried once it has settled, and once for
+    /// changes that come together.
+    func testAChangedNetworkEndsTheBackoff() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 0.2)
+            connection.close()
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.networkSettles = 0.2
+        let lock = NSLock()
+        var tell: ((Bool) -> Void)?
+        agent.watchPath = { queue, told in
+            lock.withLock { tell = { up in queue.async { told(up) } } }
+            queue.async { told(true) }
+            return {}
+        }
+        connectAndWaitForGreeting(agent)
+        host.stop()
+        var tries = 0
+        agent.onState = { if case .connecting = $0 { tries += 1 } }
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        wait(5) { agent.isReconnecting && lock.withLock { tell != nil } }
+        // As above: waiting the two seconds out is never this quick. A round in
+        // which this machine stood still, and the wait ended by itself, says
+        // nothing.
+        var worked = false
+        for _ in 0..<6 where !worked {
+            let last = tries
+            wait(5) { tries > last }
+            wait(0.3) { false }
+            let before = tries
+            for _ in 0..<3 { lock.withLock { tell }?(true) }
+            let asked = Date()
+            wait(5) { tries > before }
+            let took = Date().timeIntervalSince(asked)
+            wait(0.5) { false }
+            worked = took > 0.15 && took < 1.4 && tries == before + 1
+        }
+        XCTAssertTrue(worked, "waited its backoff out, or tried at once or for each change")
+    }
+
+    /// The same with a try out that nothing answers: it is not waited for.
+    func testAChangedNetworkReplacesATryWithNoAnswer() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 0.2)
+            connection.close()
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.networkSettles = 0.2
+        let lock = NSLock()
+        var tell: ((Bool) -> Void)?
+        agent.watchPath = { queue, told in
+            lock.withLock { tell = { up in queue.async { told(up) } } }
+            queue.async { told(true) }
+            return {}
+        }
+        connectAndWaitForGreeting(agent)
+        host.stop()
+        // Loopback, but no address of this Mac's: nothing answers or refuses.
+        agent.host = "127.0.0.2"
+        var tries = 0
+        agent.onState = { if case .connecting = $0 { tries += 1 } }
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        wait(5) { tries == 1 && lock.withLock { tell != nil } }
+        wait(1) { false }
+        XCTAssertEqual(tries, 1, "it was answered after all")
+        lock.withLock { tell }?(true)
+        // Its own timeout is five seconds, and the wait after it two.
+        wait(3) { tries > 1 }
+        XCTAssertEqual(tries, 2, "the change was forgotten")
+    }
+
+    /// Awake again, or on another Wi-Fi: the network is back and tried at
+    /// once, and hangs, as the PC is only reached through Tailscale, which
+    /// takes a moment more. Its coming up is tried too.
+    func testAVPNThatFollowsTheNetworkIsTried() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 0.2)
+            connection.close()
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.networkSettles = 0.3
+        let lock = NSLock()
+        var tell: ((Bool) -> Void)?
+        agent.watchPath = { queue, told in
+            lock.withLock { tell = { up in queue.async { told(up) } } }
+            queue.async { told(true) }
+            return {}
+        }
+        connectAndWaitForGreeting(agent)
+        host.stop()
+        agent.host = "127.0.0.2"        // hangs, as in the test above
+        var tries = 0
+        agent.onState = { if case .connecting = $0 { tries += 1 } }
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        wait(5) { tries == 1 && lock.withLock { tell != nil } }
+        wait(0.5) { false }
+        lock.withLock { tell }?(false)
+        lock.withLock { tell }?(true)
+        wait(0.25) { tries > 1 }
+        XCTAssertEqual(tries, 2, "the network that came back was not tried at once")
+        // The VPN's interface, its address and its routes.
+        for _ in 0..<3 {
+            wait(0.05) { false }
+            lock.withLock { tell }?(true)
+        }
+        wait(3) { tries > 2 }
+        XCTAssertEqual(tries, 3, "the VPN was not tried")
+        wait(1) { tries > 3 }
+        XCTAssertEqual(tries, 3, "tried once for each of its changes")
+    }
+
+    /// The old try's last word, on its way as it was replaced, is not taken
+    /// for the new one's.
+    func testAReplacedTryDoesNotEndTheNewOne() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 0.2)
+            connection.close()
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.networkSettles = 0.4
+        let lock = NSLock()
+        var tell: ((Bool) -> Void)?
+        agent.watchPath = { queue, told in
+            lock.withLock { tell = { up in queue.async { told(up) } } }
+            queue.async { told(true) }
+            return {}
+        }
+        connectAndWaitForGreeting(agent)
+        host.stop()
+        agent.host = "127.0.0.2"
+        var tries = 0, failed = false
+        agent.onState = {
+            if case .connecting = $0 { tries += 1 }
+            if case .failed = $0, tries == 2 { failed = true }
+        }
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        wait(5) { tries == 1 && lock.withLock { tell != nil } }
+        // The try times out at five seconds, and is replaced just before, on
+        // a queue kept busy over both.
+        wait(4.4) { false }
+        lock.withLock { tell }?(true)
+        wait(0.3) { false }
+        agent.queue.async { Thread.sleep(forTimeInterval: 0.8) }
+        wait(4) { tries == 2 }
+        XCTAssertEqual(tries, 2)
+        wait(1) { failed }
+        XCTAssertFalse(failed, "the old try ended the new one")
     }
 
     /// The connection goes in the middle of a drop's second file: both are on

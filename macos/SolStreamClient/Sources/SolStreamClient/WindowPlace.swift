@@ -110,6 +110,19 @@ enum StreamPlaces {
         } ?? [], in: defaults)
     }
 
+    /// Which of `screens` a window kept at `place` opens on: the one with the
+    /// most of it. Nil when it is on none, or could not be taken hold of there.
+    static func screen(of place: Place, among screens: [NSRect]) -> Int? {
+        guard WindowPlace.reachable(place.corner, width: place.size.width, on: screens) else { return nil }
+        func shown(_ screen: NSRect) -> CGFloat {
+            let part = screen.intersection(NSRect(x: place.corner.x,
+                                                  y: place.corner.y - place.size.height,
+                                                  width: place.size.width, height: place.size.height))
+            return part.isNull ? 0 : part.width * part.height
+        }
+        return screens.indices.max { shown(screens[$0]) < shown(screens[$1]) }
+    }
+
     /// Where to open a window kept at `place`, or nil when it could not be
     /// taken hold of there: that display is not connected, say.
     ///
@@ -122,14 +135,8 @@ enum StreamPlaces {
               WindowPlace.reachable(place.corner, width: place.size.width, on: screens) else {
             return nil
         }
-        func shown(_ screen: NSRect) -> CGFloat {
-            let part = screen.intersection(NSRect(x: place.corner.x,
-                                                  y: place.corner.y - place.size.height,
-                                                  width: place.size.width, height: place.size.height))
-            return part.isNull ? 0 : part.width * part.height
-        }
         var opening = place
-        if let screen = screens.max(by: { shown($0) < shown($1) }) {
+        if let screen = screen(of: place, among: screens).map({ screens[$0] }) {
             opening.size.width = min(place.size.width, screen.width - chrome.width)
             opening.size.height = min(place.size.height, screen.height - chrome.height)
         }

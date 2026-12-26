@@ -5,7 +5,8 @@
 What Windows does by itself when a monitor beside it is turned off, or comes
 back. The Mac should be told, find the same display elsewhere in the list, and
 place its window there; the picture and the pointer should go on as before, all
-in one stream. Needs the display driver set up, and what stream_test.py needs;
+in one stream. Then the display is made larger, as for a window that the Mac has
+moved to a larger screen. Needs the display driver set up, and what stream_test.py needs;
 display_test.ps1 runs it.
 """
 
@@ -98,6 +99,46 @@ def shown(control, stream, display, window, artifacts, name):
           f"the pointer lands on it: {at.x},{at.y}")
 
 
+def size(answer):
+    return answer.get("w"), answer.get("h")
+
+
+def enlarged(control, address, window, artifacts):
+    """A window moved to a larger screen: asked first what the display would
+    become, and then, with the stream closed, made that and streamed again."""
+    name = virtual(control)["name"]
+    small = control.ask({"cmd": "canvas", "display": name, "w": 1600, "h": 900}, "canvas")
+    check(small.get("ok"), f"the display is made small: {size(small)}")
+    display = virtual(control)
+    check(size(display) == size(small), "and the list says so")
+    stream = Stream(control, address, name, fps=30, bitrate=8000000, audio=0)
+    try:
+        stream.run(lambda: stream.decoded >= 5, 40, "no picture")
+        shown(control, stream, display, window, artifacts, "small")
+        look = control.ask({"cmd": "canvasLook", "display": name, "w": 2560, "h": 1440}, "canvasLook")
+        check(look.get("ok") and look["w"] > small["w"] and look["h"] > small["h"],
+              f"it could be larger: {size(look)}")
+        check(look.get("fullScreen") is False, "and no app is in full screen on it")
+        check(size(virtual(control)) == size(small), "asking changes nothing")
+        stream.run(lambda seen=stream.decoded: stream.decoded >= seen + 10, 15, "the picture stopped")
+        check(not stream.said_goodbye, "nor ends the stream")
+    finally:
+        control.ask({"cmd": "media", "op": "stop"}, "media")
+    large = control.ask({"cmd": "canvas", "display": name, "w": 2560, "h": 1440}, "canvas")
+    check(large.get("ok") and size(large) == size(look), f"it becomes what was said: {size(large)}")
+    display = virtual(control)
+    check(display and display["name"] == name and size(display) == size(large),
+          "the same display is in the list at its new size")
+    stream = Stream(control, address, name, fps=30, bitrate=8000000, audio=0,
+                    width=large["w"], height=large["h"])
+    try:
+        stream.run(lambda: stream.decoded >= 5, 40, "no picture at the new size")
+        check((stream.image.width, stream.image.height) == size(large), "the picture has the new size")
+        shown(control, stream, display, window, artifacts, "large")
+    finally:
+        control.ask({"cmd": "media", "op": "stop"}, "media")
+
+
 def test(address, token, artifacts):
     control = Control(address, token)
     check(control.authenticate(pushes="title displaysChanged").get("ok"), "pairs")
@@ -128,7 +169,9 @@ def test(address, token, artifacts):
             check(not stream.said_goodbye, "in the same stream")
     finally:
         control.ask({"cmd": "media", "op": "stop"}, "media")
-        control.close()
+    print("Made larger", flush=True)
+    enlarged(control, address, window, artifacts)
+    control.close()
 
 
 def main():

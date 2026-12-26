@@ -78,6 +78,7 @@
 #include "full_screen.h"
 #include "own_size.h"
 #include "keyboard_holder.h"
+#include "left_down.h"
 #include "mouse_fence.h"
 #include "occlusion.h"
 #include "agent_rules.h"
@@ -598,51 +599,33 @@ void RechooseCaptureDisplayIfStale(const std::vector<Display>& displays) {
 /// Then, at that size, the rate ChooseRefresh picks (display_mode.h).
 /// `applied` says whether a mode was put on the display, rather than found
 /// there already.
-bool SetDisplayMode(const std::wstring& device, int want_w, int want_h,
+/// With `only_look` nothing is: the answer is what would be.
+bool SetDisplayMode(const std::wstring& device, int want_w, int want_h, bool only_look,
                     int& out_w, int& out_h, int& out_hz, bool& applied) {
     applied = false;
     // The size first, and the rate apart from it. Ranking on area alone left
     // the winner as whichever rate the driver happened to enumerate first, and
     // the virtual display offers every resolution at several rates, so that
     // was a coin toss between 30 Hz and 120 Hz.
-    DWORD best_w = 0, best_h = 0;
-    DWORD largest_w = 0, largest_h = 0;
+    // What the encoder does not take is passed over (kLargestCanvas): the
+    // request is checked against 8192, and the largest offered would otherwise
+    // be a size that never streams a frame.
+    std::vector<solstream::DisplaySize> sizes;
     for (DWORD i = 0;; ++i) {
         DEVMODEW mode{};
         mode.dmSize = sizeof(mode);
         if (!EnumDisplaySettingsW(device.c_str(), i, &mode)) {
             break;
         }
-        if (mode.dmBitsPerPel != 32) {
-            continue;
-        }
-        // The encoder takes nothing wider or taller than 4096 -- the same limit
-        // ConfigureVirtualDisplay keeps -- and the driver offers bigger. The
-        // request is checked against 8192, and the "largest" fallback below
-        // would otherwise pick a size that never streams a frame.
-        if (mode.dmPelsWidth > solstream::kLargestCanvas
-            || mode.dmPelsHeight > solstream::kLargestCanvas) {
-            continue;
-        }
-        const long long area = (long long) mode.dmPelsWidth * mode.dmPelsHeight;
-        if (area > (long long) largest_w * largest_h) {
-            largest_w = mode.dmPelsWidth;
-            largest_h = mode.dmPelsHeight;
-        }
-        if ((int) mode.dmPelsWidth < want_w || (int) mode.dmPelsHeight < want_h) {
-            continue;
-        }
-        if (best_w == 0 || area < (long long) best_w * best_h) {
-            best_w = mode.dmPelsWidth;
-            best_h = mode.dmPelsHeight;
+        if (mode.dmBitsPerPel == 32) {
+            sizes.push_back({mode.dmPelsWidth, mode.dmPelsHeight});
         }
     }
+    const solstream::DisplaySize chosen = solstream::ChooseSize(
+        sizes, {(unsigned) want_w, (unsigned) want_h});
+    const DWORD best_w = chosen.width, best_h = chosen.height;
     if (best_w == 0) {
-        if (largest_w == 0) {
-            return false;
-        }
-        best_w = largest_w;
-        best_h = largest_h;
+        return false;
     }
 
     // As few frames a second as the stream needs, rather than as many as the
@@ -672,6 +655,12 @@ bool SetDisplayMode(const std::wstring& device, int want_w, int want_h,
         best.dmDisplayFrequency = best_hz;
     }
 
+    if (only_look) {
+        out_w = (int) best_w;
+        out_h = (int) best_h;
+        out_hz = (int) best.dmDisplayFrequency;
+        return true;
+    }
     DEVMODEW current{};
     current.dmSize = sizeof(current);
     if (EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &current)
@@ -1059,6 +1048,19 @@ HMONITOR MonitorFromDeviceName(const std::wstring& device_name) {
         },
         reinterpret_cast<LPARAM>(&search));
     return search.found;
+}
+
+/// Whether a window at `held` is on the display that `wanted` is on, by the
+/// middle of each: a window can be larger than its display. True when `wanted`
+/// is on none, and there is no telling.
+bool IsOnTheDisplayOf(const RECT& held, const RECT& wanted) {
+    const auto display = [](const RECT& rect) {
+        return MonitorFromPoint(POINT{rect.left + (rect.right - rect.left) / 2,
+                                      rect.top + (rect.bottom - rect.top) / 2},
+                                MONITOR_DEFAULTTONULL);
+    };
+    const HMONITOR streamed = display(wanted);
+    return !streamed || display(held) == streamed;
 }
 
 /// ForceForeground's requests, and the one thread that asks for them, so that
@@ -2267,6 +2269,9 @@ struct WindowLock {
     /// A `place` is moving the window: the watcher leaves it alone until it
     /// is done, rather than moving it from a second thread at the same time.
     bool placing = false;
+    /// The last `place` was not carried out, the application not answering:
+    /// `desired` is where the Mac wants the window, not where it is.
+    bool place_owed = false;
     /// Which of kLockedStyleBits the lock removed, and so owes back.
     LONG_PTR removed_style = 0;
     /// Who owned this window when the agent first touched it.
@@ -4510,6 +4515,32 @@ void RetryOwedRestoresIfDue();
 /// app put it, for the Mac to follow and ask for a size.
 constexpr ULONGLONG kFullScreenHoldMs = 3000;
 
+/// Whether one of the streamed windows looks like an app in full screen now,
+/// however it came to: also one that started out that way, or went before the
+/// Mac connected, which WatchFullScreen has nothing to say about. An app drawn
+/// without a caption counts while it fills the display, for want of a way to
+/// tell. A change of the display's size would throw a game out of it.
+bool StreamedAppIsFullScreen() {
+    HWND windows[kMaxLocks] = {};
+    EnterCriticalSection(&g_lock_cs);
+    for (int i = 0; i < kMaxLocks; ++i) {
+        windows[i] = g_locks[i].active ? g_locks[i].window : nullptr;
+    }
+    LeaveCriticalSection(&g_lock_cs);
+    for (HWND window : windows) {
+        RECT bounds{};
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        if (window && !IsIconic(window) && GetWindowRect(window, &bounds)
+            && GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)
+            && solstream::LooksFullScreen(GetWindowLongPtrW(window, GWL_STYLE), bounds,
+                                          monitor.rcMonitor)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Tell the Mac when the window in slot `i` goes full screen or comes out of it.
 /// True while the window is to be left where the app put it, for the Mac to
 /// follow. Nothing here messages the window, so a hung application cannot hold
@@ -4988,8 +5019,10 @@ bool LockWindow(HWND window) {
     // to it. A `place` has already said where it belongs; the watcher puts it
     // there on its next pass.
     const RECT& placed = g_locks[slot].desired;
+    // Nor where it is while a `place` it did not answer is still owed, or
+    // while it is minimised, which is a place off every display.
     const bool has_place = placed.right > placed.left && placed.bottom > placed.top;
-    if (!(was_zoomed && has_place)) {
+    if (!((was_zoomed || g_locks[slot].place_owed || IsIconic(window)) && has_place)) {
         g_locks[slot].desired = ClientAreaInScreen(window);
     }
     g_locks[slot].removed_style |= removing;
@@ -6218,10 +6251,11 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         std::string text;
         if (FieldString(line, "text", text)) {
             // Formatting rides beside it when the Mac's copy had some.
-            std::string html, rtf;
+            std::string html, rtf, mark;
             FieldString(line, "html", html);
             FieldString(line, "rtf", rtf);
-            return solstream::ClipboardSetJson(text, html, rtf);
+            FieldString(line, "mark", mark);
+            return solstream::ClipboardSetJson(text, html, rtf, mark);
         }
         // No text field means "what have you got"; a seq that matches what the
         // Mac already has means it need not ask for the contents.
@@ -6254,7 +6288,9 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         FieldNumber(line, "offset", offset);
         std::string data;
         if (FieldString(line, "data", data) && FieldNumber(line, "total", total)) {
-            return solstream::ClipboardImageSetJson(offset, total, data);
+            std::string mark;
+            FieldString(line, "mark", mark);
+            return solstream::ClipboardImageSetJson(offset, total, data, mark);
         }
         FieldNumber(line, "seq", seq);
         return solstream::ClipboardImageGetJson(seq, offset);
@@ -6366,7 +6402,12 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         return IconJson(path, large, true);
     }
 
-    if (command == "canvas") {
+    // `canvasLook` changes nothing: a Mac whose window has moved to a larger
+    // screen asks what the display would become before it takes the picture
+    // down for it. A command of its own, since an older host would read any
+    // field it does not know past and change the display.
+    if (command == "canvas" || command == "canvasLook") {
+        const bool only_look = command == "canvasLook";
         std::string device;
         long long want_w = 0, want_h = 0;
         if (!FieldString(line, "display", device)
@@ -6402,9 +6443,14 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         int got_w = 0, got_h = 0;
         int got_hz = 0;
         bool applied = false;
-        if (!SetDisplayMode(wanted, (int) want_w, (int) want_h,
+        if (!SetDisplayMode(wanted, (int) want_w, (int) want_h, only_look,
                             got_w, got_h, got_hz, applied)) {
             return "{\"type\":\"canvas\",\"ok\":false,\"message\":\"could not set a display mode\"}";
+        }
+        if (only_look) {
+            return "{\"type\":\"canvasLook\",\"ok\":true,\"w\":" + std::to_string(got_w)
+                 + ",\"h\":" + std::to_string(got_h)
+                 + ",\"fullScreen\":" + (StreamedAppIsFullScreen() ? "true" : "false") + "}";
         }
         // Windows keeps a display's scaling relative to what it recommends for
         // its size, so a new size can leave a 200% display at 150%, and the
@@ -6528,6 +6574,11 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // below ran it was still the OLD rectangle -- each attempt was undone,
         // the loop saw no progress and gave up, and the old place was locked
         // in again. A window that cannot be resized keeps its size.
+        EnterCriticalSection(&g_lock_cs);
+        const RECT held = g_locks[slot].desired;
+        const bool was_held = g_locks[slot].geometry_locked && !g_locks[slot].place_owed
+                           && held.right > held.left && held.bottom > held.top;
+        LeaveCriticalSection(&g_lock_cs);
         if (!fixed_size) {
             SetLockedGeometry(window, RECT{(LONG) x, (LONG) y, (LONG) (x + w), (LONG) (y + h)});
         }
@@ -6549,6 +6600,35 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
             }
         } done_placing{slot, window};
         const UINT dpi_before = GetDpiForWindow(window);
+        // An application still starting up, or a game loading, that does not
+        // answer is not moved. What was asked for stays the target, for the
+        // watcher once it answers: put down as where the window happened to be,
+        // the lock then held it there, on the PC's own monitor, with the bare
+        // virtual display streamed. A window that answers and will not move is
+        // another matter, below: holding it to that would be a fight.
+        //
+        // One held somewhere already stays held there. The Mac is told it was
+        // not moved, and goes on showing that part of the display: moved later
+        // by the watcher, it was cut off there until the Mac placed it again.
+        // Not where the display has moved away from under it, though, as when
+        // a monitor beside it is turned off: nothing would be shown at all.
+        const bool answers = AnswersWithin(window, kCommandAnswerMs);
+        const bool stays = was_held
+            && IsOnTheDisplayOf(held, RECT{(LONG) x, (LONG) y, (LONG) (x + w), (LONG) (y + h)});
+        EnterCriticalSection(&g_lock_cs);
+        if (g_locks[slot].window == window) {
+            g_locks[slot].place_owed = !answers && !fixed_size && !stays;
+            if (!answers && !fixed_size && stays) {
+                g_locks[slot].desired = held;
+            }
+        }
+        LeaveCriticalSection(&g_lock_cs);
+        if (!answers) {
+            Log("[place] window %llu is not answering; not moved yet",
+                (unsigned long long) IdFromWindow(window));
+            return "{\"type\":\"placed\",\"ok\":false,\"message\":\"this window is not "
+                   "answering; try again shortly\"}";
+        }
         bool ok = fixed_size
             ? MoveClientArea(window, (int) x, (int) y, &client)
             : PlaceClientArea(window, (int) x, (int) y, (int) w, (int) h, &client, &missed);
@@ -8949,6 +9029,13 @@ int wmain(int argc, wchar_t** argv) {
             // The copy that crashed still holds the name until it is gone.
             Log("[agent] starting again after a crash of process %lu", after_crash);
             solstream::WaitForCrashedCopy(after_crash);
+            std::vector<INPUT> ups = solstream::LetGoOfLeftDown(
+                [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; });
+            if (!ups.empty()) {
+                const UINT sent = SendInput((UINT) ups.size(), ups.data(), sizeof(INPUT));
+                Log("[agent] let go of %u of %zu keys and buttons that were held at the crash",
+                    sent, ups.size());
+            }
         }
         HANDLE instance = CreateMutexW(nullptr, FALSE, kInstanceName);
         const DWORD created = GetLastError();

@@ -66,6 +66,7 @@
 #include "media/media_foundation.h"
 #include "media/overflow_gate.h"
 #include "media/receive_errors.h"
+#include "media/silent_client.h"
 #include "media/smt.h"
 #include "media/video_codec.h"
 #include "media/video_payload.h"
@@ -88,6 +89,7 @@
 #include "media/pointer_math.h"
 #include "mouse_fence.h"
 #include "keyboard_holder.h"
+#include "left_down.h"
 #include "occlusion.h"
 #include "agent_rules.h"
 #include "lan_address.h"
@@ -3139,18 +3141,66 @@ void TestHostStat() {
     using namespace media;
     unsigned char stat[kHostStatBytes];
     std::memset(stat, 0xEE, sizeof(stat));
-    PackHostStat(stat, false, false, 0x01020304, 0x1122334455667788);
+    PackHostStat(stat, false, false, 0, 0x01020304, 0x1122334455667788);
     const unsigned char well[] = {0x41, 0, 0, 0, 1, 2, 3, 4,
                                   0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
     static_assert(sizeof(well) == kHostStatBytes);
     CHECK(std::memcmp(stat, well, sizeof(well)) == 0);
-    PackHostStat(stat, true, false, 7, 0);
+    PackHostStat(stat, true, false, 0, 7, 0);
     CHECK(stat[1] == 0x01);
-    PackHostStat(stat, false, true, 7, 0);
+    PackHostStat(stat, false, true, 0, 7, 0);
     CHECK(stat[1] == 0x02);
-    PackHostStat(stat, true, true, 7, 0);
+    PackHostStat(stat, true, true, 0, 7, 0);
     CHECK(stat[1] == 0x03);
     CHECK(stat[2] == 0 && stat[3] == 0 && stat[7] == 7);
+    PackHostStat(stat, false, false, 0x0102, 7, 0);
+    CHECK(stat[1] == 0 && stat[2] == 1 && stat[3] == 2 && stat[7] == 7);
+}
+
+/// When a quiet Mac's keys are let go of, and when it is asked for them.
+void TestSilentClient() {
+    using namespace media;
+    // The Mac forgets a release it could not say after 5 s (owedNanos), and
+    // opens a new session after 5 s of hearing nothing.
+    static_assert(kInputLostAfterMs < 5000.0 && kHeldThroughSilenceMs > 5000.0);
+    SilentClient client;
+    CHECK(!client.Heard(0));
+    // A gap its input outlives changes nothing.
+    CHECK(!client.Quiet(200) && !client.Quiet(4700));
+    CHECK(!client.Heard(4750));
+    // Longer, it does, whenever the socket was last looked at.
+    CHECK(!client.Quiet(4790));
+    CHECK(client.Heard(5010));
+    CHECK(!client.Heard(10));
+    // Gone: let go of once while it lasts, and asked for when it is back.
+    CHECK(!client.Quiet(6000));
+    CHECK(client.Quiet(6200));
+    CHECK(!client.Quiet(6400));
+    CHECK(client.Heard(6500));
+    // And the next silence is a new one.
+    CHECK(!client.Quiet(200) && !client.Heard(250));
+    CHECK(client.Quiet(6200) && client.Heard(6250));
+}
+
+/// A shortcut pressed in the silence is one, though its Ctrl was let go of.
+void TestLostModifiers() {
+    using media::LostModifiers;
+    constexpr uint16_t c = 0x2E;
+    LostModifiers lost;
+    CHECK(lost.Needed(c, true, true, 0x02) == 0);
+    lost.LetGo();
+    CHECK(lost.Needed(c, true, true, 0) == 0);
+    CHECK(lost.Needed(c, true, false, 0x02) == 0);
+    // Not Caps Lock, nor the bit that says a letter names its key.
+    CHECK(lost.Needed(c, true, true, 0x02 | 0x10 | 0x20) == LostModifiers::kControl);
+    CHECK(lost.Needed(c, true, true, 0x03) == (LostModifiers::kShift | LostModifiers::kControl));
+    // Said anew, either way and on either side, it is the Mac's.
+    CHECK(lost.Needed(0xE01D, true, true, 0x02) == 0);
+    CHECK(lost.Needed(c, true, true, 0x03) == LostModifiers::kShift);
+    CHECK(lost.Needed(0xA0, false, false, 0) == 0);
+    CHECK(lost.Needed(0x43, false, true, 0x07) == LostModifiers::kAlt);
+    lost.Reset();
+    CHECK(lost.Needed(c, true, true, 0x07) == 0);
 }
 
 // ── The encoder's frame ids ──────────────────────────────────────────────────
@@ -6904,6 +6954,16 @@ void TestDisplayMode() {
     CHECK(ChooseRefresh({60, 120, 144}, 120) == 120);
     CHECK(ChooseRefresh({60, 144}, 120) == 144);
 
+    // The size: the smallest that covers what the Mac wants, or the largest.
+    const std::vector<DisplaySize> sizes = {{1920, 1080}, {2560, 1600}, {3024, 1964},
+                                            {3600, 2338}, {3840, 2160}, {5120, 2880}};
+    const auto is = [](DisplaySize size, unsigned width, unsigned height) {
+        return size.width == width && size.height == height;
+    };
+    CHECK(is(ChooseSize(sizes, {3000, 1900}), 3024, 1964));
+    CHECK(is(ChooseSize(sizes, {3840, 2160}), 3840, 2160));
+    CHECK(is(ChooseSize(sizes, {4096, 2304}), 3600, 2338));
+    CHECK(is(ChooseSize({}, {1920, 1080}), 0, 0));
     CHECK(BetterRefresh(60, 120, target));
     CHECK(!BetterRefresh(120, 60, target));
     CHECK(BetterRefresh(60, 30, target));
@@ -6982,6 +7042,28 @@ void TestOcclusion() {
 
 /// A window that takes the keyboard is said once it has kept it, taken back at
 /// once, and said again to a Mac that has just connected.
+/// What a crash left held is let go of, and nothing else is touched.
+void TestLeftDown() {
+    CHECK(LetGoOfLeftDown([](int) { return false; }).empty());
+    const auto ups = LetGoOfLeftDown([](int vk) {
+        return vk == VK_LSHIFT || vk == VK_RCONTROL || vk == VK_LBUTTON || vk == VK_XBUTTON2
+            || vk == VK_SHIFT || vk == 'A';
+    });
+    CHECK(ups.size() == 4);
+    if (ups.size() == 4) {
+        CHECK(ups[0].type == INPUT_KEYBOARD && ups[0].ki.wVk == VK_LSHIFT
+              && ups[0].ki.dwFlags == KEYEVENTF_KEYUP);
+        CHECK(ups[1].type == INPUT_KEYBOARD && ups[1].ki.wVk == VK_RCONTROL
+              && ups[1].ki.dwFlags == (KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY));
+        CHECK(ups[2].type == INPUT_MOUSE && ups[2].mi.dwFlags == MOUSEEVENTF_LEFTUP);
+        CHECK(ups[3].type == INPUT_MOUSE && ups[3].mi.dwFlags == MOUSEEVENTF_XUP
+              && ups[3].mi.mouseData == XBUTTON2);
+        // The Mac's: not taken for the person at the PC. See follow.h.
+        CHECK(ups[0].ki.dwExtraInfo == kMacInputSignature
+              && ups[3].mi.dwExtraInfo == kMacInputSignature);
+    }
+}
+
 void TestKeyboardHolder() {
     const HWND thief = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x100));
     const HWND other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x200));
@@ -7354,6 +7436,8 @@ int wmain(int argc, wchar_t** argv) {
     TestSoundDefaultDevice();
     TestSoundDeviceAbsence();
     TestHostStat();
+    TestSilentClient();
+    TestLostModifiers();
     TestEncoderOrder();
     TestMediaFoundationTrouble();
     TestFeedLedger();
@@ -7407,6 +7491,7 @@ int wmain(int argc, wchar_t** argv) {
     TestFullScreen();
     TestOcclusion();
     TestKeyboardHolder();
+    TestLeftDown();
     TestResampler();
     TestAudioTree();
     TestDownmix();

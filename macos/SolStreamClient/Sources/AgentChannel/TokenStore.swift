@@ -160,27 +160,59 @@ public enum TokenStore {
         : .standard
     private static var defaults: UserDefaults { namesDefaults }
 
-    /// Record that `host` is the PC called `name`.
+    /// Record that `host` is the PC called `name`. One that had another name
+    /// and has the same token still was renamed, and is at its other addresses
+    /// too: left under the old name there, it stayed paired at them when it was
+    /// forgotten, and was not looked for at them when it was lost.
     public static func setName(_ name: String, for host: String) {
         lock.lock()
         defer { lock.unlock() }
         var names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
         guard names[host] != name else { return }
+        let before = names[host] ?? names.first { sameHost($0.key, host) }?.value
+        if let before, let token = stored(host) {
+            for (other, called) in names
+            where called.caseInsensitiveCompare(before) == .orderedSame && stored(other) == token {
+                names[other] = name
+            }
+        }
+        for key in names.keys where sameHost(key, host) { names[key] = nil }
         names[host] = name
         defaults.set(names, forKey: namesKey)
+    }
+
+    /// The PC called `name` takes another token now, and `refused` no more:
+    /// its other addresses that have that one are not known to be this PC's
+    /// any longer. Two tokens under one name are two PCs, and it was asked for
+    /// again at every address it had next.
+    ///
+    /// The token stays where it is, tried first there and named again if it is
+    /// taken: the refusal can also have been another PC's, by the same name, at
+    /// an address the router took from the first one. Refused there too, the
+    /// PC's new one is found by name.
+    static func retire(_ refused: String, forPCNamed name: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
+        for (host, called) in names
+        where called.caseInsensitiveCompare(name) == .orderedSame && stored(host) == refused {
+            forgetName(for: host)
+        }
     }
 
     /// The token proved at a PC called `name` -- any of its addresses that
     /// still holds one -- when they all hold the same one. Nil when none
     /// does, or when two PCs share the name and their tokens differ: a guess
     /// between them would be proving one PC's token to the other.
-    public static func token(forPCNamed name: String) -> String? {
+    /// - Parameter refused: one it has just refused, and so not among them.
+    public static func token(forPCNamed name: String, besides refused: String? = nil) -> String? {
         lock.lock()
         defer { lock.unlock() }
         let names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
         let tokens = Set(names
             .filter { $0.value.caseInsensitiveCompare(name) == .orderedSame }
-            .compactMap { stored($0.key) })
+            .compactMap { stored($0.key) }
+            .filter { $0 != refused })
         return tokens.count == 1 ? tokens.first : nil
     }
 
@@ -248,6 +280,48 @@ public enum TokenStore {
         defaults.set(names, forKey: namesKey)
     }
 
+    /// Tokens the person has had forgotten in this run. A connection holds the
+    /// one it uses, and must not put it back; see `isForgotten`.
+    private static var forgotten: Set<String> = []
+
+    /// Whether `token` was forgotten, and not typed again since.
+    static func isForgotten(_ token: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return forgotten.contains(token)
+    }
+
+    /// `token` was typed, or given at launch: forgotten or not, it is wanted.
+    static func wanted(_ token: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        forgotten.remove(token)
+    }
+
+    /// Forget the pairing at `host` because the person said so, and where its
+    /// token is kept for no PC by name (see `retire`): that is this PC too, and
+    /// it stayed paired there.
+    public static func forget(host: String) {
+        lock.lock()
+        let token = stored(host)
+        if let token { forgotten.insert(token) }
+        // As much of it as can still be read there: by the token, or by the
+        // address when it is another one now, or none.
+        if let damaged = (try? Data(contentsOf: damagedURL)).map({ String(decoding: $0, as: UTF8.self) }),
+           token.map(damaged.contains) == true
+            || damaged.split(separator: "\"").contains(where: { sameHost(String($0), host) }) {
+            try? FileManager.default.removeItem(at: damagedURL)
+        }
+        let names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
+        let others = loaded().filter { kept in
+            kept.value == token && !sameHost(kept.key, host)
+                && !names.keys.contains { sameHost($0, kept.key) }
+        }.map(\.key)
+        lock.unlock()
+        ([host] + others).forEach { remove(for: $0) }
+    }
+
+    /// The token kept for `host` is no good. To forget one, see `forget`.
     public static func remove(for host: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -264,7 +338,9 @@ public enum TokenStore {
         lock.lock()
         defer { lock.unlock() }
         namesDefaults.removeObject(forKey: namesKey)
+        forgotten.formUnion(loaded().values)
         save([:])
+        try? FileManager.default.removeItem(at: damagedURL)
         // The test runner's own preferences, under a test: safe to clear.
         for key in UserDefaults.standard.dictionaryRepresentation().keys
         where legacyDefaultsAreOurs && key.hasPrefix(legacyPrefix) {
@@ -335,13 +411,29 @@ public enum TokenStore {
             .appendingPathComponent("pairing-tokens.json")
     }
 
+    /// Where a token file that is damaged is put aside.
+    private static var damagedURL: URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent("pairing-tokens.damaged.json")
+    }
+
     /// Call with `lock` held.
     private static func loaded() -> [String: String] {
         if let tokens { return tokens }
         var read: [String: String] = [:]
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
-            read = decoded
+        if let data = try? Data(contentsOf: fileURL) {
+            if let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+                read = decoded
+            } else {
+                // Written over by the next pairing, there would be nothing
+                // left to put right.
+                Log.error("[agent] the pairing tokens could not be read: the file is damaged. It is "
+                          + "kept as \(damagedURL.lastPathComponent), and each PC has to be paired again")
+                try? FileManager.default.removeItem(at: damagedURL)
+                try? FileManager.default.moveItem(at: fileURL, to: damagedURL)
+                // As private as the file was meant to be: what damaged it may
+                // have been an editor, which writes its own.
+                try? makePrivate(damagedURL)
+            }
         }
         tokens = read
         return read
@@ -389,16 +481,21 @@ public enum TokenStore {
             } else {
                 try fm.moveItem(at: temporary, to: fileURL)
             }
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-            var excluded = URLResourceValues()
-            excluded.isExcludedFromBackup = true
-            var url = fileURL
-            try url.setResourceValues(excluded)
+            try makePrivate(fileURL)
             return true
         } catch {
             Log.error("[agent] could not save the pairing tokens: \(error.localizedDescription)")
             return false
         }
+    }
+
+    /// Read by this user alone, and in no backup.
+    private static func makePrivate(_ file: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        var url = file
+        try url.setResourceValues(excluded)
     }
 
     // MARK: - Where earlier builds kept them

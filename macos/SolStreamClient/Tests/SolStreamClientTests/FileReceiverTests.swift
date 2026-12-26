@@ -46,6 +46,18 @@ final class FileReceiverTests: XCTestCase {
         XCTAssertFalse(FileReceiver.hasRoom(for: 101, free: (1 << 30) + 100))
     }
 
+    /// macOS answers 0 for what it would clear away on any volume but the one
+    /// it starts from: that is no count, not a full disk.
+    func testRoomOnAnotherDiskIsWhatIsFreeThere() {
+        let gigabyte = 1 << 30
+        XCTAssertEqual(FileReceiver.free(purging: 0, plain: 3 * gigabyte), Int64(3 * gigabyte))
+        XCTAssertEqual(FileReceiver.free(purging: nil, plain: 3 * gigabyte), Int64(3 * gigabyte))
+        XCTAssertEqual(FileReceiver.free(purging: 0, plain: 0), 0, "a full disk is full")
+        XCTAssertEqual(FileReceiver.free(purging: Int64(5 * gigabyte), plain: gigabyte),
+                       Int64(5 * gigabyte), "with what macOS would clear away")
+        XCTAssertNil(FileReceiver.free(purging: nil, plain: nil))
+    }
+
     /// A file from the PC is quarantined, as a browser download is, so
     /// Gatekeeper checks a script or an app before it runs.
     func testAFileFromThePCIsMarkedAsDownloaded() throws {

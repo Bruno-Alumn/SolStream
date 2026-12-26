@@ -201,6 +201,9 @@ final class StreamSession {
     /// What the PC says is wrong at its end, whenever that changes. On main.
     var onHostConditions: ((HostConditions) -> Void)?
 
+    /// The PC let go of what was held here; see `MediaClient`. On main.
+    var onHostLetGo: (() -> Void)?
+
     // MARK: - Watchdog
 
     /// Pictures the decoder has produced. Guarded by `frameCountLock`.
@@ -209,7 +212,14 @@ final class StreamSession {
     private var watchdog: DispatchSourceTimer?
     /// Only ever touched by the watchdog's timer, which runs one event at a
     /// time; made fresh as the watchdog starts.
-    private var liveness = LivenessWatch(startedAt: Date())
+    private var liveness = LivenessWatch(startedAt: awakeNow())
+
+    /// A clock that stands still while the Mac sleeps, as the media client's
+    /// does. By the time of day, the first look after a night was of a stream
+    /// stalled for eight hours: lost at once, or "No picture for 28798s".
+    static func awakeNow(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Date {
+        Date(timeIntervalSinceReferenceDate: uptime)
+    }
 
     private var counters = MediaCounters()
     private let counterLock = NSLock()
@@ -221,6 +231,16 @@ final class StreamSession {
         defer { frameCountLock.unlock() }
         return framesDelivered
     }
+
+    /// Keyframes given to the decoder. Not what has arrived: pictures after a
+    /// lost keyframe are whole, and never reach it.
+    var keyframesTried: UInt64 {
+        pendingLock.lock()
+        defer { pendingLock.unlock() }
+        return keyframesTaken
+    }
+
+    var videoCodec: VideoCodec { media.videoCodec }
 
     var mediaCounters: MediaCounters {
         counterLock.lock()
@@ -360,6 +380,10 @@ final class StreamSession {
                                                               : ", encoding in hardware"))
             DispatchQueue.main.async { self?.onHostConditions?(conditions) }
         }
+        media.onHostLetGo = { [weak self] in
+            Log.info("[session] the PC had heard nothing for seconds and let go of every key")
+            DispatchQueue.main.async { self?.onHostLetGo?() }
+        }
         media.onEnded = { [weak self] reason in
             DispatchQueue.main.async {
                 // Said as what happened: the PC ending the stream is not the
@@ -410,9 +434,11 @@ final class StreamSession {
     private let pendingLock = NSLock()
     private var pending = PendingFrames()   // guarded by pendingLock
     private var draining = false            // guarded by pendingLock
+    private var keyframesTaken: UInt64 = 0  // guarded by pendingLock
 
     /// From the receive thread: queued, and the queue woken if it is idle.
-    private func enqueueVideo(_ annexB: Data, isIdr: Bool) {
+    /// Not private: the tests are the PC.
+    func enqueueVideo(_ annexB: Data, isIdr: Bool) {
         pendingLock.lock()
         let verdict = pending.push(annexB, isIdr: isIdr)
         let dropped = pending.lastDropped
@@ -435,6 +461,7 @@ final class StreamSession {
             pendingLock.lock()
             let frame = pending.takeNext()
             if frame == nil { draining = false }
+            if frame?.isIdr == true { keyframesTaken &+= 1 }
             pendingLock.unlock()
             guard let frame else { return }
             decoder?.decode(frame.data, isIDR: frame.isIdr)
@@ -506,7 +533,7 @@ final class StreamSession {
     /// keyframe fixes that outright, so ask before reporting anything.
     private func startWatchdog() {
         // Before the timer exists, so its first event sees this session's start.
-        liveness = LivenessWatch(startedAt: Date())
+        liveness = LivenessWatch(startedAt: Self.awakeNow())
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + 1, repeating: .milliseconds(500), leeway: .milliseconds(100))
         timer.setEventHandler { [weak self] in self?.checkLiveness() }
@@ -522,7 +549,7 @@ final class StreamSession {
         let what = delivered == 0 ? "no picture yet" : "no frames"
         let silentFor = media.silentFor
         switch liveness.check(delivered: delivered, silent: silentFor >= LivenessWatch.silence,
-                              now: Date()) {
+                              now: Self.awakeNow()) {
         case .quiet:
             break
         case .resumed:

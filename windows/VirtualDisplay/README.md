@@ -143,6 +143,9 @@ mid-session would mean a new encoder and a new parameter set on the Mac, and a
 mode change also fires `WM_DISPLAYCHANGE`, reflowing every application on that
 display. A retarget changes what is captured and never the canvas; a client that
 wants another size opens a new session (`media/session.cpp`).
+The Mac does so when its window moves to a screen that is larger by enough to be
+worth a moment without a picture: it asks what the display would become
+(`canvasLook`), closes the session, sends `canvas` and opens another.
 
 So the Mac sizes the display first, with `canvas`, and then the canvas is fixed
 and windows are resized *within* it. Two consequences worth remembering: several

@@ -27,7 +27,7 @@ enum PairingForget {
     static func forget(hosts: [String], removingLaunchers: Bool,
                        defaults: UserDefaults = .standard) {
         for host in hosts {
-            TokenStore.remove(for: host)
+            TokenStore.forget(host: host)
             WakeOnLAN.setTargets([], for: host, in: defaults)
             StreamPlaces.forget(host: host, in: defaults)
         }

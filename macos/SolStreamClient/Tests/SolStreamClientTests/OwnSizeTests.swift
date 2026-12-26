@@ -4,7 +4,8 @@ import XCTest
 @testable import AgentChannel
 @testable import MediaSession
 @testable import SolStreamClient
-import VideoDecoder
+@testable import InputCapture
+@testable import VideoDecoder
 
 extension AppWindow {
     /// A window on a PC that is not there: never connected, and never shown.
@@ -19,7 +20,8 @@ extension AppWindow {
     }
 
     static func unshown(size: CGSize = CGSize(width: 800, height: 600),
-                        agent: AgentConnection = AgentConnection(host: "::1", port: 9)) -> AppWindow {
+                        agent: AgentConnection = AgentConnection(host: "::1", port: 9),
+                        neighbours: [CGRect] = []) -> AppWindow {
         return AppWindow(
             session: unshownSession(), agent: agent,
             remote: RemoteWindow(id: 1, pid: 1, title: "A", className: "A", x: 0, y: 0,
@@ -27,7 +29,122 @@ extension AppWindow {
                                  isOccluded: false, occludedBy: nil, captionInset: 0),
             display: RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
                                    width: 3600, height: 2338, isPrimary: true, isCaptured: true),
-            tile: CGRect(origin: .zero, size: size))
+            tile: CGRect(origin: .zero, size: size), neighbours: { neighbours })
+    }
+}
+
+/// An app that does not answer the PC just as it is placed: a game loading, a
+/// heavy app starting.
+final class SlowToAnswerTests: XCTestCase {
+    private var delays: [TimeInterval] = []
+
+    /// The PC here asks for no token, which a Mac that has one for its
+    /// address does not take.
+    private var store: TemporaryPairings?
+
+    override func setUpWithError() throws {
+        store = try TemporaryPairings()
+        delays = AppWindow.placementRetryDelays
+        AppWindow.placementRetryDelays = [0.05, 0.05, 0.05, 0.05]
+    }
+
+    override func tearDown() {
+        AppWindow.placementRetryDelays = delays
+        store = nil
+    }
+
+    /// What the PC was asked, in order, by a window placed on one that
+    /// answers `place` and `lock` as told, by how many of each came before.
+    /// - Parameter then: done after `seconds`, and given as long again.
+    private func asked(for seconds: TimeInterval, place: @escaping (Int) -> Bool,
+                       lock: @escaping (Int) -> Bool,
+                       then: ((AppWindow) -> Void)? = nil) throws -> [String] {
+        _ = NSApplication.shared
+        let gate = NSLock()
+        var seen: [String] = []
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 10)) {
+                let command = request["cmd"] as? String ?? ""
+                guard command == "place" || command == "lock" else {
+                    connection.send(#"{"type":"\#(command)","ok":true}"#)
+                    continue
+                }
+                gate.lock()
+                let before = seen.filter { $0 == command }.count
+                seen.append(command)
+                gate.unlock()
+                if command == "lock" {
+                    connection.send(#"{"type":"locked","ok":\#(lock(before)),"on":true}"#)
+                } else {
+                    connection.send(#"{"type":"placed","ok":\#(place(before)),"x":0,"y":0,"w":800,"h":600}"#)
+                }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.connect()
+        func spin(until ready: () -> Bool, _ seconds: TimeInterval) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        spin(until: { agent.isConnected }, 5)
+        XCTAssertTrue(agent.isConnected)
+        let window = AppWindow.unshown(agent: agent)
+        window.placeAndLock()
+        spin(until: { false }, seconds)
+        if let then {
+            gate.lock()
+            seen.append("then")
+            gate.unlock()
+            then(window)
+            spin(until: { false }, seconds)
+        }
+        gate.lock()
+        defer { gate.unlock() }
+        return seen
+    }
+
+    /// It stayed on the PC's monitor, and bare desktop was streamed.
+    func testAWindowThatDidNotAnswerIsPlacedAndHeldOnceItDoes() throws {
+        let seen = try asked(for: 0.9, place: { $0 >= 2 }, lock: { $0 >= 1 })
+        XCTAssertEqual(seen, ["place", "lock", "place", "place", "lock"])
+    }
+
+    /// Placed by the time it is asked, but not when it was to be held.
+    func testAWindowThatWasNotHeldIsHeldLater() throws {
+        let seen = try asked(for: 0.9, place: { _ in true }, lock: { $0 >= 1 })
+        XCTAssertEqual(seen, ["place", "lock", "place", "lock"])
+    }
+
+    /// The connection came back while the next try was half a minute off.
+    func testComingBackStartsTheTriesAgain() throws {
+        AppWindow.placementRetryDelays = [0.05, 5, 5, 5]
+        let seen = try asked(for: 0.4, place: { _ in false }, lock: { _ in false },
+                             then: { $0.reassertOnHost() })
+        let after = seen.drop { $0 != "then" }.filter { $0 == "place" }.count
+        XCTAssertEqual(after, 2, "\(seen)")
+    }
+
+    /// The last try held the window: the next trouble has all of them again.
+    func testAWindowHeldAtLastIsAskedForAgainNextTime() throws {
+        let seen = try asked(for: 0.6, place: { (2...4).contains($0) }, lock: { $0 >= 3 },
+                             then: { $0.placeAgain() })
+        let before = seen.prefix { $0 != "then" }
+        XCTAssertEqual(before.last, "lock", "\(seen)")
+        let after = seen.drop { $0 != "then" }.filter { $0 == "place" }.count
+        // And the look it takes at every window a second after it opens.
+        XCTAssertGreaterThanOrEqual(after, 5, "\(seen)")
+    }
+
+    /// One that never does is not asked for ever.
+    func testAWindowThatNeverAnswersIsLeftInTheEnd() throws {
+        let places = try asked(for: 0.9, place: { _ in false }, lock: { _ in false })
+        XCTAssertEqual(places.filter { $0 == "place" }.count, 5)
+        let locks = try asked(for: 0.9, place: { _ in true }, lock: { _ in false })
+        XCTAssertEqual(locks.filter { $0 == "lock" }.count, 5)
     }
 }
 
@@ -57,6 +174,171 @@ final class OwnSizeTests: XCTestCase {
         window.applySizeLimits(placement(maximum: CGSize(width: 500, height: 0)), achieved: shown, scale: 1)
         XCTAssertEqual(window.window?.contentMaxSize.width, 500)
         XCTAssertGreaterThan(window.window?.contentMaxSize.height ?? 0, 100_000)
+    }
+
+    /// A dialog of one size, taller than the Mac's screen: all of it is shown,
+    /// smaller, with its buttons on the screen. It was held at the screen's
+    /// height, given its own, and hung off the bottom.
+    func testAFixedWindowTallerThanTheScreenIsShownWhole() throws {
+        let window = AppWindow.unshown()
+        let mac = try XCTUnwrap(window.window)
+        let visible = try XCTUnwrap(mac.screen ?? NSScreen.main).visibleFrame
+        let shown = CGRect(x: 0, y: 0, width: 900, height: (visible.height * 1.5).rounded())
+        let placement = AgentConnection.Placement(frame: shown, minimumSize: .zero, maximumSize: .zero,
+                                                  isResizable: false, resizeBorder: 0, missed: 0)
+        window.lastPlacement = placement
+        window.applySizeLimits(placement, achieved: shown, scale: 1)
+        window.matchWindow(to: shown, scale: 1, room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
+        let content = try XCTUnwrap(mac.contentView).bounds.size
+        XCTAssertLessThanOrEqual(mac.frame.height, visible.height + 1)
+        XCTAssertGreaterThan(mac.frame.height, visible.height - 3, "no smaller than it takes")
+        XCTAssertEqual(content.width / content.height, shown.width / shown.height, accuracy: 0.01)
+        XCTAssertEqual(mac.contentMaxSize, content, "held at the size it was given")
+        XCTAssertGreaterThanOrEqual(mac.frame.minY, visible.minY - 1)
+        // One that fits is shown as it is.
+        XCTAssertEqual(AppWindow.wholeScale(2, pixels: CGSize(width: 800, height: 600),
+                                            room: CGSize(width: 1500, height: 900)), 2)
+        window.close()
+    }
+
+    /// Zoomed on a screen larger than the PC's, a window whose app took just
+    /// the size it was asked for stays as it is. Rounded up on the way there
+    /// and back, it grew by a point each time, past the edge of the screen.
+    func testAnEnlargedWindowKeepsItsSize() throws {
+        let room = CGRect(x: 0, y: 0, width: 1024, height: 576)
+        for size in [CGSize(width: 1201, height: 675), CGSize(width: 1183, height: 641),
+                     CGSize(width: 1100, height: 607)] {
+            let window = AppWindow.unshown()
+            let mac = try XCTUnwrap(window.window)
+            mac.contentMinSize = NSSize(width: 1, height: 1)
+            mac.setContentSize(size)
+            let scale = AppWindow.fittedScale(1, size: size, room: room.size, fills: true)
+            XCTAssertLessThan(scale, 1)
+            for _ in 0..<5 {
+                let now = try XCTUnwrap(mac.contentView).bounds.size
+                window.matchWindow(to: CGRect(x: 0, y: 0, width: min((now.width * scale).rounded(), 1024),
+                                              height: min((now.height * scale).rounded(), 576)),
+                                   scale: scale, room: room)
+            }
+            XCTAssertEqual(mac.contentView?.bounds.size, size)
+            window.close()
+        }
+    }
+
+    /// A window and a dialog both offer the input method its own keys, and the
+    /// stream tells its windows of a PC that let go of everything.
+    func testTheInputMethodAndALettingGoAreWiredUp() throws {
+        let parent = AppWindow.unshown()
+        let dialog = OwnedWindow(
+            session: AppWindow.unshownSession(), agent: AgentConnection(host: "::1", port: 9),
+            opened: OpenedWindow(id: 2, parent: 1, pid: 1, owned: true, x: 0, y: 0, width: 400,
+                                 height: 300, title: "Save As"),
+            display: RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                   width: 3600, height: 2338, isPrimary: true, isCaptured: true),
+            parent: parent)
+        func picture(in view: NSView?) -> MetalView? {
+            (view as? MetalView) ?? view?.subviews.lazy.compactMap(picture).first
+        }
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{b}", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 0x28))
+        for (window, capture) in [(parent.window, parent.inputCapture), (dialog.window, dialog.inputCapture)] {
+            let view = try XCTUnwrap(picture(in: window?.contentView))
+            view.offersKey = { _ in true }
+            view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+            XCTAssertTrue(try XCTUnwrap(capture?.inputMethodConverts)(key))
+        }
+        let session = AppWindow.unshownSession()
+        AppDelegate().wire(session, host: "::1", agent: AgentConnection(host: "::1", port: 9))
+        XCTAssertNotNil(session.onHostLetGo)
+        parent.close()
+    }
+
+    /// Beside another window this one stops at its edge; in full screen it is
+    /// over it, and may have the whole display. The app's own maximum stays.
+    func testRoomBesideANeighbourIsNoLimitInFullScreen() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let scale = AppWindow.pixelsPerPoint(backing: screen.backingScaleFactor, isVirtual: true)
+        for (own, expected) in [(CGFloat(0), CGFloat(100_000)), (2500 * scale, 2500)] {
+            let window = AppWindow.unshown(neighbours: [CGRect(x: 1200, y: 0, width: 800, height: 600)])
+            let mac = try XCTUnwrap(window.window)
+            let shown = CGRect(x: 0, y: 0, width: 800, height: 600)
+            let placement = AgentConnection.Placement(
+                frame: shown, minimumSize: .zero, maximumSize: CGSize(width: own, height: 0),
+                isResizable: true, resizeBorder: 0, missed: 0)
+            window.lastPlacement = placement
+            window.applySizeLimits(placement, achieved: shown, scale: 1)
+            XCTAssertLessThan(mac.contentMaxSize.width, 1300)
+            window.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+            XCTAssertGreaterThanOrEqual(mac.contentMaxSize.width, expected)
+            if own > 0 { XCTAssertEqual(mac.contentMaxSize.width, expected) }
+            // Out again, or never in: held to its room as before.
+            window.windowDidFailToEnterFullScreen(mac)
+            XCTAssertLessThan(mac.contentMaxSize.width, 1300)
+            // Its app now of one size, it is held to that and not to its room:
+            // let go of to follow the app into full screen, it stays so.
+            let fixed = AgentConnection.Placement(frame: shown, minimumSize: .zero, maximumSize: .zero,
+                                                  isResizable: false, resizeBorder: 0, missed: 0)
+            window.lastPlacement = fixed
+            window.applySizeLimits(fixed, achieved: shown, scale: 1)
+            AppWindow.liftPin(on: mac)
+            window.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+            XCTAssertTrue(mac.styleMask.contains(.resizable))
+            window.close()
+        }
+    }
+
+    /// A Korean syllable still being composed is typed as another app comes
+    /// forward, from a window or a dialog of it; half a word of another
+    /// language is dropped. So is the syllable when the keyboard only goes to
+    /// another window here: a dialog that opened on the PC would get it.
+    func testASyllableIsTypedAsAnotherAppTakesTheKeyboard() throws {
+        let parent = AppWindow.unshown()
+        let dialog = OwnedWindow(
+            session: AppWindow.unshownSession(), agent: AgentConnection(host: "::1", port: 9),
+            opened: OpenedWindow(id: 2, parent: 1, pid: 1, owned: true, x: 0, y: 0, width: 400,
+                                 height: 300, title: "Save As"),
+            display: RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                   width: 3600, height: 2338, isPrimary: true, isCaptured: true),
+            parent: parent)
+        let resigned = Notification(name: NSWindow.didResignKeyNotification)
+        for (window, capture, resign) in [
+            (parent.window, parent.inputCapture, { parent.windowDidResignKey(resigned) }),
+            (dialog.window, dialog.inputCapture, { dialog.windowDidResignKey(resigned) }),
+        ] {
+            let view = try XCTUnwrap(window?.contentView as? MetalView)
+            let capture = try XCTUnwrap(capture)
+            var texts: [Data] = []
+            capture.onInput = { if $0.first == SMTInput.Kind.text.rawValue { texts.append($0) } }
+            capture.modifierFlagsNow = { [] }
+            capture.inputMethodIsSelected = { true }
+            for (korean, leaving) in [(true, true), (true, false), (false, true)] {
+                capture.inputMethodIsKorean = { korean }
+                capture.enableCapture()
+                view.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0),
+                                   replacementRange: NSRange(location: NSNotFound, length: 0))
+                if leaving { parent.appIsLeaving(); dialog.appIsLeaving() }
+                resign()
+                XCTAssertFalse(view.hasMarkedText())
+                XCTAssertEqual(texts, SMTInput.text("한"), "korean: \(korean), leaving: \(leaving)")
+            }
+        }
+    }
+
+    /// The error card taken down because pictures came back gives the window
+    /// its input back too.
+    func testInputComesBackWithThePictures() throws {
+        let window = AppWindow.unshown()
+        let capture = try XCTUnwrap(window.inputCapture)
+        capture.acceptsInput = { true }
+        capture.modifierFlagsNow = { [] }
+        capture.enableCapture()
+        defer { capture.disableCapture() }
+        window.setError("Lost the stream")
+        XCTAssertFalse(capture.takesEditCommands)
+        window.hideStatus()
+        XCTAssertTrue(capture.takesEditCommands)
     }
 
     /// What an input method composes shows in a dialog too, until it settles.

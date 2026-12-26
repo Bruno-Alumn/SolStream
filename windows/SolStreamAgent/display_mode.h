@@ -57,6 +57,36 @@ inline unsigned ChooseRefresh(const std::vector<unsigned>& offered, unsigned tar
     return chosen;
 }
 
+/// A display's size, in pixels.
+struct DisplaySize {
+    unsigned width = 0;
+    unsigned height = 0;
+};
+
+/// The size to put a display at, out of those it offers, for a Mac that wants
+/// `want`: the smallest that covers it, so that nothing is enlarged there, and
+/// failing any of those the largest there is. None past the encoder's limit;
+/// 0 by 0 when that leaves none.
+inline DisplaySize ChooseSize(const std::vector<DisplaySize>& offered, DisplaySize want) {
+    const auto area = [](const DisplaySize& size) {
+        return static_cast<unsigned long long>(size.width) * size.height;
+    };
+    DisplaySize covering, largest;
+    for (const DisplaySize& size : offered) {
+        if (size.width > kLargestCanvas || size.height > kLargestCanvas) {
+            continue;
+        }
+        if (area(size) > area(largest)) {
+            largest = size;
+        }
+        if (size.width >= want.width && size.height >= want.height
+            && (covering.width == 0 || area(size) < area(covering))) {
+            covering = size;
+        }
+    }
+    return covering.width != 0 ? covering : largest;
+}
+
 /// Whether setup can leave an attached display at this size. Any size the
 /// encoder takes will do: the ladder is what setup attaches at, but the Mac's
 /// `canvas` may have chosen another of the modes the driver offers, and

@@ -11,6 +11,7 @@
 #include <mutex>
 #include <new>
 
+#include "clipboard.h"
 #include "media/log.h"
 #include "util.h"
 
@@ -302,6 +303,7 @@ OutgoingImage g_outgoing;
 /// A PNG from the Mac, chunk by chunk.
 std::vector<unsigned char> g_incoming;
 long long g_incoming_total = 0;  ///< the total its first chunk said
+DWORD g_incoming_over = 0;  ///< the clipboard's sequence number at its first chunk
 
 /// A file from the Mac, chunk by chunk.
 struct Upload {
@@ -515,7 +517,8 @@ std::string ClipboardImageGetJson(long long seq, long long offset) {
          + ",\"data\":\"" + Base64Encode(g_outgoing.png.data() + start, length) + "\"}";
 }
 
-std::string ClipboardImageSetJson(long long offset, long long total, const std::string& base64) {
+std::string ClipboardImageSetJson(long long offset, long long total, const std::string& base64,
+                                  const std::string& mark) {
     std::lock_guard<std::mutex> guard(g_transfer_mutex);
     if (total <= 0 || static_cast<unsigned long long>(total) > kMaxClipboardImageBytes) {
         return Error("clipboardImage", "too large");
@@ -523,6 +526,7 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     if (offset == 0) {
         g_incoming.clear();
         g_incoming_total = total;
+        g_incoming_over = GetClipboardSequenceNumber();
     }
     std::vector<unsigned char> chunk;
     // The same total throughout: a smaller one part way would finish early
@@ -558,6 +562,15 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     if (!lock.held()) {
         return Error("clipboardImage", "clipboard busy");
     }
+    // Something was copied here while the picture came, seconds of it over a
+    // slow link: the newer copy stays. Taken all the same, for the Mac not to
+    // send it again, and with 0, which no clipboard here has for its number,
+    // so that it asks for the newer one and knows it for that. A clipboard
+    // only emptied, as a password manager does, holds nothing newer.
+    if (GetClipboardSequenceNumber() != g_incoming_over && CountClipboardFormats() > 0) {
+        Log("[transfer] something newer was copied here; not putting the Mac's picture over it");
+        return "{\"type\":\"clipboardImage\",\"ok\":true,\"done\":true,\"seq\":0}";
+    }
     EmptyClipboard();
     // Both: PNG for what reads it and keeps transparency, the DIB for
     // everything else. Windows makes CF_BITMAP and CF_DIBV5 from the DIB.
@@ -566,6 +579,7 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     if (!asPng && !asDib) {
         return Error("clipboardImage", "clipboard rejected it");
     }
+    SetClipboardMark(mark);
     return "{\"type\":\"clipboardImage\",\"ok\":true,\"done\":true,\"seq\":"
          + std::to_string(GetClipboardSequenceNumber()) + "}";
 }

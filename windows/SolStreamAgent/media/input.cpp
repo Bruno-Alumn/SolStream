@@ -423,12 +423,35 @@ uint32_t InputInjector::Apply(const unsigned char* plaintext, size_t length) {
     }
     return walk_.Apply(plaintext, length,
                        [this](unsigned char kind, const unsigned char* body, size_t bodyLen) {
-                           return ApplyOne(kind, body, bodyLen);
+                           return ApplyWithModifiers(kind, body, bodyLen);
                        });
+}
+
+bool InputInjector::ApplyWithModifiers(unsigned char kind, const unsigned char* body,
+                                       size_t length) {
+    const bool scan = kind == kInputKeyScan;
+    const unsigned char needed = (scan || kind == kInputKey) && length >= 4
+        ? lostModifiers_.Needed((uint16_t) smt::ReadBE(body, 2), scan, body[2] != 0, body[3]) : 0;
+    if (needed == 0) { return ApplyOne(kind, body, length); }
+    static constexpr struct { unsigned char modifier; uint16_t code; } kKeys[] = {
+        {LostModifiers::kShift, 0x2A}, {LostModifiers::kControl, 0x1D}, {LostModifiers::kAlt, 0x38}};
+    for (const auto& key : kKeys) {
+        INPUT press{};
+        if ((needed & key.modifier) != 0 && BuildScanKeyInput(key.code, true, &press)
+            && SendTagged(1, &press, sizeof(INPUT)) == 1) {
+            TrackKey(kHeldByScan | key.code, true);
+        }
+    }
+    const bool applied = ApplyOne(kind, body, length);
+    for (const auto& key : kKeys) {
+        if ((needed & key.modifier) != 0) { LetGo(kHeldByScan | key.code); }
+    }
+    return applied;
 }
 
 void InputInjector::Reset() {
     walk_.Reset();
+    lostModifiers_.Reset();
     // Asked afresh each session: the PC's Caps Lock may have been changed at
     // the PC since the last one.
     capsLock_ = CapsLockBelief{};
@@ -669,6 +692,11 @@ void InputInjector::RetryOwedReleases() {
             owedButtons_ = (unsigned char) (owedButtons_ & ~bit);
         }
     }
+}
+
+void InputInjector::ReleaseAfterSilence() {
+    ReleaseAll();
+    lostModifiers_.LetGo();
 }
 
 void InputInjector::ReleaseAll() {

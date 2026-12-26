@@ -888,7 +888,9 @@ void RunWholePc(Packetizer& packetizer, const std::function<bool()>& running,
                 continue;
             }
             const HRESULT hr = OpenLoopback(loopback);
-            noDevice.store(absence.Looked(SUCCEEDED(hr), now));
+            // Not opened is not the same as not there: an app playing to it
+            // alone keeps everybody else out.
+            noDevice.store(absence.Looked(SUCCEEDED(hr) || HasOutputDevice(), now));
             if (FAILED(hr)) {
                 if (reopen.OpenFailed(hr, now)) {
                     Log("[media] audio loopback unavailable (0x%08lX); trying again every half second",

@@ -49,6 +49,10 @@ public final class MediaClient {
     /// What the PC says is wrong at its end, whenever that changes; nothing is
     /// until the first call. On the receive thread.
     public var onHostConditions: ((HostConditions) -> Void)?
+    /// The PC has let go of every key and button this side held, having heard
+    /// nothing from here for too long, and hears it again. On the receive
+    /// thread.
+    public var onHostLetGo: (() -> Void)?
     /// Called when the session gives up: the host stopped answering.
     public var onEnded: ((EndReason) -> Void)?
 
@@ -135,6 +139,8 @@ public final class MediaClient {
     private var lastTickAt: UInt64 = 0
     /// As the host last said. Receive-thread only, so it needs no lock.
     private var hostConditions: HostConditions = []
+    /// The same, of `onHostLetGo`.
+    private var lettingsGo: UInt16 = 0
 
     // Input: sequence numbers, the unacknowledged tail, and the repeat timer.
     private var nextSeq: UInt32 = 1
@@ -1018,6 +1024,10 @@ public final class MediaClient {
             if stat.conditions != hostConditions {
                 hostConditions = stat.conditions
                 onHostConditions?(stat.conditions)
+            }
+            if SMTHostStat.hasLetGo(stat.lettingsGo, since: lettingsGo) {
+                lettingsGo = stat.lettingsGo
+                onHostLetGo?()
             }
         case SMT.typeBye:
             Log.info("[media] the host ended the session")

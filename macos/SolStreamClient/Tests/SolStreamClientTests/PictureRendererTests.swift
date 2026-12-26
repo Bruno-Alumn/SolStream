@@ -66,6 +66,20 @@ final class PictureRendererTests: XCTestCase {
         XCTAssertLessThan(meanApart, 0.8, what, line: line)
     }
 
+    /// The shaders not built once are built for the next view, and only once.
+    func testWhatFailedToBeMadeIsMadeAgain() {
+        var tries = 0
+        let thing = UntilMade { () -> Int? in
+            tries += 1
+            return tries < 3 ? nil : tries
+        }
+        XCTAssertNil(thing.value)
+        XCTAssertNil(thing.value)
+        XCTAssertEqual(thing.value, 3)
+        XCTAssertEqual(thing.value, 3)
+        XCTAssertEqual(tries, 3)
+    }
+
     func testBlackWhiteAndGreysAreNeutral() throws {
         for (format, black, white) in [(video, 16, 235), (full, 0, 255)] {
             for luma in [black, (black + white) / 2, white] {
@@ -126,11 +140,43 @@ final class PictureRendererTests: XCTestCase {
         let whole = try draw(picture)
         for (x, y, width, height) in [(0, 0, 20, 10), (1, 0, 21, 11), (7, 13, 9, 5), (43, 27, 21, 21)] {
             let part = try draw(picture, x: x, y: y, width: width, height: height)
-            for row in 0..<height {
-                for column in 0..<width where part.at(column, row) != whole.at(x + column, y + row) {
+            // But for a last column or row whose colour is half from beside it.
+            let columns = (x + width) % 2 == 0 && x + width < 64 ? width - 1 : width
+            let rows = (y + height) % 2 == 0 && y + height < 48 ? height - 1 : height
+            for row in 0..<rows {
+                for column in 0..<columns where part.at(column, row) != whole.at(x + column, y + row) {
                     return XCTFail("\(column),\(row) of the part at \(x),\(y)")
                 }
             }
+        }
+    }
+
+    /// A target a little larger repeats the part's last row and column: what
+    /// comes next in the picture is another window.
+    func testBeyondThePartItsEdgeIsRepeated() throws {
+        for format in [video, kCVPixelFormatType_32BGRA] {
+            let picture = format == video
+                ? try planar(64, 48, video) { x, y in (30 + x * 3, 60 + y * 3, 200 - x * 2) }
+                : try gradient(64, 48)
+            let part = try draw(picture, x: 5, y: 7, width: 21, height: 11)
+            let larger = try draw(picture, x: 5, y: 7, width: 21, height: 11, beyond: 2)
+            for y in 0..<13 {
+                for x in 0..<23 where larger.at(x, y) != part.at(min(x, 20), min(y, 10)) {
+                    return XCTFail("\(x),\(y)")
+                }
+            }
+        }
+    }
+
+    /// A white window beside a red one takes none of its red, at any edge its
+    /// own pixels end on.
+    func testAPartTakesNoColourFromBesideIt() throws {
+        let picture = try planar(64, 48, video) { x, y in
+            x < 20 && y < 20 ? (235, 128, 128) : (63, 102, 240)
+        }
+        let part = try draw(picture, x: 0, y: 0, width: 20, height: 20, beyond: 2)
+        for at in [(19, 0), (0, 19), (21, 21)] {
+            XCTAssertEqual(part.at(at.0, at.1), Pixel(b: 255, g: 255, r: 255, a: 255), "\(at)")
         }
     }
 
@@ -145,19 +191,7 @@ final class PictureRendererTests: XCTestCase {
     // MARK: - Formats and memory
 
     func testAPackedPictureIsPassedOnAsItIs() throws {
-        let picture = try buffer(8, 8, kCVPixelFormatType_32BGRA)
-        CVPixelBufferLockBaseAddress(picture, [])
-        let base = CVPixelBufferGetBaseAddress(picture)!.assumingMemoryBound(to: UInt8.self)
-        let stride = CVPixelBufferGetBytesPerRow(picture)
-        for y in 0..<8 {
-            for x in 0..<8 {
-                for (index, value) in [x * 30, y * 30, 200, 7].enumerated() {
-                    base[y * stride + x * 4 + index] = UInt8(value)
-                }
-            }
-        }
-        CVPixelBufferUnlockBaseAddress(picture, [])
-        XCTAssertEqual(try draw(picture).at(3, 5), Pixel(b: 90, g: 150, r: 200, a: 255))
+        XCTAssertEqual(try draw(try gradient(8, 8)).at(3, 5), Pixel(b: 9, g: 15, r: 200, a: 255))
     }
 
     func testAFormatNobodyAsksForIsNotDrawn() throws {
@@ -189,7 +223,8 @@ final class PictureRendererTests: XCTestCase {
                     CVPixelBufferGetIOSurface(picture)?.takeUnretainedValue())))
                 let planes = try XCTUnwrap(renderer.planes(of: picture, cache: cache))
                 let commands = try XCTUnwrap(queue.makeCommandBuffer())
-                XCTAssertTrue(renderer.draw(planes, from: (0, 0), into: target, with: commands))
+                XCTAssertTrue(renderer.draw(planes, part: CGRect(x: 0, y: 0, width: 64, height: 64),
+                                            into: target, with: commands))
                 commands.commit()
                 commands.waitUntilCompleted()
             }
@@ -226,6 +261,19 @@ final class PictureRendererTests: XCTestCase {
             kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true,
         ] as CFDictionary, &made)
         return try XCTUnwrap(made)
+    }
+
+    /// A packed picture, each pixel its own.
+    private func gradient(_ width: Int, _ height: Int) throws -> CVPixelBuffer {
+        let picture = try buffer(width, height, kCVPixelFormatType_32BGRA)
+        CVPixelBufferLockBaseAddress(picture, [])
+        defer { CVPixelBufferUnlockBaseAddress(picture, []) }
+        let base = CVPixelBufferGetBaseAddress(picture)!, stride = CVPixelBufferGetBytesPerRow(picture)
+        for y in 0..<height {
+            let row = (base + y * stride).bindMemory(to: Pixel.self, capacity: width)
+            for x in 0..<width { row[x] = Pixel(b: UInt8(x * 3), g: UInt8(y * 3), r: 200, a: 7) }
+        }
+        return picture
     }
 
     /// A picture of the given Y, Cb and Cr; the colour of the top left of each
@@ -275,14 +323,15 @@ final class PictureRendererTests: XCTestCase {
     }
 
     private func draw(_ picture: CVPixelBuffer, x: Int = 0, y: Int = 0, width: Int? = nil,
-                      height: Int? = nil) throws -> Pixels {
+                      height: Int? = nil, beyond: Int = 0) throws -> Pixels {
         let renderer = try XCTUnwrap(PictureRenderer.shared)
-        let width = width ?? CVPixelBufferGetWidth(picture)
-        let height = height ?? CVPixelBufferGetHeight(picture)
+        let part = CGRect(x: x, y: y, width: width ?? CVPixelBufferGetWidth(picture),
+                          height: height ?? CVPixelBufferGetHeight(picture))
+        let width = Int(part.width) + beyond, height = Int(part.height) + beyond
         let target = try target(renderer, width, height)
         let planes = try XCTUnwrap(renderer.planes(of: picture, cache: try cache(renderer)))
         let commands = try XCTUnwrap(renderer.device.makeCommandQueue()?.makeCommandBuffer())
-        XCTAssertTrue(renderer.draw(planes, from: (x, y), into: target, with: commands))
+        XCTAssertTrue(renderer.draw(planes, part: part, into: target, with: commands))
         let row = width * 4
         let read = try XCTUnwrap(renderer.device.makeBuffer(length: row * height,
                                                             options: .storageModeShared))

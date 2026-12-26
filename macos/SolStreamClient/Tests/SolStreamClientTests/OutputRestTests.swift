@@ -14,6 +14,20 @@ final class OutputRestTests: XCTestCase {
         XCTAssertFalse(rest.rests(at: 120 * second), "stopped twice")
     }
 
+    /// Built anew again and again, under silence that keeps arriving.
+    func testAnOutputBuiltAnewStillRests() {
+        var rest = OutputRest(allowed: true)
+        rest.restarted(at: 100 * second)
+        XCTAssertFalse(rest.rests(at: 105 * second))
+        rest.restarted(at: 107 * second)
+        XCTAssertFalse(rest.rests(at: 114 * second))
+        XCTAssertTrue(rest.rests(at: 116 * second))
+        // Long after the last sound, it is not stopped before it has begun.
+        rest.restarted(at: 200 * second)
+        XCTAssertFalse(rest.rests(at: 205 * second))
+        XCTAssertTrue(rest.rests(at: 206 * second))
+    }
+
     /// Packets of silence, as one app's sound sends between sounds, do not
     /// keep it going, and are not queued up while it rests.
     func testSilenceArrivingIsStillSilence() {
@@ -80,6 +94,23 @@ final class OutputWakeTests: XCTestCase {
         wake.started(asked: true, at: 100 * second)
         XCTAssertTrue(wake.failed(asked: false, at: 107 * second))
         XCTAssertFalse(wake.failed(asked: false, at: 120 * second))
+    }
+
+    /// A speaker slower than any known gets there: each new output is given
+    /// twice the time, until one asks.
+    func testEachOneGivenUpIsFollowedByMorePatience() {
+        var wake = OutputWake()
+        var now = 100 * second
+        for patience: UInt64 in [6, 12, 24, 24] {
+            wake.built(at: now)
+            XCTAssertFalse(wake.failed(asked: false, at: now + (patience - 1) * second))
+            now += (patience + 1) * second
+            XCTAssertTrue(wake.failed(asked: false, at: now))
+        }
+        wake.built(at: now)
+        XCTAssertFalse(wake.failed(asked: true, at: now + second))
+        wake.built(at: now)
+        XCTAssertTrue(wake.failed(asked: false, at: now + 7 * second))
     }
 
     /// Notification sounds, each over long before the time is up.

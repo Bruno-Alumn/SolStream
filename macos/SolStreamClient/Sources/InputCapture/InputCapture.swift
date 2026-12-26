@@ -217,6 +217,8 @@ public final class InputCapture {
     /// accent with the next key itself, so neither half of one goes to the
     /// host.
     private var swallowedDeadKeys: Set<UInt16> = []
+    /// Keys whose press went as text, to swallow the release of.
+    private var keysSentAsText: Set<UInt16> = []
 
     /// Whether a key event came from an ISO keyboard, which decides two keys'
     /// places. Replaceable so the tests do not depend on the keyboard of the
@@ -400,6 +402,7 @@ public final class InputCapture {
     /// Either key the PC has as Ctrl.
     private static let controlOrCommandBits = modifierFamilies[1].left | modifierFamilies[1].right
         | commandBits
+    private static let shiftBits = modifierFamilies[0].left | modifierFamilies[0].right
 
     /// Which modifier keys an event's flags say are down, as device bits.
     ///
@@ -527,7 +530,9 @@ public final class InputCapture {
     /// By macOS key code, as the host was told it: a key's release is sent the
     /// way its press was, whatever else is held by then. `chord` marks a key
     /// pressed while ⌘ was down -- see `releaseChordKeys`.
-    private var heldKeys: [UInt16: (key: HostKey, chord: Bool)] = [:]
+    private var heldKeys: [UInt16: (key: HostKey, chord: Bool, since: TimeInterval)] = [:]
+    /// The clock of `since`, for the tests to set.
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     // MARK: The Mac's input method
 
@@ -537,6 +542,16 @@ public final class InputCapture {
     public var inputMethodHandles: ((NSEvent) -> Bool)?
     /// Whether the input method has text it has not settled on yet.
     public var inputMethodComposing: (() -> Bool)?
+    /// Offers the input method a key with which it may write its word another
+    /// way, and says whether it did. If not, the word is as it was.
+    public var inputMethodConverts: ((NSEvent) -> Bool)?
+    /// Types what the input method is composing, as it stands, and tells the
+    /// input method.
+    public var settlesComposition: (() -> Void)?
+    /// Whether the selected input method is a Korean one; as below.
+    var inputMethodIsKorean: () -> Bool = { InputCapture.selected(language: "ko") }
+    /// Or a Japanese one.
+    var inputMethodIsJapanese: () -> Bool = { InputCapture.selected(language: "ja") }
     /// Whether a composing input method is selected; `inputMethodSelected`,
     /// other than in the tests, which cannot select one.
     var inputMethodIsSelected: () -> Bool = InputCapture.inputMethodSelected
@@ -738,18 +753,27 @@ public final class InputCapture {
     /// is composing -- Return to settle, Delete to take back, the arrows to
     /// pick a candidate. What it settles on reaches the PC as text
     /// (`sendText`). Keys that do not type, with nothing being composed, still
-    /// go to the PC as keys: Return, Tab, the arrows, Escape. ⌘ and ⌃ chords
-    /// never go to the input method.
+    /// go to the PC as keys: Return, Tab, the arrows, Escape. ⌘, ⌃ and ⌥
+    /// chords do not go to the input method: one it has no use for comes back
+    /// from AppKit as a control character typed over the word. But for the
+    /// few with which Japanese writes the word another way, ⌃K in katakana,
+    /// and those only where the view can take the attempt back.
     private func routeToInputMethod(_ event: NSEvent) -> Bool {
         if event.type == .keyUp {
             return keysAtInputMethod.remove(event.keyCode) != nil
         }
-        // Not in gaming mode, where letters are controls, nor with ⌥ held,
-        // which the PC has as Alt: Alt+F is a menu there, not a letter here.
         guard let hand = inputMethodHandles, Self.pointerMode != .gaming, !isPointerCaptured,
-              event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               inputMethodIsSelected() else { return false }
         let composing = inputMethodComposing?() ?? false
+        if composing, Self.isJapaneseConversion(event), inputMethodIsJapanese(),
+           inputMethodConverts?(event) == true {
+            keysAtInputMethod.insert(event.keyCode)
+            followsDeadKey = false
+            return true
+        }
+        // Not in gaming mode, where letters are controls, nor with ⌥ held,
+        // which the PC has as Alt: Alt+F is a menu there, not a letter here.
+        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
         // Space with nothing composed is the Space key, not the input
         // method's full-width space: it pauses a video, it is a game's jump.
         let typesWord = Self.typesCharacters(event) && event.keyCode != 0x31
@@ -760,21 +784,70 @@ public final class InputCapture {
         return true
     }
 
+    /// ⌃ and nothing else with J, K, L, ; or ' (: on a Japanese keyboard):
+    /// hiragana, katakana, Latin letters, and the narrow forms of the two.
+    static func isJapaneseConversion(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.command, .control, .option, .shift]) == .control
+            && ["j", "k", "l", ";", "'", ":"].contains(event.charactersIgnoringModifiers?.lowercased())
+    }
+
     /// Whether the selected input source is an input method that composes,
     /// as opposed to a keyboard layout -- or an input method in a mode that
     /// types Latin letters straight, like Japanese's alphanumeric mode.
     static func inputMethodSelected() -> Bool {
-        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
-            return false
-        }
-        func property(_ key: CFString) -> AnyObject? {
-            TISGetInputSourceProperty(source, key).map {
-                Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue()
-            }
-        }
-        let type = property(kTISPropertyInputSourceType) as? String
-        let asciiCapable = (property(kTISPropertyInputSourceIsASCIICapable) as? Bool) ?? true
+        let type = inputSourceProperty(kTISPropertyInputSourceType) as? String
+        let asciiCapable = (inputSourceProperty(kTISPropertyInputSourceIsASCIICapable) as? Bool) ?? true
         return type == (kTISTypeKeyboardInputMode as String) && !asciiCapable
+    }
+
+    static func selected(language: String) -> Bool {
+        (inputSourceProperty(kTISPropertyInputSourceLanguages) as? [String])?.first == language
+    }
+
+    private static func inputSourceProperty(_ key: CFString) -> AnyObject? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
+            return nil
+        }
+        return TISGetInputSourceProperty(source, key).map {
+            Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue()
+        }
+    }
+
+    /// Type the word being composed before a shortcut or a click acts on what
+    /// is typed: ⌘Return sent a message without its last Korean syllable,
+    /// which then went into the next one. As it stands, which is what a Mac
+    /// app's own text does with it.
+    private func settleComposition(under flags: NSEvent.ModifierFlags) {
+        guard inputMethodComposing?() == true, inputMethodIsSelected(),
+              let settlesComposition else { return }
+        liftForText(from: flags)
+        settlesComposition()
+    }
+
+    /// Let Ctrl and Alt go on the PC before text typed under a shortcut's own
+    /// modifiers, which the PC has by now: with either held, a character is no
+    /// longer text there. What comes next puts them down again.
+    private func liftForText(from flags: NSEvent.ModifierFlags) {
+        // Ctrl and Shift with nothing pressed under them switch the PC to its
+        // next keyboard layout, where it has several.
+        if lastDeviceFlags & Self.controlOrCommandBits != 0, lastDeviceFlags & Self.shiftBits != 0 {
+            pressMaskKey(under: [.control, .shift])
+        }
+        syncModifiers(to: flags.subtracting([.command, .control, .option]))
+    }
+
+    /// The keyboard is about to go to another app. A Korean syllable is a
+    /// finished one that only waits to see whether the next key adds to it:
+    /// it is typed. A Japanese or Chinese word half made is not one yet, and
+    /// is left for the owner to drop.
+    ///
+    /// Not for another window of SolStream's, where the syllable is dropped as
+    /// well: a dialog that opens on the PC has the keyboard there already and
+    /// would be typed into, and a request to focus another window goes down
+    /// another channel than the text and can overtake it.
+    public func appIsLeaving() {
+        guard isCapturing, inputMethodIsKorean() else { return }
+        settleComposition(under: modifierFlagsNow())
     }
 
     /// Whether a key press types something: a letter, a digit, punctuation,
@@ -842,6 +915,10 @@ public final class InputCapture {
                 return true
             }
             if held == nil, routeToInputMethod(event) { return true }
+            if held == nil, event.type == .keyDown,
+               !event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
+                settleComposition(under: event.modifierFlags)
+            }
             // A dead key, while this Mac's characters go with keys: AppKit
             // composes it with the next key, whose characters are then the é
             // itself. Sent by position, the PC would have composed with the
@@ -867,6 +944,11 @@ public final class InputCapture {
                 }
                 swallowedDeadKeys.insert(event.keyCode)
                 followsDeadKey = false
+                return true
+            }
+            // One that went as text was never down on the PC. Its release put
+            // Alt down there again, for ⌥ to let go of with nothing under it.
+            if event.type == .keyUp, keysSentAsText.remove(event.keyCode) != nil, held == nil {
                 return true
             }
             // A key already down on the host is let go of as it was pressed.
@@ -895,7 +977,11 @@ public final class InputCapture {
                let typed = characters, typed.count > 1,
                typed.unicodeScalars.allSatisfy({ !Self.isControl($0)
                                                  && !(0xF700...0xF8FF).contains($0.value) }) {
+                // Alt up first: ^[ is typed with ⌥ on a Spanish Mac, and under
+                // Alt the PC takes a character for a menu's.
+                syncModifiers(to: event.modifierFlags.subtracting(.option))
                 sendText(typed)
+                keysSentAsText.insert(event.keyCode)
                 return true
             }
             // The character this Mac's layout typed, for the host to type: on
@@ -955,7 +1041,8 @@ public final class InputCapture {
                 // released auto-repeats forever. Which keys were part of a ⌘
                 // chord is recorded here so they can be let go when ⌘ is.
                 heldKeys[event.keyCode] = (key, held?.chord
-                                                ?? event.modifierFlags.contains(.command))
+                                                ?? event.modifierFlags.contains(.command),
+                                            held?.since ?? now())
                 keyCharacters[event.keyCode] = character
                 keyLetters[event.keyCode] = letter
             } else {
@@ -1285,12 +1372,13 @@ public final class InputCapture {
         heldForFocus = nil
         let keys = heldKeys
         let letters = keyLetters
+        let characters = keyCharacters
         let buttons = heldButtons
         forgetHostState()
         let flags = modifierFlagsNow()
         syncCapsLock(to: flags.contains(.capsLock))
         syncModifiers(to: flags)
-        pressAgain(keys: keys, letters: letters, buttons: buttons,
+        pressAgain(keys: keys, letters: letters, characters: characters, buttons: buttons,
                    modifiers: Self.modifiers(from: flags))
     }
 
@@ -1299,18 +1387,23 @@ public final class InputCapture {
     /// the PC's own, and was left by the old session wherever the drag had
     /// taken it. A shortcut's key goes with its letter again, if the new
     /// session's host takes one: by position, ⌘A held across a restart would
-    /// be the Ctrl+Q the letter is there to avoid.
-    private func pressAgain(keys: [UInt16: (key: HostKey, chord: Bool)],
+    /// be the Ctrl+Q the letter is there to avoid. And a key that typed with
+    /// its character: ñ held on a Spanish Mac went on as the PC's own ';'.
+    private func pressAgain(keys: [UInt16: (key: HostKey, chord: Bool, since: TimeInterval)],
                             letters: [UInt16: UInt8],
+                            characters: [UInt16: String],
                             buttons: Set<SMTInput.MouseButton>,
                             modifiers: SMTInput.Modifiers) {
         if keyStateAnswers {
             for code in keys.keys.sorted() where isKeyPhysicallyDown(code) {
                 guard let held = keys[code] else { continue }
-                heldKeys[code] = held
+                heldKeys[code] = (held.key, held.chord, now())
                 let letter = typesMacCharacters && sendsShortcutLetters ? letters[code] : nil
                 keyLetters[code] = letter
-                emit(keyPacket(held.key, pressed: true, modifiers: modifiers, letter: letter))
+                let character = typesMacCharacters ? characters[code] : nil
+                keyCharacters[code] = character
+                emit(keyPacket(held.key, pressed: true, modifiers: modifiers,
+                               character: character, letter: letter))
             }
         }
         let down = buttonsPressedNow()
@@ -1324,6 +1417,55 @@ public final class InputCapture {
             Log.info("[input] pressed \(pressed) key(s) and button(s) still held on the new session")
         }
     }
+
+    /// The PC has let go of all it held for this Mac, after hearing nothing
+    /// from it for some seconds, and hears it again: press what the hand still
+    /// holds. The session is the same one, so unlike in `inputBecameLive`
+    /// nothing is forgotten. A key pressed or let go of just now may have
+    /// reached the PC after it let go, and must be let go of there as ever.
+    ///
+    /// No button: a drag that was cut short would start anew, on whatever is
+    /// under the pointer by now.
+    public func hostLetGo() {
+        guard isCapturing else { return }
+        let flags = modifierFlagsNow()
+        syncModifiers(to: flags)
+        let modifiers = Self.modifiers(from: flags)
+        // Control and Command are one key on the PC.
+        var pressed: Set<UInt16> = []
+        for key in Self.modifierKeys where lastDeviceFlags & key.deviceMask != 0
+            && pressed.insert(key.windowsKeyCode).inserted {
+            emit(keyPacket(key.hostKey, pressed: true, modifiers: modifiers))
+        }
+        // What they were held for has been and gone: let go of now, Alt is no
+        // tap, nor are Ctrl and Shift, which switch the keyboard layout.
+        maskAltTap()
+        if modifiers.isSuperset(of: [.control, .shift]), !modifiers.contains(.alt) {
+            pressMaskKey(under: [.control, .shift])
+        }
+        guard keyStateAnswers else { return }
+        for code in heldKeys.keys.sorted() {
+            guard let held = heldKeys[code] else { continue }
+            // One held by software may never have shown on the keyboard.
+            let down = !keysSeenDown.contains(code) || isKeyPhysicallyDown(code)
+            // Pressed this lately, its press is still being carried and gets
+            // there by itself: again, it was V pasted twice.
+            if down, now() - held.since < Self.carriedFor { continue }
+            emit(keyPacket(held.key, pressed: down, modifiers: modifiers,
+                           character: down ? keyCharacters[code] : nil,
+                           letter: down ? keyLetters[code] : nil))
+            guard !down else { continue }
+            heldKeys[code] = nil
+            keysSeenDown.remove(code)
+            keyCharacters[code] = nil
+            keyLetters[code] = nil
+        }
+    }
+
+    /// How long a key's last word is sure to be carried to a PC that hears
+    /// nothing: `MediaClient.owedNanos`, less what the PC takes off for a
+    /// packet on its way (silent_client.h) and a little more.
+    static let carriedFor: TimeInterval = 4.7
 
     /// A button's bit in `NSEvent.pressedMouseButtons`: the left is 0, the
     /// right 1, and the rest by AppKit's button number.
@@ -1413,9 +1555,12 @@ public final class InputCapture {
     /// Mac's own -- ⌥Space for a launcher, ⌥⇥, a click on the menu bar -- or
     /// a dead key kept back, and the PC saw nothing of it.
     private func maskAltTap() {
-        guard lastDeviceFlags & Self.optionBits != 0 else { return }
+        if lastDeviceFlags & Self.optionBits != 0 { pressMaskKey(under: .alt) }
+    }
+
+    private func pressMaskKey(under modifiers: SMTInput.Modifiers) {
         for pressed in [true, false] {
-            emit(SMTInput.key(code: Self.maskKey, pressed: pressed, modifiers: .alt))
+            emit(SMTInput.key(code: Self.maskKey, pressed: pressed, modifiers: modifiers))
         }
     }
 
@@ -1901,6 +2046,7 @@ public final class InputCapture {
         case .swipe:
             guard let button = Self.button(forSwipe: event.deltaX),
                   sendPosition(for: event, in: view) else { return }
+            settleComposition(under: event.modifierFlags)
             syncModifiers(to: event.modifierFlags)
             emit(SMTInput.mouseButton(button, pressed: true))
             emit(SMTInput.mouseButton(button, pressed: false))
@@ -1928,6 +2074,7 @@ public final class InputCapture {
     /// position; see `EditCommand.windowsKey`.
     public func send(_ command: EditCommand) {
         guard takesEditCommands else { return }
+        settleComposition(under: modifierFlagsNow())
         // The menu's own tracking loop takes the release of a modifier let go
         // of over it, so what is held now is said first, as before a click.
         // ⌥, and ⇧ where it is not wanted, are said to be up even if held:
@@ -2015,6 +2162,7 @@ public final class InputCapture {
     /// Shift-click is a Shift-click only if the host has Shift.
     private func pressButton(_ event: NSEvent) {
         guard let button = button(for: event) else { return }
+        settleComposition(under: event.modifierFlags)
         syncModifiers(to: event.modifierFlags)
         heldButtons.insert(button)
         emit(SMTInput.mouseButton(button, pressed: true))
@@ -2342,8 +2490,10 @@ public final class InputCapture {
         guard NSWindow.windowNumber(at: onScreen, belowWindowWithWindowNumber: 0)
                 == window.windowNumber else { return nil }
         let point = view.convert(window.convertPoint(fromScreen: onScreen), from: nil)
+        let source = source(for: view)
         return Self.unitPoint(viewPoint: point, viewSize: view.bounds.size,
-                              source: source(for: view), isFlipped: view.isFlipped)
+                              source: source, isFlipped: view.isFlipped,
+                              unscaled: sizeDrawingUnscaled?(source.size))
     }
 
     private func pointerIsOverPicture() -> Bool {
@@ -2389,10 +2539,17 @@ public final class InputCapture {
 
     /// Where an event falls in the picture, or nil when it is outside it.
     private func pictureUnitPoint(for event: NSEvent, in view: NSView) -> CGPoint? {
-        Self.unitPoint(viewPoint: view.convert(event.locationInWindow, from: nil),
-                       viewSize: view.bounds.size, source: source(for: view),
-                       isFlipped: view.isFlipped)
+        let source = source(for: view)
+        return Self.unitPoint(viewPoint: view.convert(event.locationInWindow, from: nil),
+                              viewSize: view.bounds.size, source: source,
+                              isFlipped: view.isFlipped,
+                              unscaled: sizeDrawingUnscaled?(source.size))
     }
+
+    /// The view's size in pixels when a picture of a size is drawn in it pixel
+    /// for pixel rather than scaled to fit. A pointer mapped as if it were
+    /// scaled was up to a pixel and a half off, and its first pixels refused.
+    public var sizeDrawingUnscaled: ((CGSize) -> CGSize?)?
 
     /// The part of the canvas a view shows: `sourceRect`, or else the whole
     /// canvas -- or the view's own size, before the canvas is known.
@@ -2410,6 +2567,13 @@ public final class InputCapture {
     public func streamEnded() {
         pointerHeldBack = true
         releasePointer("the stream ended")
+    }
+
+    /// The stream `streamEnded` was said of shows pictures again, by itself:
+    /// the same session, which the host lets go of nothing for, so nothing is
+    /// pressed again as in `inputBecameLive`.
+    public func streamResumed() {
+        pointerHeldBack = false
     }
 
     /// See `streamEnded`.
@@ -2581,11 +2745,12 @@ public final class InputCapture {
         // Ignore events outside the video surface rather than clamping them to
         // the edge, which would drag the host pointer along the border — unless a
         // drag is in progress, where stopping is the worse of the two.
+        let unscaled = sizeDrawingUnscaled?(source.size)
         let mapped = clampToEdge
-            ? Self.clampedUnitPoint(viewPoint: point, viewSize: bounds.size,
-                                    source: source, isFlipped: view.isFlipped)
-            : Self.unitPoint(viewPoint: point, viewSize: bounds.size,
-                             source: source, isFlipped: view.isFlipped)
+            ? Self.clampedUnitPoint(viewPoint: point, viewSize: bounds.size, source: source,
+                                    isFlipped: view.isFlipped, unscaled: unscaled)
+            : Self.unitPoint(viewPoint: point, viewSize: bounds.size, source: source,
+                             isFlipped: view.isFlipped, unscaled: unscaled)
         guard let unit = mapped else {
             positionsOutside += 1
             return false
@@ -2620,29 +2785,42 @@ public final class InputCapture {
     /// The shapes normally match, because the host window is sized to follow this
     /// one. They stop matching for a few frames during a live resize, and
     /// whenever the host cannot give us the size we asked for.
-    static func unitPoint(viewPoint: CGPoint, viewSize: CGSize,
-                          source: CGRect, isFlipped: Bool) -> CGPoint? {
-        guard let unit = rawUnitPoint(viewPoint: viewPoint, viewSize: viewSize,
-                                      source: source, isFlipped: isFlipped),
+    /// - Parameter unscaled: the view's size in pixels when the picture is
+    ///   drawn in it pixel for pixel; see `sizeDrawingUnscaled`.
+    static func unitPoint(viewPoint: CGPoint, viewSize: CGSize, source: CGRect,
+                          isFlipped: Bool, unscaled: CGSize? = nil) -> CGPoint? {
+        guard let unit = rawUnitPoint(viewPoint: viewPoint, viewSize: viewSize, source: source,
+                                      isFlipped: isFlipped, unscaled: unscaled),
               (0...1).contains(unit.x), (0...1).contains(unit.y) else { return nil }
         return unit
     }
 
     /// The same mapping, but pinned to the edge instead of refused when the
     /// point falls outside the picture.
-    static func clampedUnitPoint(viewPoint: CGPoint, viewSize: CGSize,
-                                 source: CGRect, isFlipped: Bool) -> CGPoint? {
-        guard let unit = rawUnitPoint(viewPoint: viewPoint, viewSize: viewSize,
-                                      source: source, isFlipped: isFlipped) else { return nil }
+    static func clampedUnitPoint(viewPoint: CGPoint, viewSize: CGSize, source: CGRect,
+                                 isFlipped: Bool, unscaled: CGSize? = nil) -> CGPoint? {
+        guard let unit = rawUnitPoint(viewPoint: viewPoint, viewSize: viewSize, source: source,
+                                      isFlipped: isFlipped, unscaled: unscaled) else { return nil }
         return CGPoint(x: min(max(unit.x, 0), 1), y: min(max(unit.y, 0), 1))
     }
 
     /// The mapping itself, neither refused nor pinned outside the picture;
     /// nil only when there is no picture to map into.
-    private static func rawUnitPoint(viewPoint: CGPoint, viewSize: CGSize,
-                                     source: CGRect, isFlipped: Bool) -> CGPoint? {
+    private static func rawUnitPoint(viewPoint: CGPoint, viewSize: CGSize, source: CGRect,
+                                     isFlipped: Bool, unscaled: CGSize?) -> CGPoint? {
         guard viewSize.width > 0, viewSize.height > 0,
               source.width > 0, source.height > 0 else { return nil }
+
+        if let unscaled {
+            // The picture's last pixels are repeated up to the view's edge: a
+            // point there is over the last of them.
+            func unit(_ at: CGFloat, _ view: CGFloat, _ pixels: CGFloat, _ picture: CGFloat) -> CGFloat {
+                at > view ? at / view : min(at * pixels / view / picture, 1)
+            }
+            return CGPoint(x: unit(viewPoint.x, viewSize.width, unscaled.width, source.width),
+                           y: unit(isFlipped ? viewPoint.y : viewSize.height - viewPoint.y,
+                                   viewSize.height, unscaled.height, source.height))
+        }
 
         let fit = min(viewSize.width / source.width, viewSize.height / source.height)
         let shown = CGSize(width: source.width * fit, height: source.height * fit)

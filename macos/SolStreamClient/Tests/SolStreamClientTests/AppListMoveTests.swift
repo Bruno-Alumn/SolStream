@@ -273,6 +273,29 @@ final class AppListMoveTests: XCTestCase {
         XCTAssertTrue(asked().contains("launch"), "\(asked())")
     }
 
+    /// Lost through Tailscale and found at home, the PC is asked for the
+    /// picture its new address can carry, by an app picked before the move.
+    func testAnOpenAsksForWhatTheNewAddressCanCarry() throws {
+        let away = "test-pc.example.ts.net"
+        func bitrate(_ host: String) -> Int {
+            StreamSettings.shared.apply(to: StreamConfig(), host: host).bitrateKbps * 1000
+        }
+        XCTAssertNotEqual(bitrate(away), bitrate(Self.new), "nothing here to tell them apart by")
+        let seen = Observations()
+        pair(at: away)
+        try moveWhileProving(from: away, during: { [app] in
+            let list = try XCTUnwrap(app?.picker)
+            list.present(windows: [Self.window], apps: [])
+            try pressReturn(in: list)
+        }, after: { connection, channel in
+            Self.answerEverything(connection, channel) { request in
+                if request["cmd"] as? String == "media" { seen.set("bitrate", request["bitrate"]) }
+            }
+        })
+        waitUntil("the stream is asked for") { seen.get("bitrate") != nil }
+        XCTAssertEqual(seen.get("bitrate") as? Int, bitrate(Self.new))
+    }
+
     /// The new list shows what the PC has while the open goes on, and goes on
     /// saying what is being opened.
     func testAListThatTookOverAnOpenIsFilled() throws {
@@ -282,9 +305,82 @@ final class AppListMoveTests: XCTestCase {
         XCTAssertEqual(table(in: list)?.numberOfRows, 1)
         XCTAssertEqual(list.statusText, "Opening Notepad on TEST-PC…")
         XCTAssertTrue(list.isOpening)
+        func views(in view: NSView?) -> [NSView] { (view?.subviews ?? []).flatMap { [$0] + views(in: $0) } }
+        let all = views(in: list.window.contentView)
+        XCTAssertEqual(all.compactMap { $0 as? NSProgressIndicator }.map(\.isHidden), [false])
+        XCTAssertEqual(all.compactMap { $0 as? NSButton }.filter { $0.title == "Open" }.map(\.isEnabled),
+                       [false])
         // From then on it is left alone, as any list with an open under way is.
         list.present(windows: [], apps: [])
         XCTAssertEqual(table(in: list)?.numberOfRows, 1)
+    }
+
+    /// An open whose row is not in the list selects none. ↓ then goes to the
+    /// first, not past it, and the next refresh leaves it where it went.
+    func testArrowingWhileAnOpenHasNoRow() throws {
+        let list = AppPicker(host: Self.new, onChoose: { _ in }, onCancel: {})
+        list.showBusy("Opening Gone…", key: "Gone/9")
+        let windows = (1...3).map { id in
+            RemoteWindow(id: UInt64(id), pid: id, title: "\(id)", className: "W", x: 0, y: 0, width: 80,
+                         height: 60, isOccluded: false, occludedBy: nil, captionInset: 0)
+        }
+        list.present(windows: windows, apps: [])
+        let table = try XCTUnwrap(self.table(in: list))
+        XCTAssertEqual(table.selectedRow, -1)
+        func down() {
+            _ = list.control(NSControl(), textView: NSTextView(),
+                             doCommandBy: #selector(NSResponder.moveDown(_:)))
+        }
+        down()
+        XCTAssertEqual(table.selectedRow, 0)
+        down()
+        list.present(windows: windows, apps: [])
+        XCTAssertEqual(table.selectedRow, 1)
+        // Its window closed: nothing stands in for it.
+        list.present(windows: [windows[0], windows[2]], apps: [])
+        XCTAssertEqual(table.selectedRow, -1)
+    }
+
+    /// The row being opened is the one marked on the new list, whichever comes
+    /// first there: its window cannot be quit under the open, and Return after
+    /// a failure tries it again.
+    func testTheRowBeingOpenedIsTheSameOneOnTheNewList() throws {
+        let calculator = RemoteWindow(
+            id: 3, pid: 30, title: "Calculator", className: "Calculator", x: 0, y: 0, width: 80,
+            height: 60, isOccluded: false, occludedBy: nil, captionInset: 0)
+        try moveWhileProving(during: { [app] in
+            let list = try XCTUnwrap(app?.picker)
+            list.present(windows: [Self.window], apps: [])
+            try self.pressReturn(in: list)
+        })
+        let list = try XCTUnwrap(app.picker)
+        // An empty answer first does not keep the next from filling it.
+        list.present(windows: [], apps: [])
+        let table = try XCTUnwrap(table(in: list))
+        // Nor one without it, on which no other row stands in for it.
+        list.present(windows: [calculator], apps: [])
+        XCTAssertEqual(table.selectedRow, -1)
+        list.present(windows: [calculator, Self.window], apps: [])
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(table.selectedRow, 1, "Calculator was marked as opening")
+        XCTAssertEqual(list.busyKey, AppPicker.key(of: .running(Self.window)))
+        list.clearBusy()
+        list.present(windows: [calculator, Self.window], apps: [])
+        XCTAssertEqual(table.selectedRow, 1, "Return would open Calculator")
+        table.deselectAll(nil)
+        list.present(windows: [calculator, Self.window], apps: [])
+        XCTAssertEqual(table.selectedRow, -1, "a refresh selected Calculator")
+    }
+
+    /// An open that failed before the list moved is over on the new one too.
+    func testAnOpenThatEndedIsNotTakenAlong() throws {
+        try moveWhileProving(during: { [app] in
+            let list = try XCTUnwrap(app?.picker)
+            list.present(windows: [Self.window], apps: [])
+            list.showBusy("Opening Notepad on TEST-PC…")
+            list.clearBusy()
+        })
+        XCTAssertEqual(app.picker?.isOpening, false, "nothing would ever end it")
     }
 
     // MARK: - A refusal for good
@@ -403,7 +499,8 @@ final class AppListMoveTests: XCTestCase {
     /// while the PC there has yet to prove itself.
     /// - Parameter after: what that PC does then; asked for its lists, it
     ///   says nothing unless this does, and what waits for them waits.
-    private func moveWhileProving(during: () throws -> Void,
+    /// - Parameter list: where the list has the PC.
+    private func moveWhileProving(from list: String = old, during: () throws -> Void,
                                   after: ((ScriptedConnection, ChannelCrypto) -> Void)? = nil) throws {
         let proof = Held()
         try loseStream()
@@ -413,7 +510,7 @@ final class AppListMoveTests: XCTestCase {
             if let session { after?(connection, session.channel) }
         }
         network.there = [.init(name: "TEST-PC", address: Self.new)]
-        app.showPicker(host: Self.old, reusing: agent)
+        app.showPicker(host: list, reusing: agent)
         waitUntil("the PC is asked to prove itself") { proof.isReached }
         try during()
         proof.release()
@@ -447,6 +544,24 @@ final class AppListMoveTests: XCTestCase {
     private func pair(at address: String) {
         TokenStore.set(Self.token, for: address)
         TokenStore.setName("TEST-PC", for: address)
+    }
+
+    /// Its displays and windows when asked, and no to everything else.
+    private static func answerEverything(_ connection: ScriptedConnection, _ channel: ChannelCrypto,
+                                         heard: ([String: Any]) -> Void) {
+        while let record = connection.readRecord(timeout: 60),
+              let plain = try? channel.openAsHost(record),
+              let request = ScriptedHost.json(String(decoding: plain, as: UTF8.self)),
+              let command = request["cmd"] as? String {
+            heard(request)
+            let answer = switch command {
+            case "displays": virtualDisplay
+            case "windows": ScriptedHost.windows
+            case "ping": #"{"type":"pong"}"#
+            default: #"{"type":"\#(command)","ok":false}"#
+            }
+            connection.sendRecord(answer, sealedBy: channel)
+        }
     }
 
     /// Open the selected row.

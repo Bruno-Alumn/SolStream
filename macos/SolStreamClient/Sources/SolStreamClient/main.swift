@@ -41,24 +41,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The display stays on while a stream is open; see StayAwake.
     private let stayAwake = StayAwake()
     private var connectWindow: ConnectWindow?
-    private var agent: AgentConnection?
+    var agent: AgentConnection?
     /// Files sent from the PC with Send to Mac; one per connection.
     private var fileReceiver: FileReceiver?
     /// The stream window showing files from the PC coming in, until the last
     /// report.
     private weak var receivingWindow: AppWindow?
     private var session: StreamSession?
-    private var appWindows: [AppWindow] = []
+    var appWindows: [AppWindow] = []
     private(set) var picker: AppPicker?
     private var clipboard: ClipboardBridge?
 
     /// What the running stream was opened with, so a lost one can be opened
     /// again without going back through the picker. See `recoverMedia`.
-    private var mediaRequest: AgentConnection.MediaRequest?
-    private var streamConfig: StreamConfig?
-    private var streamDisplay: RemoteDisplay?
-    private(set) var streamHost: String?
-    private var recoveringMedia = false
+    var mediaRequest: AgentConnection.MediaRequest?
+    var streamConfig: StreamConfig?
+    var streamDisplay: RemoteDisplay?
+    var streamHost: String?
+    private(set) var recoveringMedia = false
     private var mediaRecoveryAttempts = 0
     /// When the stream was last restarted to recover it, newest last. The
     /// attempts above count from zero again at each first picture, so a PC
@@ -77,11 +77,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var retryAsked = false
     /// Every window says the stream has ended (`showEnded`), until a picture
     /// comes again. Nothing is added to it meanwhile; see `addToStream`.
-    private var streamEnded = false
+    private(set) var streamEnded = false
     /// Pictures are coming now: `.live` or `.streaming` said so, and nothing
     /// since has said they stopped.
-    private var pictureLive = false {
-        didSet { if pictureLive, !oldValue { offerQuietNote() } }
+    var pictureLive = false {
+        didSet {
+            guard pictureLive, !oldValue else { return }
+            offerQuietNote()
+            screensChanged()
+        }
     }
     /// What the PC says is wrong at its end, and what of it this stream's
     /// windows have been told.
@@ -541,6 +545,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillResignActive(_ notification: Notification) {
+        appWindows.forEach { $0.appIsLeaving() }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -778,7 +786,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let minimised = picker.window.isMiniaturized
         // An open under way goes on over the same connection, and says on the
         // new list how it went; no second one beside it meanwhile.
-        let opening = picker.openingText
+        let opening = picker.openingText, opened = picker.busyKey
         // And knows what is installed before the new list does, or it takes
         // Paint 3D's window for Paint; see `LaunchMatch`.
         let apps = pickerApps
@@ -788,7 +796,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showPicker(host: address, reusing: agent, quietly: !inUse)
         pickerApps = apps
         self.picker?.searchText = typed
-        if let opening { self.picker?.showBusy(opening) }
+        if let opening { self.picker?.showBusy(opening, key: opened) }
         if minimised { self.picker?.window.miniaturize(nil) }
         pendingWindow = clicked?.at(address)
         leftOpen = left.map { $0.at(address) }
@@ -1741,8 +1749,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// How many of the PC's pixels a full-screen window on this Mac shows; see
     /// `AppWindow.pixelsPerPoint`.
-    private static func screenPixels(of display: RemoteDisplay) -> (width: Int, height: Int)? {
-        guard let screen = NSScreen.main else { return nil }
+    /// - Parameter screen: the one the app is to be shown on.
+    private static func screenPixels(of display: RemoteDisplay,
+                                     on screen: NSScreen? = .main) -> (width: Int, height: Int)? {
+        guard let screen else { return nil }
         let scale = AppWindow.pixelsPerPoint(backing: screen.backingScaleFactor,
                                              isVirtual: display.isVirtual)
         return (Int((screen.frame.width * scale).rounded()),
@@ -1752,8 +1762,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The canvas this Mac wants the host to render at: anything larger is
     /// bitrate spent on pixels that get thrown away and anything smaller is
     /// upscaled. Clamped to the encoder's maximum.
-    private static func desiredCanvas(for display: RemoteDisplay) -> CGSize? {
-        guard let pixels = screenPixels(of: display) else { return nil }
+    private static func desiredCanvas(for display: RemoteDisplay, on screen: NSScreen?) -> CGSize? {
+        guard let pixels = screenPixels(of: display, on: screen) else { return nil }
         let clamped = clampedToEncoder(width: pixels.width, height: pixels.height)
         return CGSize(width: clamped.width, height: clamped.height)
     }
@@ -1803,7 +1813,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Only ever resize a virtual display. A physical monitor is somebody's
         // actual screen, and changing its mode to suit a remote client would be
         // rude at best.
-        guard capture.isVirtual, let wanted = Self.desiredCanvas(for: capture),
+        let shownOn = openingLink.flatMap { StreamPlaces.place(for: StreamPlaces.key(for: $0)) }
+            .flatMap { StreamPlaces.screen(of: $0, among: NSScreen.screens.map(\.visibleFrame)) }
+            .map { NSScreen.screens[$0] } ?? NSScreen.main
+        guard capture.isVirtual, let wanted = Self.desiredCanvas(for: capture, on: shownOn),
               Int(wanted.width) != capture.width || Int(wanted.height) != capture.height else {
             openApps(host: host, agent: agent, targets: targets,
                      display: capture, config: baseConfig)
@@ -2234,6 +2247,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reconnectTrouble.cameBack()
         agent.onState = { [weak self, weak agent] state in
             guard let self else { return }
+            // Add App's list as well, which can lie over the window that says so.
+            switch state {
+            case .failed, .waiting:
+                if let picker = self.addPicker, let agent { self.sayOffline(on: picker, agent: agent) }
+            default: break
+            }
             switch state {
             case .needsToken(let host, let rejected):
                 let parent = self.frontAppWindow?.window
@@ -2241,6 +2260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.promptForToken(host: host, rejected: rejected, over: parent,
                                         agent: agent) { reason in
                         self.showEnded("Can't reconnect", detail: reason)
+                        self.addPicker?.showFailure(reason, isConnection: true)
                     }
                 }
             case .failed(let message) where agent?.willReconnect == false:
@@ -2282,11 +2302,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             self.reconnectTrouble.cameBack()
+            // Whatever it answered, or did not, before: this may be another day.
+            self.growthAsked = nil
+            self.canvasChange = nil
             // At an address it moved to, how to wake it there is not known.
             if let there = self.streamHost, WakeOnLAN.targets(for: there).isEmpty {
                 WakeOnLAN.learn(from: agent, host: there)
             }
             self.clipboard?.hostCameBack()
+            self.addPicker?.connectionIsBack()
+            self.refillAddPicker?()
             let lost = self.session
             // The windows are placed again once it is known that they are still
             // the ones streamed; see `isAnotherWindow`. No list is no news: the
@@ -2296,7 +2321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, let agent, self.agent === agent, agent.isConnected else { return }
                     let now = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                     // Before they are placed again: where the display is now.
-                    self.followDisplay(in: agent.displays, place: false)
+                    self.followDisplay(in: agent.displays, place: false, resized: true)
                     var stillThere = false
                     for window in self.appWindows {
                         if let same = now[window.remoteWindowID],
@@ -2383,6 +2408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.neighboursChanged(except: target.id)
         }
         appWindow.onFirstPlaced = { [weak self] in self?.bringBackNext() }
+        appWindow.onScreenChange = { [weak self] in self?.screensChanged() }
         appWindow.onShownChange = { [weak self] in
             self?.refreshHiddenRate()
         }
@@ -2405,6 +2431,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The one seen may have been the one that closed.
             self.refreshHiddenRate()
             guard self.appWindows.isEmpty else {
+                // It may have been an app in full screen, which the display
+                // was left alone for.
+                self.screensChanged()
                 // It may have been the one waited for to be placed.
                 return self.bringBackNext()
             }
@@ -2539,7 +2568,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///
     /// Split out of `presentApps` because a recovered session needs exactly the
     /// same handlers as the first one.
-    private func wire(_ session: StreamSession, host: String, agent: AgentConnection) {
+    /// Not private: the tests ask what it leaves out.
+    func wire(_ session: StreamSession, host: String, agent: AgentConnection) {
         // The watchdog speaks once frames have been arriving and then stop, or
         // once a new session has gone a few seconds without its first picture
         // -- "Waiting for video" says so until then.
@@ -2601,6 +2631,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // no longer be so.
         hostConditionsChanged([])
         session.onHostConditions = { [weak self] in self?.hostConditionsChanged($0) }
+        session.onHostLetGo = { [weak self] in self?.appWindows.forEach { $0.hostLetGo() } }
 
         session.onPhase = { [weak self, weak agent, weak session] phase in
             guard let self else { return }
@@ -2780,15 +2811,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Go with the display the stream shows, if it only moved. The picture is
     /// of the same pixels as before; what has to follow is where on the PC's
     /// desktop the windows are held.
+    /// - Parameter resized: also if it is another size, as long as the windows
+    ///   are still on it. Only for a caller that opens a new session next: the
+    ///   one there is stays at the old size.
     /// - Parameter place: whether to put them there; false when the caller is
     ///   about to say everything about them again.
     /// - Returns: whether it had moved, and the windows with it.
     @discardableResult
-    private func followDisplay(in displays: [RemoteDisplay], place: Bool) -> Bool {
+    private func followDisplay(in displays: [RemoteDisplay], place: Bool, resized: Bool = false) -> Bool {
         guard let display = streamDisplay,
-              let moved = Self.sameElsewhere(display, in: displays) else { return false }
-        Log.info("[app] \(display.name) moved on the PC's desktop, from "
-                 + "\(display.x),\(display.y) to \(moved.x),\(moved.y); its windows go with it")
+              let moved = Self.sameElsewhere(display, in: displays)
+                ?? (resized ? CanvasGrowth.resized(display, in: displays, tiles: appWindows.map(\.tile)) : nil)
+        else { return false }
+        if moved.width == display.width, moved.height == display.height {
+            Log.info("[app] \(display.name) moved on the PC's desktop, from "
+                     + "\(display.x),\(display.y) to \(moved.x),\(moved.y); its windows go with it")
+        } else {
+            Log.info("[app] \(display.name) is \(moved.width)x\(moved.height) now, and was "
+                     + "\(display.width)x\(display.height); the stream goes on at that size")
+            let canvas = Self.clampedToEncoder(width: moved.width, height: moved.height)
+            streamConfig?.width = canvas.width
+            streamConfig?.height = canvas.height
+            mediaRequest?.width = canvas.width
+            mediaRequest?.height = canvas.height
+            // Set on the PC, it is what somebody there wants.
+            canvasesHad += [CanvasGrowth.size(of: display), CanvasGrowth.size(of: moved)]
+        }
         streamDisplay = moved
         appWindows.forEach { $0.displayMoved(to: moved) }
         if place { appWindows.forEach { $0.placeAgain() } }
@@ -2797,9 +2845,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The PC says its displays changed. Any of them may have, so the list is
     /// asked for. One that only moved is followed, at once: it costs nothing to
-    /// follow it back. The stream is ended when the display it shows is gone or
-    /// another size: its windows are held at places that are no longer on it,
-    /// and the picture is the bare desktop, where a click would land.
+    /// follow it back. The stream is ended when the display it shows is gone, or
+    /// too small for its windows: they are held at places that are no longer on
+    /// it, and the picture is the bare desktop, where a click would land. At
+    /// another size that holds them, it is opened again at that size.
     ///
     /// Asked again two seconds on before ending anything: a monitor waking up
     /// can go and come back in that time, and Windows lays them out in steps.
@@ -2820,10 +2869,160 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     return
                 }
+                if CanvasGrowth.resized(display, in: displays, tiles: self.appWindows.map(\.tile)) != nil {
+                    self.mediaRecoveryAttempts = 0
+                    self.recoverMedia(host: host, agent: agent,
+                                      status: ("Adjusting the picture…",
+                                               "\(self.pcLabel(host))'s display is another size now"))
+                    return
+                }
                 Log.info("[app] \(display.name) changed on the PC during the stream; ending it")
                 self.stopSession()
                 agent.closeMediaSession()
                 self.showDisplayChanged(host: host)
+            }
+        }
+    }
+
+    // MARK: - A larger screen
+
+    /// Looks whether the PC's display is to grow, once the windows have come
+    /// to rest.
+    private var growthCheck: DispatchWorkItem?
+    /// What was last asked about, and of which display as it was: one that can
+    /// get no larger is not asked about at every move.
+    private var growthAsked: (display: RemoteDisplay, size: CGSize)?
+    /// The PC has been asked, and is not done.
+    private(set) var canvasChange: CanvasChange?
+    enum CanvasChange: Equatable {
+        /// What its display would become, with the picture up: whatever
+        /// happens to the stream meanwhile is dealt with as ever, and the
+        /// question, which has a number, is dropped for it.
+        case asking(Int)
+        /// It is changing its display, with the picture down.
+        case making
+    }
+    private var questionsAsked = 0
+    /// A window moved meanwhile.
+    private var growthAgain = false
+    /// The sizes the display has had in this stream, or was asked to have.
+    private var canvasesHad: [CGSize] = []
+    /// Those that were asked for, whatever came of it.
+    private var canvasesTried: [CGSize] = []
+    /// What the screens the windows are on want of the PC's display; the
+    /// tests say.
+    var canvasesWanted: (RemoteDisplay, [AppWindow]) -> [CGSize] = { display, windows in
+        windows.compactMap(\.shownOnScreen).compactMap { AppDelegate.desiredCanvas(for: display, on: $0) }
+    }
+
+    /// A stream window is on another screen, or its screen changed. Soon, so
+    /// the picture is back before somebody types, and not under a hand that is
+    /// still carrying the window.
+    func screensChanged(after delay: TimeInterval = 0.5) {
+        growthCheck?.cancel()
+        let check = DispatchWorkItem { [weak self] in
+            self?.growthCheck = nil
+            self?.growCanvas()
+        }
+        growthCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: check)
+    }
+
+    /// Whether a change of the display would not be in anybody's way: a window
+    /// under a hand, a restart under way.
+    private var mayChangeCanvas: Bool {
+        !recoveringMedia && pendingRestart == nil && addingLaunch == nil && !isBringingBack
+            && NSEvent.pressedMouseButtons == 0 && !appWindows.contains(where: \.isChanging)
+    }
+
+    /// Ask what the PC's display would become for the screen a window has
+    /// moved to, and have it made that where it is worth it; see
+    /// `CanvasGrowth`. The picture goes on until that is known.
+    private func growCanvas() {
+        guard canvasChange == nil else {
+            growthAgain = true
+            return
+        }
+        guard let agent, agent.isConnected, let display = streamDisplay,
+              pictureLive, !streamEnded, !connectionLostShown,
+              // Left for when it comes out: a game would be thrown out of its
+              // full screen, and a film stopped.
+              !appWindows.contains(where: \.followsFullScreenApp),
+              let size = CanvasGrowth.size(for: display, screens: canvasesWanted(display, appWindows))
+        else { return }
+        if let growthAsked, growthAsked == (display, size) { return }
+        guard mayChangeCanvas else { return screensChanged() }
+        growthAsked = (display, size)
+        questionsAsked += 1
+        let asking = CanvasChange.asking(questionsAsked)
+        canvasChange = asking
+        agent.lookAtCanvas(display: display.name, width: Int(size.width),
+                           height: Int(size.height)) { [weak self, weak agent] look in
+            DispatchQueue.main.async {
+                guard let self, let agent, self.agent === agent, self.canvasChange == asking else { return }
+                self.canvasChange = nil
+                let again = self.growthAgain
+                self.growthAgain = false
+                defer { if again, self.canvasChange == nil { self.screensChanged() } }
+                guard let look else { return }
+                guard !look.isFullScreen else {
+                    // Asked again when a window next changes screen.
+                    self.growthAsked = nil
+                    return
+                }
+                guard self.pictureLive, self.streamDisplay == display else {
+                    // Asked again when the picture is back.
+                    self.growthAsked = nil
+                    return
+                }
+                guard CanvasGrowth.isWorth(look.size, for: display,
+                                           screens: self.canvasesWanted(display, self.appWindows),
+                                           had: self.canvasesHad, tiles: self.appWindows.map(\.tile))
+                else { return }
+                guard self.mayChangeCanvas else {
+                    self.growthAsked = nil
+                    return self.screensChanged()
+                }
+                self.changeCanvas(of: display, to: look.size, agent: agent)
+            }
+        }
+    }
+
+    /// Take the picture down, have the display changed, and open the stream
+    /// again at its new size under the windows, as after a change of settings.
+    /// Not with the picture up: the PC places a click by the size its display
+    /// has, and this Mac by the one the picture has, so until the new picture
+    /// came every click landed beside what it was meant for.
+    private func changeCanvas(of display: RemoteDisplay, to size: CGSize, agent: AgentConnection) {
+        Log.info("[app] a window is on a larger screen; having the host render at "
+                 + "\(Int(size.width))x\(Int(size.height)) instead of \(display.width)x\(display.height)")
+        let status = (title: "Adjusting the picture…",
+                      detail: "Restarting it at the new size from \(streamHost.map(pcLabel) ?? "the PC")")
+        canvasesHad.append(CanvasGrowth.size(of: display))
+        // A PC that loses the connection over it, as one that crashes does,
+        // is given one more try, not one after every time it comes back.
+        if canvasesTried.contains(size) { canvasesHad.append(size) }
+        canvasesTried.append(size)
+        canvasChange = .making
+        pictureLive = false
+        stayAwake.pictureLost()
+        stopSession()
+        appWindows.forEach { $0.setStatus(status.title, detail: status.detail) }
+        agent.closeMediaSession()
+        agent.setCanvas(display: display.name, width: Int(size.width),
+                        height: Int(size.height)) { [weak self, weak agent] _ in
+            // Whatever it answered, or did not: the list says what it is now.
+            agent?.refreshDisplays { _ in
+                DispatchQueue.main.async {
+                    guard let self, let agent, self.agent === agent, self.canvasChange == .making else { return }
+                    self.canvasChange = nil
+                    // With the connection gone, coming back opens the stream,
+                    // and the size may be asked for again.
+                    guard agent.isConnected, let host = self.streamHost else { return }
+                    self.canvasesHad.append(size)
+                    self.mediaRecoveryAttempts = 0
+                    self.recoverMedia(host: host, agent: agent, status: status)
+                }
             }
         }
     }
@@ -2842,6 +3041,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             old.onPhase = nil
             old.onLiveness = nil
             old.onHostConditions = nil
+            old.onHostLetGo = nil
             old.stop()
         }
         session = nil
@@ -2862,18 +3062,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   lost, or failed -- rather than a retry, a reconnect or a wake: only
     ///   those are what `restartLimit` counts, so a few Wi-Fi blips or lid
     ///   closes never add up to giving up.
-    private func recoverMedia(host: String, agent: AgentConnection,
-                              status: (title: String, detail: String)? = nil,
-                              countsTowardLimit: Bool = false) {
+    func recoverMedia(host: String, agent: AgentConnection,
+                      status: (title: String, detail: String)? = nil,
+                      countsTowardLimit: Bool = false) {
         // Every caller is a handler the session or the agent delivers on main.
         dispatchPrecondition(condition: .onQueue(.main))
         // Where the PC is now: a caller may have been waiting since before it
         // moved.
         let host = streamHost ?? host
-        guard !recoveringMedia, !appWindows.isEmpty,
-              let request = mediaRequest, let config = streamConfig else { return }
-        followDisplay(in: agent.displays, place: true)
-        guard let display = streamDisplay else { return }
+        // Nor while the PC changes its display: once it has, this is called.
+        guard !recoveringMedia, canvasChange != .making, !appWindows.isEmpty else { return }
+        // One that has only been asked about it is asked again when the
+        // picture is back.
+        if canvasChange != nil {
+            canvasChange = nil
+            growthAsked = nil
+            growthAgain = false
+        }
+        followDisplay(in: agent.displays, place: true, resized: true)
+        guard let display = streamDisplay,
+              var request = mediaRequest, let config = streamConfig else { return }
 
         // A host that came back from a restart may have a different display
         // under the same name, or none. The crops and tiles are in the old
@@ -2883,6 +3091,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Self.hasMoved(display, in: agent.displays) {
             Log.info("[app] \(display.name) changed while the stream was down; "
                      + "returning to the picker")
+            // A stream that was only silent would take the card down again.
+            stopSession()
+            agent.closeMediaSession()
             showDisplayChanged(host: host)
             return
         }
@@ -2900,6 +3111,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               + "that no other Mac is connecting to it, then choose Try Again.")
                 return
             }
+        }
+
+        // A Mac that cannot decode what it asked for would only ask for it
+        // again, until it gave up.
+        if countsTowardLimit, let session,
+           Self.fallsBackToH264(codec: session.videoCodec, keyframes: session.keyframesTried,
+                                decoded: session.framesDecoded) {
+            Log.error("[app] this Mac showed nothing of the \(session.videoCodec.title) picture; "
+                      + "asking for H.264")
+            request.videoCodecs = [.h264]
+            mediaRequest = request
         }
 
         recoveringMedia = true
@@ -2920,7 +3142,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         Task { @MainActor [weak self, weak agent] in
-            guard let self, let agent else { return }
+            guard let self else { return }
+            guard let agent else {
+                // The PC was left as the stream was being stopped. Not said,
+                // no later stream was ever restarted: each found this one
+                // still under way.
+                self.recoveringMedia = false
+                return
+            }
             let media = agent.isConnected ? await agent.openMediaSession(request) : nil
             self.recoveringMedia = false
             // The windows may all have closed during the wait -- Back to Apps
@@ -2957,6 +3186,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return
             }
+            // The display changed size as this was being opened, and the
+            // connection came back to it: opened again at the size it has.
+            guard self.mediaRequest?.width == request.width,
+                  self.mediaRequest?.height == request.height else {
+                return self.recoverMedia(host: host, agent: agent, status: status)
+            }
             let fresh = StreamSession(host: host, config: config, session: media)
             fresh.retryReopensApp = self.streamLink != nil
             fresh.soundMayRest = !self.stayAwake.isHeld
@@ -2970,6 +3205,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.appWindows.forEach { $0.inputBecameLive() }
             Log.info("[app] stream restarted")
         }
+    }
+
+    /// Whether a stream that was lost is asked for in H.264 next, which every
+    /// Mac decodes: the decoder was given keyframes in another codec -- two,
+    /// as a decoder can lose one to its session -- and no picture came out.
+    /// Not when none reached it, which is the network's doing.
+    static func fallsBackToH264(codec: VideoCodec, keyframes: UInt64, decoded: UInt64) -> Bool {
+        codec != .h264 && keyframes >= 2 && decoded == 0
     }
 
     // MARK: - Settings
@@ -3124,7 +3367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let request = mediaRequest, let config = streamConfig else { return }
         // A recovery in flight is opening a session with the old request, and
         // a second open would race it. Once it settles, this comes round again.
-        guard !recoveringMedia else {
+        guard !recoveringMedia, canvasChange != .making else {
             scheduleMediaRestart()
             return
         }
@@ -3171,7 +3414,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var updated = request
         updated.fps = fresh.frameRate
         updated.bitrate = fresh.bitrateKbps * 1000
-        updated.videoCodecs = fresh.videoCodecs
+        // Only for a change of that setting: the stream may have gone to H.264
+        // because this Mac could not show the other; see `fallsBackToH264`.
+        if fresh.videoCodecs != config.videoCodecs { updated.videoCodecs = fresh.videoCodecs }
         updated.audio = fresh.audio
         updated.audioEncoding = fresh.audioEncoding
         updated.audioSource = fresh.audioSource
@@ -3497,7 +3742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// something can. With `target`, for that window in particular.
     private func addRefusal(for target: RemoteWindow?) -> String? {
         guard case .open = currentAddGate, let display = streamDisplay else {
-            return recoveringMedia
+            return recoveringMedia || canvasChange == .making
                 ? "The stream is restarting. Add the app once the picture is back."
                 : "The stream has ended, so nothing can be added to it."
         }
@@ -3565,13 +3810,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var latestFill = 0
         var shownWindows: [RemoteWindow] = []
         let fill: (_ includeApps: Bool) -> Void = { [weak self, weak agent, weak picker] includeApps in
-            guard let agent else { return }
+            guard let self, let agent else { return }
             latestFill += 1
             let mine = latestFill
-            agent.windows { windows in
+            // Down, the PC is asked nothing: an empty answer comes back at
+            // once, and the list said nothing was open there.
+            guard agent.isSessionUp else {
+                if let picker { self.sayOffline(on: picker, agent: agent) }
+                return
+            }
+            agent.windows { [weak self] windows in
                 let present: ([RemoteApp]) -> Void = { apps in
                     DispatchQueue.main.async {
                         guard let self, let picker, self.addPicker === picker else { return }
+                        // Dropped while it was asked: no answer, not "none".
+                        guard agent.isSessionUp else {
+                            return self.sayOffline(on: picker, agent: agent)
+                        }
                         if !apps.isEmpty { self.addPickerApps = apps }
                         if mine == latestFill {
                             let streamed = Set(self.appWindows.flatMap {
@@ -3587,7 +3842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if includeApps { agent.apps(completion: present) } else { present([]) }
             }
         }
-        refillAddPicker = { fill(false) }
+        refillAddPicker = { [weak self] in fill(self?.addPickerApps.isEmpty == true) }
         // The stream asks for no lists of its own (see `presentApps`), so
         // this is the picker's until it is put away.
         agent.onWindowsChanged = { [weak agent] in
@@ -3597,6 +3852,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fill(false)
         }
         fill(true)
+    }
+
+    /// Add App's list, with the connection to the PC down. `onReconnected`
+    /// fills it once the PC is back.
+    private func sayOffline(on picker: AppPicker, agent: AgentConnection) {
+        // A failure said already, of an app just chosen, is the news; and one
+        // of the connection's until there is no connection to wait for.
+        guard addPicker === picker, !picker.isOpening,
+              Self.maySayOffline(failure: picker.failureShown,
+                                 reconnecting: agent.willReconnect) else { return }
+        if agent.willReconnect {
+            picker.showWaiting("Reconnecting to \(pcLabel(agent.hostName))…")
+        } else {
+            picker.showFailure(Self.openFailedOffline(host: pcLabel(agent.hostName),
+                                                      reconnecting: false,
+                                                      lastFailure: agent.lastFailureMessage),
+                               isConnection: true)
+        }
+    }
+
+    /// Whether the connection's news may take the place of the failure on
+    /// Add App's list. Pure, for the tests.
+    static func maySayOffline(failure: AppPicker.Failure?, reconnecting: Bool) -> Bool {
+        switch failure {
+        case nil: return true
+        case .connection: return !reconnecting
+        case .open: return false
+        }
     }
 
     /// Put Add App's picker away. The stream goes on as it was; an app being
@@ -3633,7 +3916,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.error("[app] not added: \(text)")
             if let picker, self.addPicker === picker {
                 picker.clearBusy()
-                picker.showFailure(text)
+                if let agent = self.agent, !agent.isSessionUp {
+                    // As `failOpen` says it: with no connection every request
+                    // fails at once, and the app was blamed for it.
+                    picker.showFailure(Self.openFailedOffline(host: self.pcLabel(agent.hostName),
+                                                              reconnecting: agent.willReconnect,
+                                                              lastFailure: agent.lastFailureMessage),
+                                       isConnection: true)
+                } else {
+                    picker.showFailure(text)
+                }
                 self.refillAddPicker?()
             } else {
                 self.frontAppWindow?.tell(text)
@@ -4280,7 +4572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Off this PC, from whatever was showing, with nothing put up instead.
-    private func leaveHost() {
+    func leaveHost() {
         // Detach the close callbacks first. A window's onClose is delivered on the
         // NEXT main-loop turn — deliberately, so it cannot deallocate the window
         // inside its own delegate method — and it routes back to the picker. Left
@@ -4346,6 +4638,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hiddenRateCheck?.cancel()
         hiddenRateCheck = nil
         hiddenRate = HiddenRate()
+        growthCheck?.cancel()
+        growthCheck = nil
+        growthAsked = nil
+        growthAgain = false
+        canvasChange = nil
+        canvasesTried = []
+        canvasesHad = []
         hostNotes = HostNotes()
         clipboard?.stop()
         clipboard = nil
@@ -4699,6 +4998,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let window = self?.receivingWindow ?? self?.frontAppWindow {
                     window.holdNote(nil, as: .receiving)
                     window.tell(text)
+                } else {
+                    // The app list is what is in front: a file saved, or not,
+                    // was said to nobody.
+                    self?.picker?.tell(text)
                 }
                 self?.receivingWindow = nil
                 if !NSApp.isActive {

@@ -14,7 +14,7 @@ import AgentChannel
 final class AppWindow: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     private var metalView: MetalView?
-    private var inputCapture: InputCapture?
+    private(set) var inputCapture: InputCapture?
 
     /// Not `let`: when the stream is lost and restarted, the window stays and
     /// moves to the new session — see `rebind(to:)`.
@@ -30,7 +30,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     let pid: Int
     private var display: RemoteDisplay
     /// The capture display as the popover names it: "DISPLAY2 · 2560×1600".
-    private let hostDisplay: String
+    private var hostDisplay: String { Self.name(of: display) }
+
+    private static func name(of display: RemoteDisplay) -> String {
+        "\(display.name.replacingOccurrences(of: "\\\\.\\", with: "")) "
+            + "· \(display.width)×\(display.height)"
+    }
 
     /// Where this window's client area sits on the capture display.
     private(set) var tile: CGRect
@@ -98,7 +103,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// has named it.
     private var program = ""
     /// The last placement, so a change to the crop can apply its limits again.
-    private var lastPlacement: AgentConnection.Placement?
+    /// Not private: the tests say what the host answered.
+    var lastPlacement: AgentConnection.Placement?
 
     /// One `place` in flight at a time — see `requestResize`.
     private var resizeInFlight = false
@@ -152,6 +158,18 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// follow on whichever machine now has it, which is the moment the
     /// clipboard has to be in step.
     var onKeyboardChange: (() -> Void)?
+    /// It is on another screen, or its screen is another size, or it has come
+    /// out of a full screen the app went into: see `AppDelegate.growCanvas`.
+    var onScreenChange: (() -> Void)?
+
+    /// The screen it can be seen on.
+    var shownOnScreen: NSScreen? {
+        window.flatMap { $0.isVisible && !$0.isMiniaturized ? $0.screen : nil }
+    }
+    /// A hand is on its edge, or it is on its way in or out of full screen.
+    var isChanging: Bool { fullScreenTransition || window?.inLiveResize == true }
+    /// The app itself is full screen on the PC: a film, a game.
+    var followsFullScreenApp: Bool { fullScreenForHost }
 
     /// Backstop for any path that deallocates the window without a close
     /// notification — a run-loop timer outlives its target quite happily.
@@ -170,8 +188,6 @@ final class AppWindow: NSObject, NSWindowDelegate {
         self.pid = remote.pid
         self.windowClass = remote.className
         self.display = display
-        hostDisplay = "\(display.name.replacingOccurrences(of: "\\\\.\\", with: "")) "
-            + "· \(display.width)×\(display.height)"
         self.tile = tile
         self.neighbours = neighbours
         captionInset = CGFloat(remote.naturalCaptionInset)
@@ -564,6 +580,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         displayWatch = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil,
             queue: .main) { [weak self] _ in
+            self?.onScreenChange?()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 // Not the frame of a full screen: out of it again, the window
                 // would look moved by hand. `noteArranged` sees to it then.
@@ -1103,7 +1120,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // A Japanese, Chinese or Korean input method selected on the Mac
         // composes here, and only what it settles on goes to the PC.
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
+        capture.inputMethodConverts = { [weak view] event in view?.handConversion(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
+        capture.sizeDrawingUnscaled = { [weak view] in view?.sizeDrawingUnscaled($0) }
+        capture.settlesComposition = { [weak view] in view?.settleComposition() }
         view.onMarkedText = { [weak self] text in self?.showComposition(text) }
         window.initialFirstResponder = view
         window.makeFirstResponder(view)
@@ -1150,10 +1170,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// go to, and the picture would not be the window's shape until an edge
     /// was nudged after all.
     func windowDidChangeBackingProperties(_ notification: Notification) {
+        onScreenChange?()
         requestResize(settle: !(window?.inLiveResize ?? false))
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
+        onScreenChange?()
         requestResize(settle: !(window?.inLiveResize ?? false))
     }
 
@@ -1249,10 +1271,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// PC's desktop goes with it. The PC still holds the application's window
     /// where it was, which is off the display now: `placeAgain` puts it back,
     /// once every window streamed knows, since each keeps clear of the others.
+    ///
+    /// Or it is another size, and this window's part of it, where that is
+    /// smaller, what is left of it.
     func displayMoved(to moved: RemoteDisplay) {
         let dx = CGFloat(moved.x - display.x), dy = CGFloat(moved.y - display.y)
         display = moved
         tile = tile.offsetBy(dx: dx, dy: dy)
+        let left = tile.intersection(AppDelegate.displayRect(moved))
+        if !left.isEmpty { tile = left }
         lastPlacement = lastPlacement?.offsetBy(dx: dx, dy: dy)
         // Where it was going is not on the display any more, and its answer
         // is not listened to.
@@ -1274,6 +1301,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// Placing the raw tile instead would size the host window to the entire
     /// display while this one is smaller, and the mismatch is drawn as bars.
     func placeAndLock() {
+        lockIsDue = false
+        placed()
         syncGeometry { [weak self] in
             // `isClosing`, or a `place` still in flight when the user closes the
             // window comes back afterwards and locks a window that has already
@@ -1286,7 +1315,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             // SetWindowPos that blocks on the target's message pump, so on an
             // application still starting up the window is easy to close first.
             guard let self, !self.isClosing else { return }
-            self.agent.setResizeLock(windowID: self.remoteWindowID, true)
+            self.lockOnHost()
             if self.requestAgainForStrip {
                 // The card stays one round trip more: until the host window
                 // has grown by the strip, the picture is short of this window.
@@ -1301,6 +1330,63 @@ final class AppWindow: NSObject, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.firstPlacementLanded()
         }
+    }
+
+    /// The PC did not take hold of its window when asked: asked again once it
+    /// has placed it.
+    private var lockIsDue = false
+
+    private func lockOnHost() {
+        lockIsDue = false
+        agent.setResizeLock(windowID: remoteWindowID, true) { [weak self] locked in
+            DispatchQueue.main.async {
+                guard let self, !self.isClosing else { return }
+                guard !locked else {
+                    // What went before is over, unless a place is still owed.
+                    if self.placementRetry == nil { self.failedPlacements = 0 }
+                    return
+                }
+                self.lockIsDue = true
+                self.placeLater()
+            }
+        }
+    }
+
+    /// Placements in a row the PC did not carry out, and the one to come.
+    private var failedPlacements = 0
+    private var placementRetry: DispatchWorkItem?
+    /// Nothing is owed: the next one that fails is asked for again at once.
+    private func placed() {
+        failedPlacements = 0
+        placementRetry?.cancel()
+        placementRetry = nil
+    }
+
+    /// How long after each of them the next is asked for, and so how many
+    /// there are. An app that shows its window and then loads for a while
+    /// answers nothing meanwhile, and Windows takes five seconds to call it
+    /// hung: until then each try holds up the PC's other answers for two.
+    static var placementRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15, 30]
+
+    /// The PC did not move or hold its window, most often because the app was
+    /// not answering just then: a game loading, a heavy app starting. Asked
+    /// once, it stayed on the PC's own monitor, or loose on the virtual one,
+    /// and what was streamed was bare desktop until somebody resized the
+    /// window here. Not when the connection is what failed: coming back, it
+    /// has everything placed again.
+    private func placeLater() {
+        guard !isClosing, agent.isConnected, placementRetry == nil,
+              failedPlacements < Self.placementRetryDelays.count else { return }
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self, !self.isClosing else { return }
+            self.placementRetry = nil
+            self.requestResize(settle: !(self.window?.inLiveResize ?? false))
+        }
+        placementRetry = retry
+        Log.info("[window] the PC did not place its window; asking again")
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.placementRetryDelays[failedPlacements],
+                                      execute: retry)
+        failedPlacements += 1
     }
 
     /// Set once the first `place` has an answer, or has taken too long; see
@@ -1424,7 +1510,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 self.requestedInFlight = Self.inFlight(self.requestedInFlight, answered: requested)
                 // An answer about where the display was before it moved is
                 // about nothing now; `displayMoved` has asked again.
-                guard let placement, self.display == askedOn else { return }
+                guard let placement else { return self.placeLater() }
+                guard self.display == askedOn else { return }
+                if self.lockIsDue, !self.isClosing {
+                    self.lockOnHost()
+                } else {
+                    self.placed()
+                }
                 // After the rest, so the others work their room out from
                 // where this one ended up.
                 defer { self.onPlaced?() }
@@ -1508,9 +1600,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// minimum and, when it declares one, its maximum -- less the
     /// application's own title bar when the picture leaves it out.
     ///
-    /// - Parameter achieved: what the picture shows of the host window.
+    /// - Parameters:
+    ///   - achieved: what the picture shows of the host window.
+    ///   - besideOthers: false on the way into full screen, where a window is
+    ///     over the others and not beside them.
     func applySizeLimits(_ placement: AgentConnection.Placement,
-                                 achieved: CGRect, scale: CGFloat) {
+                         achieved: CGRect, scale: CGFloat, besideOthers: Bool = true) {
         // The window's style and limits are left alone in full screen, as its
         // size is (see matchWindow); they are set on the way back out.
         guard let window, scale > 0, !window.styleMask.contains(.fullScreen),
@@ -1529,7 +1624,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
         if !placement.isResizable {
             guard achieved.width >= 1, achieved.height >= 1 else { return }
-            let fixed = points(achieved.size)
+            heldToRoom = false
+            // As `matchWindow` sizes it, or the window is held at another size
+            // than the one it is given.
+            let fixed = Self.points(for: achieved.size,
+                                    scale: Self.wholeScale(scale, pixels: achieved.size,
+                                                           room: contentRoom(of: window)))
             guard window.contentMinSize != fixed || window.contentMaxSize != fixed
                   || window.styleMask.contains(.resizable) else { return }
             window.contentMinSize = fixed
@@ -1563,7 +1663,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // so a drag stops at a neighbour's edge rather than being snapped back
         // after it. Whichever of that and the application's own maximum is
         // smaller wins. A window on its own is left as it always was.
-        let free = Self.roomLimit(room: room, strip: strip, hasNeighbours: !neighbours().isEmpty)
+        let free = Self.roomLimit(room: room, strip: strip,
+                                  hasNeighbours: besideOthers && !neighbours().isEmpty)
         if let free {
             maximum.width = maximum.width > 0 ? min(maximum.width, free.width) : free.width
             maximum.height = maximum.height > 0 ? min(maximum.height, free.height) : free.height
@@ -1597,7 +1698,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             // limit it had -- a sign-in window of one size that became the
             // main one: as large as AppKit allows again.
             window.contentMaxSize = Self.unlimited
-            Log.info("[window] " + (heldToRoom ? "no other window streamed"
+            Log.info("[window] " + (heldToRoom ? "nothing beside this window"
                                     : "the host application limits its size no more")
                      + "; this one may grow to the whole display")
             heldToRoom = false
@@ -1628,6 +1729,32 @@ final class AppWindow: NSObject, NSWindowDelegate {
                height: (pixels.height / scale - 0.01).rounded(.up))
     }
 
+    /// The scale that shows all of a window which can't be resized in `room`
+    /// points: `scale`, or the picture made smaller, both sides alike. Such a
+    /// window can't be made to fit by hand, and one taller than the Mac's
+    /// screen had its buttons below the edge of it. Pure, for the tests.
+    static func wholeScale(_ scale: CGFloat, pixels: CGSize, room: CGSize?) -> CGFloat {
+        guard let room, room.width >= 1, room.height >= 1 else { return scale }
+        return max(scale, pixels.width / room.width, pixels.height / room.height)
+    }
+
+    /// The most picture, in points, the screen has room for in this window.
+    private func contentRoom(of window: NSWindow) -> CGSize? {
+        guard let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return nil }
+        return window.contentRect(forFrameRect: visible).size
+    }
+
+    /// Move this window onto its screen if it has grown past `before`: one the
+    /// user hung over the edge stays there.
+    private func bringOnScreen(ifGrownFrom before: CGSize) {
+        guard let window, let visible = window.screen?.visibleFrame,
+              window.frame.width > before.width || window.frame.height > before.height else { return }
+        let origin = Self.onScreen(window.frame, visible: visible)
+        guard origin != window.frame.origin else { return }
+        window.setFrameOrigin(origin)
+        noteOwnFrame()
+    }
+
     /// Make this window exactly as tall and wide as the crop it is showing.
     ///
     /// The video layer scales with .resizeAspect, so any difference in shape
@@ -1642,18 +1769,31 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // Mac's screen -- left a small window inside a black Space.
         guard let window, scale > 0, !window.styleMask.contains(.fullScreen),
               !fullScreenTransition else { return }
+        let fixed = lastPlacement?.isResizable == false
+        let scale = fixed ? Self.wholeScale(scale, pixels: achieved.size, room: contentRoom(of: window))
+            : scale
         let target = Self.points(for: achieved.size, scale: scale)
         let current = window.contentView?.bounds.size ?? .zero
         // A point of slack: rounding between points and pixels must not start a
-        // resize war between this window and the host.
-        guard abs(target.width - current.width) > 1 || abs(target.height - current.height) > 1 else {
+        // resize war between this window and the host. Not for a window that is
+        // too small, in which the whole picture is scaled down by that point and
+        // its text blurred: the size it gets here is not sent to the host. An
+        // enlarged picture is scaled in any case, and its size in points came
+        // of rounding: that point made a window filling the screen grow past
+        // its edge.
+        let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
+        func fits(_ target: CGFloat, _ current: CGFloat) -> Bool {
+            ((scale < full ? -1 : -0.5)...1).contains(current - target)
+        }
+        guard !fits(target.width, current.width) || !fits(target.height, current.height) else {
             return
         }
         noteArranged()
         isMatchingHostSize = true
+        let before = window.frame.size
         window.setContentSize(target)
         noteOwnFrame()
-        let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
+        if fixed { bringOnScreen(ifGrownFrom: before) }
         keptScale = scale < full
             ? KeptScale(scale: scale, full: full, size: window.contentView?.bounds.size ?? target,
                         room: pictureRoom(in: room))
@@ -1723,6 +1863,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
         ownedWindows.forEach { $0.rebind(to: fresh) }
     }
 
+    /// Another app is coming forward; before this window gives up the keyboard.
+    func appIsLeaving() {
+        inputCapture?.appIsLeaving()
+        ownedWindows.forEach { $0.appIsLeaving() }
+    }
+
     func windowDidResignKey(_ notification: Notification) {
         metalView?.dropComposition()
         inputCapture?.disableCapture()
@@ -1735,6 +1881,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func inputBecameLive() {
         inputCapture?.inputBecameLive()
         ownedWindows.forEach { $0.inputBecameLive() }
+    }
+
+    /// The PC let go of every key this side held, within the same session.
+    func hostLetGo() {
+        inputCapture?.hostLetGo()
+        ownedWindows.forEach { $0.hostLetGo() }
     }
 
     /// Drive the host pointer to a known point in the picture, for `--test-input`.
@@ -2398,14 +2550,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             let whole = CGRect(origin: tile.origin, size: size)
             matchWindow(to: picture(of: whole.intersection(room)), scale: pixelsPerPoint(on: screen),
                         room: room)
-            let grew = window.frame.width > before.width || window.frame.height > before.height
-            if grew, let visible = window.screen?.visibleFrame {
-                let origin = Self.onScreen(window.frame, visible: visible)
-                if origin != window.frame.origin {
-                    window.setFrameOrigin(origin)
-                    noteOwnFrame()
-                }
-            }
+            bringOnScreen(ifGrownFrom: before)
         }
         requestResize(settle: true)
     }
@@ -2443,6 +2588,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             Log.info("[window] the app went full screen on the PC; following it")
             fullScreenForHost = true
             liftPinForHostFullScreen()
+            liftRoomForFullScreen()
             window.toggleFullScreen(nil)
         case .leave:
             Log.info("[window] the app came out of full screen on the PC; following it")
@@ -2464,6 +2610,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         rememberPlace()
+        liftRoomForFullScreen()
         fullScreenTransition = true
         // Again here: a placement answered since the toggle pinned it again.
         liftPinForHostFullScreen()
@@ -2480,6 +2627,17 @@ final class AppWindow: NSObject, NSWindowDelegate {
     private func liftPinForHostFullScreen() {
         guard fullScreenForHost, let window, Self.liftPin(on: window) else { return }
         Log.info("[window] letting a window held at one size grow to follow the app's full screen")
+    }
+
+    /// A window held to the room beside its neighbours (see `applySizeLimits`)
+    /// is let past it into full screen, where it is over them: AppKit took it
+    /// in no bigger than that room, a picture with black around it. Held to
+    /// it again from the placement asked for on the way out.
+    private func liftRoomForFullScreen() {
+        guard heldToRoom, let lastPlacement, let window,
+              let screen = window.screen ?? NSScreen.main else { return }
+        applySizeLimits(lastPlacement, achieved: picture(of: tile),
+                        scale: pixelsPerPoint(on: screen), besideOthers: false)
     }
 
     /// - Returns: whether the window was pinned, and is not any more.
@@ -2511,6 +2669,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // changed meanwhile -- the title bar hidden, the app's own limits --
         // is applied and the window snapped to what the host reached.
         requestResize(settle: true)
+        onScreenChange?()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
@@ -2643,6 +2802,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// card stays over them for the fraction of a second that takes.
     func hideStatus() {
         endWayOut()
+        inputCapture?.streamResumed()
         pictureWasLive = true
         settling?.cancel()
         settling = nil

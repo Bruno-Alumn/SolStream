@@ -1,3 +1,4 @@
+import AudioToolbox
 import XCTest
 @testable import AudioRenderer
 
@@ -51,5 +52,48 @@ final class AudioStallTests: XCTestCase {
                                              lastPacket: &last, now: 11 * second + UInt64(5e8)))
         XCTAssertFalse(packets(from: 11 * second + UInt64(5.2e8), for: 1.5,
                                since: &since, last: &last))
+    }
+
+    // MARK: - On this Mac's own output, muted
+
+    private func output() throws -> AudioRenderer {
+        let renderer = AudioRenderer()
+        renderer.isMuted = true
+        if let failure = renderer.failure { throw XCTSkip("no sound output here: \(failure)") }
+        let end = Date().addingTimeInterval(5)
+        while !renderer.ringBuffer.wasAsked, Date() < end { usleep(10_000) }
+        guard renderer.ringBuffer.wasAsked else {
+            renderer.stop()
+            throw XCTSkip("the sound output here asks for nothing")
+        }
+        return renderer
+    }
+
+    /// An output that says it started and never asks for anything: the sound
+    /// was off for the session, and nothing said why.
+    func testAnOutputThatNeverAsksIsStartedAgain() throws {
+        let built = Date()
+        let renderer = try output()
+        defer { renderer.stop() }
+        AudioOutputUnitStop(try XCTUnwrap(renderer.audioUnit))
+        renderer.ringBuffer.forgetPlayed()
+        let packet = [Int16](repeating: 200, count: 960).withUnsafeBytes { Data($0) }
+        let start = Date()
+        while !renderer.ringBuffer.wasAsked, Date().timeIntervalSince(start) < 15 {
+            renderer.playAudio(packet)
+            usleep(10_000)
+        }
+        XCTAssertTrue(renderer.ringBuffer.wasAsked, "never started again")
+        XCTAssertGreaterThan(Date().timeIntervalSince(built), 5, "a slow speaker is given time")
+    }
+
+    /// A try asked for while an earlier one was still starting the output does
+    /// not take down what that one started.
+    func testALaterTryLeavesARunningOutputAlone() throws {
+        let renderer = try output()
+        defer { renderer.stop() }
+        let unit = renderer.audioUnit
+        renderer.rebuild()
+        XCTAssertEqual(renderer.audioUnit, unit)
     }
 }

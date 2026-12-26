@@ -432,6 +432,21 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(fresh?.request.width, 3024)
         XCTAssertEqual(fresh?.config.height, 1964)
 
+        // A stream gone to H.264, as this Mac could not show the other, stays
+        // there until the setting itself changes.
+        var fellBack = request
+        fellBack.videoCodecs = [.h264]
+        var wanted = config
+        wanted.videoCodecs = [.hevc, .h264]
+        settings.videoCodec = .hevc
+        XCTAssertEqual(AppDelegate.applying(settings, to: fellBack, config: wanted,
+                                            host: "192.168.1.20", overrides: [])?
+                        .request.videoCodecs, [.h264])
+        XCTAssertEqual(AppDelegate.applying(settings, to: request, config: config,
+                                            host: "192.168.1.20", overrides: [])?
+                        .request.videoCodecs, [.hevc, .h264])
+        settings.videoCodec = .h264
+
         // What the command line set stays set.
         XCTAssertNil(AppDelegate.applying(settings, to: request, config: config,
                                           host: "192.168.1.20",

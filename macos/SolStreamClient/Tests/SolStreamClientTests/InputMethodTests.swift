@@ -50,6 +50,61 @@ final class InputMethodTests: XCTestCase {
         XCTAssertEqual(shown, ["か", "かな", nil])
     }
 
+    /// ⌃K: whatever the input method or AppKit makes of it, the word is
+    /// written another way or stays as it was, and nothing is typed by it.
+    func testAConversionKeyConvertsTheWordOrLeavesItAlone() {
+        let none = NSRange(location: NSNotFound, length: 0)
+        func mark(_ view: MetalView, _ text: String) {
+            view.setMarkedText(text, selectedRange: NSRange(location: 0, length: 0), replacementRange: none)
+        }
+        let answers: [(String, (MetalView) -> Bool, String?)] = [
+            ("converted", { mark($0, "カナ"); return true }, "カナ"),
+            ("already so", { mark($0, "かな"); return true }, "かな"),
+            ("nothing to do, and no word of it", { _ in true }, "かな"),
+            ("not taken", { _ in false }, nil),
+            ("a command of AppKit's", { $0.doCommand(by: #selector(NSResponder.deleteToEndOfParagraph(_:))); return true }, nil),
+            ("typed over the word", { $0.insertText("\u{B}", replacementRange: none); return true }, nil),
+            ("typed after it was dropped", { mark($0, ""); $0.insertText(";", replacementRange: none); return true }, nil),
+            ("dropped", { $0.unmarkText(); return true }, nil),
+        ]
+        for (name, answer, converted) in answers {
+            let view = MetalView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+            var typed: [String] = []
+            view.onInsertText = { typed.append($0) }
+            view.forgetsMarkedText = {}
+            mark(view, "かな")
+            view.offersKey = { [unowned view] _ in answer(view) }
+            XCTAssertEqual(view.handConversion(key("k", keyCode: 0x28)), converted != nil, name)
+            XCTAssertEqual(typed, [], name)
+            XCTAssertTrue(view.hasMarkedText(), name)
+            // What comes next types the word, as it stands now.
+            view.settleComposition()
+            XCTAssertEqual(typed, [converted ?? "かな"], name)
+            XCTAssertFalse(view.handConversion(key("k", keyCode: 0x28)), "nothing to convert")
+        }
+    }
+
+    /// Told to forget its word, an input method may answer by typing it.
+    func testAWordSettledHereIsTypedOnce() {
+        let view = MetalView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        view.forgetsMarkedText = { [unowned view] in
+            view.insertText("한", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        var typed: [String] = []
+        view.onInsertText = { typed.append($0) }
+        func compose() {
+            view.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        compose()
+        view.settleComposition()
+        XCTAssertEqual(typed, ["한"])
+        compose()
+        view.dropComposition()
+        XCTAssertEqual(typed, ["한"], "a dropped word was typed")
+        XCTAssertFalse(view.hasMarkedText())
+    }
+
     /// Dropping the word -- Escape in the input method -- types nothing.
     func testADroppedWordTypesNothing() {
         let view = MetalView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))

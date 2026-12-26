@@ -114,8 +114,10 @@ final class FileReceiver {
         } catch {
             return refuse("Couldn't save \(name): the Downloads folder can't be written to.")
         }
-        if let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage,
+        let room = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
+                                                        .volumeAvailableCapacityKey])
+        if let free = Self.free(purging: room?.volumeAvailableCapacityForImportantUsage,
+                                plain: room?.volumeAvailableCapacity),
            !Self.hasRoom(for: offer.size, free: free) {
             return refuse("Couldn't save \(name): there isn't enough room on this Mac. Free up "
                           + "some space and send it again.")
@@ -295,6 +297,15 @@ final class FileReceiver {
         } catch {
             Log.error("[files] could not mark a file from the PC as downloaded: \(error)")
         }
+    }
+
+    /// The bytes free on the volume files go to: with what macOS would clear
+    /// away for them, or as they are where it keeps no such count. It answers
+    /// 0 then, for any volume but the one it starts from, and every file sent
+    /// to a Downloads on another disk was refused for lack of room.
+    static func free(purging: Int64?, plain: Int?) -> Int64? {
+        if let purging, purging > 0 { return purging }
+        return plain.map(Int64.init) ?? purging
     }
 
     /// Room for `size` bytes with 1 GB left over.

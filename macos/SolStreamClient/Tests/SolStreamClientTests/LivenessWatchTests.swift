@@ -125,4 +125,15 @@ final class LivenessWatchTests: XCTestCase {
             .resumed,
         ])
     }
+
+    /// The watchdog's clock is the one that stands still while the Mac sleeps:
+    /// by the time of day, a night was a stream stalled for eight hours.
+    func testTheClockIsTheTimeAwake() {
+        XCTAssertEqual(StreamSession.awakeNow(uptime: 110).timeIntervalSince(
+            StreamSession.awakeNow(uptime: 100)), 10)
+        let before = ProcessInfo.processInfo.systemUptime
+        let now = StreamSession.awakeNow().timeIntervalSinceReferenceDate
+        XCTAssertGreaterThanOrEqual(now, before)
+        XCTAssertLessThanOrEqual(now, ProcessInfo.processInfo.systemUptime)
+    }
 }
