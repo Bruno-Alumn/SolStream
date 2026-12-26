@@ -725,11 +725,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// further try: a PC just woken, or a Mac just on its network, may only
     /// now be found.
     private func lookForMovedPC(_ link: AppLink) {
-        lookForMovedPC(host: link.host) {
+        movedPC?.stop()
+        movedPC = nil
+        guard agentHostOverride == nil, let picker, let agent else { return }
+        let name = TokenStore.name(for: link.host)
+        let others = TokenStore.addresses(pairedLike: link.host, named: nil)
+            .filter { !AppLink.sameHost($0, link.host) }
+        guard name != nil || !others.isEmpty else { return }
+        movedPC = MovedPC(host: link.host, name: name, others: others,
+                          isNamesake: { TokenStore.isNamesake($0, of: link.host) }) {
             [weak self, weak picker, weak agent] address in
             guard let self, let picker, let agent, self.picker === picker, self.agent === agent,
                   !agent.isSessionUp || agent.answeredByAnotherPC, let waiting = self.pendingOpen,
                   AppLink.sameHost(waiting.host, link.host) else { return }
+            Log.info("[app] \(link.host) is not answering; its PC is at \(address) now")
             let left = self.leftOpen
             let clicked = self.pendingWindow
             picker.close()
@@ -744,39 +753,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func lookForMovedPC(host: String, found: @escaping (String) -> Void) {
-        movedPC?.stop()
-        movedPC = nil
-        guard agentHostOverride == nil, picker != nil, agent != nil else { return }
-        let name = TokenStore.name(for: host)
-        let others = TokenStore.addresses(pairedLike: host, named: nil)
-            .filter { !AppLink.sameHost($0, host) }
-        guard name != nil || !others.isEmpty else { return }
-        movedPC = MovedPC(host: host, name: name, others: others,
-                          isNamesake: { TokenStore.isNamesake($0, of: host) }) { address in
-            Log.info("[app] \(host) is not answering; its PC is at \(address) now")
-            found(address)
-        }
-    }
-
     /// The picker's PC is at `address`: its list from there, and what was to
     /// be opened in it. Everything the picker does names the PC by the address
-    /// it was opened with, so it is opened again.
-    /// - Parameter agent: the connection that is there already; nil for a new
-    ///   one.
-    private func movePicker(to address: String, over agent: AgentConnection?) {
+    /// it was opened with, so it is opened again, over the connection that is
+    /// there already -- without coming forward, if it was not in use: the PC
+    /// may be found long after the person turned to something else.
+    private func movePicker(to address: String, over agent: AgentConnection) {
         guard let picker, !AppLink.sameHost(pickerHost, address) else { return }
         var link = pendingOpen
         link?.host = address
-        let clicked = pendingWindow, left = leftOpen
+        let clicked = pendingWindow, left = leftOpen, typed = picker.searchText
+        let inUse = NSApp.isActive && picker.window.isKeyWindow
+        let minimised = picker.window.isMiniaturized
         picker.close()
         forgetPicker()
-        if agent == nil {
-            self.agent?.disconnect()
-            self.agent = nil
-        }
         pendingOpen = link
-        showPicker(host: address, reusing: agent)
+        showPicker(host: address, reusing: agent, quietly: !inUse)
+        self.picker?.searchText = typed
+        if minimised { self.picker?.window.miniaturize(nil) }
         pendingWindow = clicked?.at(address)
         leftOpen = left.map { $0.at(address) }
     }
@@ -787,8 +781,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Tailscale address is the one that works. The stream goes on from there,
     /// in the windows it has; see `AgentConnection.look`.
     private func lookForStreamPC(_ agent: AgentConnection) {
+        guard let host = streamHost else { return }
+        lookForLostPC(agent, at: host) { [weak self] in self?.appWindows.isEmpty == false }
+    }
+
+    /// The same for whatever still waits for the PC `agent` lost at `host`.
+    private func lookForLostPC(_ agent: AgentConnection, at host: String,
+                               isWanted: @escaping () -> Bool) {
         guard agentHostOverride == nil, streamPCSearch?.isRunning != true,
-              let host = streamHost, !agent.isSessionUp else { return }
+              !agent.isSessionUp else { return }
         let name = TokenStore.name(for: host)
         // Not where it has been looked for: the first to answer is told, and
         // the one that is not it may answer first every time.
@@ -802,8 +803,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                              isNamesake: { isRuledOut($0) || TokenStore.isNamesake($0, of: host) }) {
             [weak self, weak agent] address in
             let look = {
-                guard let self, let agent, self.agent === agent, !self.appWindows.isEmpty
-                else { return }
+                guard let self, let agent, self.agent === agent, isWanted() else { return }
                 agent.look(at: address)
             }
             // A PC that has only restarted answers at all its addresses at
@@ -857,11 +857,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // No app asked for: a stream was lost and left for the list, which is
         // where its PC is. A PC chosen by its address is tried at that one.
+        // Over the connection it has, as for a stream: what answers elsewhere
+        // has to prove it is the PC before the list goes there, and the old
+        // address is gone back to if it does not. `onMoved` moves the list.
         guard agent.isReconnecting, appWindows.isEmpty else { return }
-        lookForMovedPC(host: host) { [weak self, weak agent, weak picker] address in
-            guard let self, let agent, let picker, self.picker === picker, self.agent === agent,
-                  !agent.isSessionUp || agent.answeredByAnotherPC else { return }
-            self.movePicker(to: address, over: nil)
+        lookForLostPC(agent, at: host) { [weak self, weak picker] in
+            picker != nil && self?.picker === picker
         }
     }
 
@@ -1082,7 +1083,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   than replacing. Closing a streamed window is not leaving the host, and
     ///   building a second connection to the same agent is what produced the
     ///   spurious "already streaming to another Mac".
-    private func showPicker(host: String, reusing existing: AgentConnection? = nil) {
+    /// - Parameter quietly: see `AppPicker.show`.
+    private func showPicker(host: String, reusing existing: AgentConnection? = nil,
+                            quietly: Bool = false) {
         let agentHost = agentHostOverride ?? host
         let agent = existing ?? AgentConnection(host: agentHost)
         // The stream's callbacks must not survive into the picker: they are
@@ -1143,7 +1146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The name the Window menu and VoiceOver call the picker by, as the
         // stream's cards call the PC.
         picker.window.title = pcLabel(host)
-        picker.show()
+        picker.show(quietly: quietly)
 
         // [weak agent] throughout: `agent` stores these closures, so a strong
         // capture makes it retain itself — and pins the picker and its icon
@@ -1336,6 +1339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             fill(true)
+            self?.streamPCSearch?.stop()
+            self?.preferredOldAddress = false
             if let agent { WakeOnLAN.learn(from: agent, host: host) }
             if let agent { self?.takeOverFiles(with: agent) }
         }
@@ -4268,6 +4273,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func forgetPicker() {
         movedPC?.stop()
         movedPC = nil
+        streamPCSearch?.stop()
+        streamPCSearch = nil
         pendingOpen = nil
         launchWake?.stop()
         launchWake = nil

@@ -282,7 +282,16 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         window.contentView = content
     }
 
-    func show() {
+    /// What is typed in the search field, for the list that takes this one's
+    /// place.
+    var searchText: String {
+        get { searchField.stringValue }
+        set { searchField.stringValue = newValue }
+    }
+
+    /// - Parameter quietly: nobody asked for it just now: the keyboard stays
+    ///   where it is, and SolStream behind the app being used.
+    func show(quietly: Bool = false) {
         // Centred the first time only: a Dock launcher for the PC already
         // shown called this on a picker someone had moved, and it jumped back.
         // And where the last list was put, when there was one: each return
@@ -292,8 +301,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             if !WindowPlace.restore(window, as: place) { window.center() }
             hasBeenShown = true
         }
-        window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(searchField)
+        guard !quietly else { return window.orderFront(nil) }
+        window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
