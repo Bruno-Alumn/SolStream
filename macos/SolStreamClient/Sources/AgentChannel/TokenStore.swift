@@ -305,10 +305,11 @@ public enum TokenStore {
         lock.lock()
         let token = stored(host)
         if let token { forgotten.insert(token) }
-        // As much of it as can still be read there; with the damage not yet
-        // paired over, the address is all there is to know it by.
-        if let damaged = try? Data(contentsOf: damagedURL),
-           damaged.range(of: Data((token ?? "\"\(host)\"").utf8)) != nil {
+        // As much of it as can still be read there: by the token, or by the
+        // address when it is another one now, or none.
+        if let damaged = (try? Data(contentsOf: damagedURL)).map({ String(decoding: $0, as: UTF8.self) }),
+           token.map(damaged.contains) == true
+            || damaged.split(separator: "\"").contains(where: { sameHost(String($0), host) }) {
             try? FileManager.default.removeItem(at: damagedURL)
         }
         let names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]

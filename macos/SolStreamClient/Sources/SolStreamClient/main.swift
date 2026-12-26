@@ -2907,6 +2907,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var growthAgain = false
     /// The sizes the display has had in this stream, or was asked to have.
     private var canvasesHad: [CGSize] = []
+    /// Those that were asked for, whatever came of it.
+    private var canvasesTried: [CGSize] = []
     /// What the screens the windows are on want of the PC's display; the
     /// tests say.
     var canvasesWanted: (RemoteDisplay, [AppWindow]) -> [CGSize] = { display, windows in
@@ -2968,8 +2970,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.growthAsked = nil
                     return
                 }
-                guard self.pictureLive, self.streamDisplay == display,
-                      CanvasGrowth.isWorth(look.size, for: display,
+                guard self.pictureLive, self.streamDisplay == display else {
+                    // Asked again when the picture is back.
+                    self.growthAsked = nil
+                    return
+                }
+                guard CanvasGrowth.isWorth(look.size, for: display,
                                            screens: self.canvasesWanted(display, self.appWindows),
                                            had: self.canvasesHad, tiles: self.appWindows.map(\.tile))
                 else { return }
@@ -2993,6 +2999,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let status = (title: "Adjusting the picture…",
                       detail: "Restarting it at the new size from \(streamHost.map(pcLabel) ?? "the PC")")
         canvasesHad.append(CanvasGrowth.size(of: display))
+        // A PC that loses the connection over it, as one that crashes does,
+        // is given one more try, not one after every time it comes back.
+        if canvasesTried.contains(size) { canvasesHad.append(size) }
+        canvasesTried.append(size)
         canvasChange = .making
         pictureLive = false
         stayAwake.pictureLost()
@@ -4633,6 +4643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         growthAsked = nil
         growthAgain = false
         canvasChange = nil
+        canvasesTried = []
         canvasesHad = []
         hostNotes = HostNotes()
         clipboard?.stop()

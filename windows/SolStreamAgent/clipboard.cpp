@@ -356,6 +356,8 @@ std::string ClipboardGetJson() {
         // as it always has.
         return "{\"type\":\"clipboard\",\"ok\":true,\"text\":\"\",\"image\":"
              + std::string(ClipboardHoldsImage() ? "true" : "false")
+             // Files, say: nothing that travels, but somebody copied it.
+             + ",\"empty\":" + (CountClipboardFormats() == 0 ? "true" : "false")
              + ClipboardMarkField() + ",\"seq\":" + std::to_string(ClipboardSequence()) + "}";
     }
     auto* wide = static_cast<const wchar_t*>(GlobalLock(handle));

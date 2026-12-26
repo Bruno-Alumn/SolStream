@@ -2394,6 +2394,9 @@ public final class AgentConnection {
         /// is copied on the PC, however often its sequence number moves. Nil
         /// from a host that does not keep `clipboardMark`.
         public var isOurs: Bool?
+        /// Whether there is nothing at all, rather than something that does
+        /// not cross, as files. Nil from a host that does not say.
+        public var isEmpty: Bool?
     }
 
     /// Sent with everything put on a host's clipboard, kept there beside it,
@@ -2456,7 +2459,8 @@ public final class AgentConnection {
                                        rich: RichText(html: message["html"] as? String,
                                                       rtf: message["rtf"] as? String).travelling(),
                                        isOurs: (message["mark"] as? String)
-                                           .map { $0 == Self.clipboardMark }))
+                                           .map { $0 == Self.clipboardMark },
+                                       isEmpty: message["empty"] as? Bool))
         }
     }
 

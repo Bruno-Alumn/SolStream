@@ -740,8 +740,10 @@ def web_app(control):
                            capture_output=True, check=False)
 
 
-def copy_here(text):
-    """Put text on the clipboard as a program on the PC does."""
+def copy_here(text, kind=13):
+    """Put text on the clipboard as a program on the PC does, or with none, empty it.
+
+    `kind` is the format it is put there as: CF_UNICODETEXT, or the name of one."""
     user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
     kernel.GlobalAlloc.restype = kernel.GlobalLock.restype = ctypes.c_void_p
     kernel.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
@@ -749,7 +751,9 @@ def copy_here(text):
     user.OpenClipboard.argtypes = [ctypes.c_void_p]
     user.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
     user.SetClipboardData.restype = ctypes.c_void_p
-    data = text.encode("utf-16-le") + b"\0\0"
+    if isinstance(kind, str):
+        kind = user.RegisterClipboardFormatW(kind)
+    data = (text or "").encode("utf-16-le") + b"\0\0"
     memory = kernel.GlobalAlloc(2, len(data))  # GMEM_MOVEABLE
     ctypes.memmove(kernel.GlobalLock(memory), data, len(data))
     kernel.GlobalUnlock(memory)
@@ -760,7 +764,7 @@ def copy_here(text):
     else:
         raise AssertionError("another program holds the clipboard")
     user.EmptyClipboard()
-    copied = user.SetClipboardData(13, memory)  # CF_UNICODETEXT
+    copied = text is None or user.SetClipboardData(kind, memory)
     user.CloseClipboard()
     assert copied, "Windows did not take the copy"
 
@@ -1256,6 +1260,13 @@ def test(host_exe, address, token, artifacts, target):
         send_picture(mark=mark)
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(back.get("image") and back.get("mark") == mark, "and with one when it was sent one")
+        copy_here("as files are", kind="SolStream Test")
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(back.get("text") == "" and not back.get("image") and back.get("empty") is False,
+              "something copied on the PC that does not cross is not nothing")
+        copy_here(None)
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(back.get("text") == "" and back.get("empty") is True, "and a clipboard that is emptied is")
 
         print("Asking for video again without having said so", flush=True)
         check("resend" not in stream.answer, "a Mac that does not ask for it is not offered it")

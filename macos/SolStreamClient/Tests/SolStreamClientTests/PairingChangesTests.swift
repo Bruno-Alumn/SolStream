@@ -290,4 +290,32 @@ final class PairingChangesTests: XCTestCase {
         TokenStore.forget(host: "a.invalid")
         XCTAssertFalse(FileManager.default.fileExists(atPath: damaged.path), "its token is still on the disk")
     }
+
+    /// Its address written another way there.
+    func testADamagedFileGoesWithItsPCHoweverItsAddressIsWritten() throws {
+        pair("Desk.local", "PC", old)
+        var data = try Data(contentsOf: TokenStore.fileURL)
+        data.append(0x2c)
+        try data.write(to: TokenStore.fileURL)
+        relaunch()
+        let damaged = folder.appendingPathComponent("pairing-tokens.damaged.json")
+        XCTAssertFalse(TokenStore.hasToken(for: "desk.local"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: damaged.path))
+        TokenStore.forget(host: "desk.local")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: damaged.path))
+    }
+
+    /// Paired again since, it has another token there.
+    func testADamagedFileGoesWithItsPCPairedAgainSince() throws {
+        pair("a.invalid", "PC", old)
+        var data = try Data(contentsOf: TokenStore.fileURL)
+        data.append(0x2c)
+        try data.write(to: TokenStore.fileURL)
+        relaunch()
+        pair("a.invalid", "PC", new)
+        let damaged = folder.appendingPathComponent("pairing-tokens.damaged.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: damaged.path))
+        TokenStore.forget(host: "a.invalid")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: damaged.path))
+    }
 }

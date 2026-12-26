@@ -1050,17 +1050,17 @@ HMONITOR MonitorFromDeviceName(const std::wstring& device_name) {
     return search.found;
 }
 
-/// Whether all of `rect` is on the display being captured, as that is now.
-/// True when there is no telling.
-bool IsOnCaptureDisplay(const RECT& rect) {
-    MONITORINFO info{};
-    info.cbSize = sizeof(info);
-    const HMONITOR monitor = MonitorFromDeviceName(CaptureDisplay());
-    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
-        return true;
-    }
-    return rect.left >= info.rcMonitor.left && rect.top >= info.rcMonitor.top
-        && rect.right <= info.rcMonitor.right && rect.bottom <= info.rcMonitor.bottom;
+/// Whether a window at `held` is on the display that `wanted` is on, by the
+/// middle of each: a window can be larger than its display. True when `wanted`
+/// is on none, and there is no telling.
+bool IsOnTheDisplayOf(const RECT& held, const RECT& wanted) {
+    const auto display = [](const RECT& rect) {
+        return MonitorFromPoint(POINT{rect.left + (rect.right - rect.left) / 2,
+                                      rect.top + (rect.bottom - rect.top) / 2},
+                                MONITOR_DEFAULTTONULL);
+    };
+    const HMONITOR streamed = display(wanted);
+    return !streamed || display(held) == streamed;
 }
 
 /// ForceForeground's requests, and the one thread that asks for them, so that
@@ -6613,7 +6613,8 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // Not where the display has moved away from under it, though, as when
         // a monitor beside it is turned off: nothing would be shown at all.
         const bool answers = AnswersWithin(window, kCommandAnswerMs);
-        const bool stays = was_held && IsOnCaptureDisplay(held);
+        const bool stays = was_held
+            && IsOnTheDisplayOf(held, RECT{(LONG) x, (LONG) y, (LONG) (x + w), (LONG) (y + h)});
         EnterCriticalSection(&g_lock_cs);
         if (g_locks[slot].window == window) {
             g_locks[slot].place_owed = !answers && !fixed_size && !stays;

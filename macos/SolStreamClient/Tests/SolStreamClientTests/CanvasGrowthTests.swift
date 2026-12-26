@@ -348,6 +348,43 @@ final class CanvasGrowthTests: XCTestCase {
         }
     }
 
+    /// It loses the connection each time it is to change its display.
+    func testAPCThatCannotChangeItsDisplayIsNotAskedForEver() throws {
+        let pc = PC(Self.book)
+        try streaming(from: pc) { app, agent in
+            pc.hangsUp = true
+            // As `onReconnected` does.
+            var asks = 0
+            pc.offers = { _ in Self.monitor }
+            app.canvasesWanted = { _, _ in [CGSize(width: 3840, height: 2160 - asks)] }
+            for round in 1...3 {
+                Self.spin(3) { pc.log.filter { $0.hasPrefix("canvas") }.count == round }
+                Self.spin(2) { !agent.isConnected }
+                Self.spin(12) { agent.isConnected && app.canvasChange == nil }
+                asks += 1
+                pc.hangsUp = true
+                app.pictureLive = false
+                app.pictureLive = true
+            }
+            XCTAssertLessThanOrEqual(pc.log.filter { $0.hasPrefix("canvas") }.count, 2, "\(pc.log)")
+        }
+    }
+
+    /// The picture stalls as the PC is asked, and comes back.
+    func testAStallWhileThePCIsAskedOnlyPutsItOff() throws {
+        let pc = PC(Self.book)
+        pc.delay = 0.6
+        try streaming(from: pc) { app, _ in
+            Self.spin(3) { app.canvasChange != nil }
+            app.pictureLive = false      // `.stalled`
+            Self.spin(3) { app.canvasChange == nil }
+            pc.delay = 0
+            app.pictureLive = true       // `.live`
+            Self.spin(3) { pc.log.last == "open 3840x2160" }
+            XCTAssertEqual(pc.log.last, "open 3840x2160", "\(pc.log)")
+        }
+    }
+
     /// Settings changed as the display was: not a stream at the old size on
     /// the new display, with another restart after it.
     func testARestartMeanwhileWaitsForTheNewSize() throws {
