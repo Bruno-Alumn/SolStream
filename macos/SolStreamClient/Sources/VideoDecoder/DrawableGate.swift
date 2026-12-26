@@ -17,8 +17,11 @@ struct DrawableGate {
     /// comes a refresh or so late, and with a limit of two a stream of 120 on
     /// a display of 120 lost a third of its pictures.
     static let limit = 3
-    /// Several refreshes, of the slowest display too.
-    static let patience: TimeInterval = 0.1
+    /// The word on the third comes four refreshes on: 167 ms on a television
+    /// at 24 Hz, 133 at 30, all that 4K gets over many an adapter. Given up on
+    /// before that, one more was drawn than the display had room for, and the
+    /// main thread stood still until it did.
+    static let patience: TimeInterval = 0.2
 
     private var waiting: [(id: Int, until: TimeInterval)] = []
     private var lastID = 0
