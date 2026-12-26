@@ -1168,6 +1168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // stream's cards call the PC.
         picker.window.title = pcLabel(host)
         showList(picker, quietly)
+        MetalView.prepare()     // for the stream that is about to be picked
 
         // [weak agent] throughout: `agent` stores these closures, so a strong
         // capture makes it retain itself — and pins the picker and its icon

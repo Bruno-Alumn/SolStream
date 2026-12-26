@@ -9,18 +9,18 @@ import QuartzCore
 /// connection status overlay.
 ///
 /// The drawable is sized to the incoming video rather than the view, so the
-/// blit is a straight 1:1 copy and the layer's `resizeAspect` gravity does the
+/// picture is drawn pixel for pixel and the layer's `resizeAspect` gravity does the
 /// scaling. That keeps the picture from being cropped or stretched when the
 /// window isn't exactly the stream's size.
 public final class MetalView: NSView {
-    private let metalDevice: MTLDevice
+    private let renderer: PictureRenderer
     private let commandQueue: MTLCommandQueue
     private var textureCache: CVMetalTextureCache?
     private var drawableSize: CGSize = .zero
 
     /// The region of the decoded frame to present, in frame pixels. Nil shows
     /// the whole frame. This is what turns one decoded stream into N
-    /// independent windows: each view blits a different sub-rect of the same
+    /// independent windows: each view draws a different sub-rect of the same
     /// CVPixelBuffer, so there is still only one decode.
     public var sourceRect: CGRect? {
         didSet {
@@ -72,12 +72,20 @@ public final class MetalView: NSView {
     /// When the texture cache was last flushed; see `present`.
     private var lastFlush = Date.distantPast
 
+    /// Have what every view draws with ready before the first one: built on
+    /// the main thread as a stream opened, it held the app up for a third of a
+    /// second, the first time after each update.
+    public static func prepare() {
+        DispatchQueue.global(qos: .userInitiated).async { _ = PictureRenderer.shared }
+    }
+
     public override init(frame frameRect: NSRect) {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue() else {
+        guard let renderer = PictureRenderer.shared,
+              let queue = renderer.device.makeCommandQueue() else {
             fatalError("Metal is not supported on this system")
         }
-        metalDevice = device
+        let device = renderer.device
+        self.renderer = renderer
         commandQueue = queue
 
         super.init(frame: frameRect)
@@ -87,8 +95,8 @@ public final class MetalView: NSView {
 
         if let layer = layer as? CAMetalLayer {
             layer.device = device
-            layer.pixelFormat = .bgra8Unorm
-            layer.framebufferOnly = false
+            layer.pixelFormat = PictureRenderer.targetFormat
+            layer.framebufferOnly = true    // only drawn into, which lets it be compressed
             layer.isOpaque = true
             layer.backgroundColor = NSColor.black.cgColor
             layer.contentsGravity = .resizeAspect
@@ -559,7 +567,7 @@ public final class MetalView: NSView {
         guard frameWidth > 0, frameHeight > 0 else { return }
 
         // Clamp the crop to the frame; the host's window can extend past the
-        // captured display, and blitting outside the texture is a hard error.
+        // captured display, and there is no picture there to draw.
         let full = CGRect(x: 0, y: 0, width: frameWidth, height: frameHeight)
         let crop = (sourceRect ?? full).intersection(full).integral
         guard crop.width >= 1, crop.height >= 1 else { return }
@@ -570,27 +578,12 @@ public final class MetalView: NSView {
             metalLayer.drawableSize = size
         }
 
-        var cvTexture: CVMetalTexture?
-        let status = CVMetalTextureCacheCreateTextureFromImage(
-            kCFAllocatorDefault, textureCache, pixelBuffer, nil,
-            .bgra8Unorm, frameWidth, frameHeight, 0, &cvTexture
-        )
-        guard status == kCVReturnSuccess,
-              let cvTexture,
-              let texture = CVMetalTextureGetTexture(cvTexture),
+        guard let planes = renderer.planes(of: pixelBuffer, cache: textureCache),
               let drawable = metalLayer.nextDrawable(),
               let commandBuffer = commandQueue.makeCommandBuffer(),
-              let blit = commandBuffer.makeBlitCommandEncoder()
+              renderer.draw(planes, from: (Int(crop.minX), Int(crop.minY)), into: drawable.texture,
+                            with: commandBuffer)
         else { return }
-
-        blit.copy(from: texture,
-                  sourceSlice: 0, sourceLevel: 0,
-                  sourceOrigin: MTLOrigin(x: Int(crop.minX), y: Int(crop.minY), z: 0),
-                  sourceSize: MTLSizeMake(Int(crop.width), Int(crop.height), 1),
-                  to: drawable.texture,
-                  destinationSlice: 0, destinationLevel: 0,
-                  destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-        blit.endEncoding()
         // Not for a covered window: nothing drawn there need ever be shown,
         // and `drawCovered` has its own rests.
         if !covered {
@@ -600,12 +593,11 @@ public final class MetalView: NSView {
             drawable.addPresentedHandler { [weak self] _ in self?.drawableShown(id) }
         }
         commandBuffer.present(drawable)
-        // The texture cache may recycle the decoder's surface the moment the
-        // CVMetalTexture is released, and the blit has not run yet — it runs
-        // when the GPU gets to it. Holding both until completion is what Apple
-        // asks for; without it a picture can be overwritten mid-copy.
+        // The decoder may write its next picture over this one the moment it is
+        // released, and it has not been drawn yet -- it is when the GPU gets
+        // to it. `planes` are kept until then by `draw`.
         commandBuffer.addCompletedHandler { _ in
-            withExtendedLifetime((cvTexture, pixelBuffer)) {}
+            withExtendedLifetime(pixelBuffer) {}
         }
         commandBuffer.commit()
     }

@@ -9,8 +9,8 @@ import AudioRenderer
 /// One SMT/1 session, feeding any number of windows.
 ///
 /// This is what makes multiple application windows affordable. The host encodes
-/// one picture of the capture display, and every window blits a different
-/// sub-rectangle of the same decoded frame — so a second window costs a blit,
+/// one picture of the capture display, and every window draws a different
+/// sub-rectangle of the same decoded frame — so a second window costs a draw,
 /// not a decoder.
 ///
 /// What changed underneath it: there is no Sunshine, no PIN, no certificate, no
@@ -273,7 +273,7 @@ final class StreamSession {
         }
 
         // One decoder, fanned out to every attached window. Each window carries
-        // its own sourceRect, so they all read the same CVPixelBuffer and blit
+        // its own sourceRect, so they all read the same CVPixelBuffer and draw
         // different regions of it.
         let decoder = VideoDecoder(codec: session.videoCodec) { [weak self] pixelBuffer in
             guard let self else { return }
