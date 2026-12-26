@@ -59,8 +59,10 @@ std::string ClipboardImageGetJson(long long seq, long long offset);
 
 /// The reply to `{"cmd":"clipboardImage","offset":O,"total":T,"data":…}`: the
 /// next chunk of a PNG from the Mac. The last puts the picture on the
-/// clipboard, as PNG and as a DIB, and answers with the new sequence.
-std::string ClipboardImageSetJson(long long offset, long long total, const std::string& base64);
+/// clipboard, as PNG and as a DIB, and answers with the new sequence. `mark` is
+/// put beside it; see SetClipboardMark.
+std::string ClipboardImageSetJson(long long offset, long long total, const std::string& base64,
+                                  const std::string& mark = {});
 
 /// Why a file of `total` bytes may not come, with `free_bytes` free on its
 /// drive; empty when it may. Said to the person who dropped it.

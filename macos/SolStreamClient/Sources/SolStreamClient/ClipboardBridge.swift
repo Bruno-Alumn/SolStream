@@ -29,7 +29,9 @@ import AgentChannel
 /// written, and an observed change matching the last thing we wrote is ignored.
 /// That record means "what both clipboards hold" and nothing else: the moment
 /// either side holds something that did not cross, it is forgotten, so that
-/// copying the old text again is a change worth sending.
+/// copying the old text again is a change worth sending. A host that keeps
+/// `clipboardMark` says outright whether what it holds is this Mac's, and then
+/// the same words in other formatting are known for a copy made there.
 ///
 /// Pictures cross too, as PNG, when there is no text: a copy with both -- a
 /// web page's selection -- is its text, unless the text is only the
@@ -135,11 +137,20 @@ final class ClipboardBridge {
     /// password, an image, a copy made while sync was off. Kept, it would turn
     /// away the same text copied again, and the paste would get what the
     /// other machine has instead.
-    private var lastSyncedText: String? { didSet { remember() } }
+    private var lastSyncedText: String? {
+        didSet {
+            broughtRich = nil
+            remember()
+        }
+    }
     /// The formatting that goes with it, as it was on the pasteboard: the same
     /// words copied again from under another link, or as plain text, are
     /// another copy. Nil when the PC's may be another by now.
     private var lastSyncedRich: AgentConnection.RichText? = .init() { didSet { remember() } }
+    /// The PC's formatting of that text as the host gave it, when it is the
+    /// PC's copy that crossed. What went onto the pasteboard is not it: AppKit
+    /// and `declaringUTF8` both touch it.
+    private var broughtRich: AgentConnection.RichText? { didSet { remember() } }
     /// The same for a picture, by its PNG's digest. At most one of the two is
     /// set: each is what both clipboards hold.
     private var lastSyncedImage: String? { didSet { remember() } }
@@ -182,6 +193,7 @@ final class ClipboardBridge {
         let sequence: Int
         let text: String?
         let rich: AgentConnection.RichText?
+        let broughtRich: AgentConnection.RichText?
         let image: String?
         let pushedPicture: (changeCount: Int, sequence: Int)?
     }
@@ -204,7 +216,7 @@ final class ClipboardBridge {
         }
         Self.carried[pasteboard.name] = Carried(
             host: name, changeCount: lastLocalChangeCount, sequence: sequence,
-            text: lastSyncedText, rich: lastSyncedRich, image: lastSyncedImage,
+            text: lastSyncedText, rich: lastSyncedRich, broughtRich: broughtRich, image: lastSyncedImage,
             pushedPicture: pushedPicture)
     }
     /// Whether a Mac copy may go to the PC right now: one of the stream's
@@ -353,6 +365,7 @@ final class ClipboardBridge {
                 self.lastRemoteSequence = carried.sequence
                 self.lastSyncedText = carried.text
                 self.lastSyncedRich = carried.rich
+                self.broughtRich = carried.broughtRich
                 self.lastSyncedImage = carried.image
                 self.pushedPicture = carried.pushedPicture
             }
@@ -664,6 +677,10 @@ final class ClipboardBridge {
                     return
                 }
                 guard !remote.isUnchanged else { return }
+                // What this Mac put there, whose number has moved with nothing
+                // copied: the Mac has it, or something newer. Its own copy
+                // came back over a password copied here since.
+                guard remote.isOurs != true else { return }
                 // The PC's copy is newer than one it refused, which no later
                 // stream is to put over it.
                 self.untakenChangeCount = nil
@@ -682,7 +699,8 @@ final class ClipboardBridge {
                 let text = Self.macLineEndings(remote.text)
                 guard !text.isEmpty else {
                     self.lastSyncedText = nil
-                    if remote.hasImage, let pushed,
+                    // With a host that says whose it is, there is no guessing.
+                    if remote.hasImage, remote.isOurs == nil, let pushed,
                        self.isEchoOfPushedPicture(pushed, changeCountAsked: changeCountAsked) {
                         Log.info("[clipboard] the PC's picture is the one just sent; "
                                  + "not bringing it back")
@@ -695,10 +713,11 @@ final class ClipboardBridge {
                     }
                     return
                 }
-                guard text != self.lastSyncedText else {
+                guard text != self.lastSyncedText || self.isNewFormatting(remote) else {
                     // The echo of a copy sent, or the same words copied there
-                    // with other formatting: either way the Mac's, copied
-                    // again, may go.
+                    // with other formatting, which an older host leaves no way
+                    // to tell apart: either way the Mac's, copied again, may
+                    // go.
                     if remote.rich != .init() || self.lastSyncedRich != .init() {
                         self.lastSyncedRich = nil
                     }
@@ -718,6 +737,7 @@ final class ClipboardBridge {
                 // Its formatting beside it, for an app that pastes formatted.
                 Self.put(remote.rich, on: self.pasteboard)
                 self.lastSyncedRich = Self.richText(on: self.pasteboard)
+                self.broughtRich = remote.rich
                 // Writing bumps the local counter; record it now so this write is
                 // not mistaken for the user copying something next tick.
                 self.lastLocalChangeCount = self.pasteboard.changeCount
@@ -728,6 +748,16 @@ final class ClipboardBridge {
                 }
             }
         }
+    }
+
+    /// Whether the words both sides hold were copied again on the PC in other
+    /// formatting, or none. Only when the host says the copy is not this
+    /// Mac's: Windows rewords the HTML it is given, so the Mac's own comes
+    /// back looking like another.
+    private func isNewFormatting(_ remote: AgentConnection.RemoteClipboard) -> Bool {
+        guard remote.isOurs == false else { return false }
+        if let broughtRich { return remote.rich != broughtRich }
+        return !(remote.rich.isEmpty && lastSyncedRich?.isEmpty == true)
     }
 
     /// The formatting on the pasteboard beside its text: HTML and RTF, as

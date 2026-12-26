@@ -56,11 +56,13 @@ final class ClipboardBridgeTests: XCTestCase {
 
         func answerRead(text: String = "", sequence: Int, unchanged: Bool = false,
                         isPrivate: Bool = false, hasImage: Bool = false,
-                        rich: AgentConnection.RichText = AgentConnection.RichText()) {
+                        rich: AgentConnection.RichText = AgentConnection.RichText(),
+                        ours: Bool? = nil) {
             guard !pendingReads.isEmpty else { return XCTFail("no read to answer") }
             pendingReads.removeFirst()(AgentConnection.RemoteClipboard(
                 text: text, sequence: sequence, isUnchanged: unchanged,
-                wasTruncated: false, isPrivate: isPrivate, hasImage: hasImage, rich: rich))
+                wasTruncated: false, isPrivate: isPrivate, hasImage: hasImage, rich: rich,
+                isOurs: ours))
         }
 
         func answerImageRead(_ png: Data?) {
@@ -1938,6 +1940,155 @@ final class ClipboardBridgeTests: XCTestCase {
         copyOnTheMac("List", html: "<a href='https://old.example'>List</a>")
         bridge.syncNow()
         XCTAssertEqual(fake.writes.count, 2)
+    }
+
+    // MARK: - A host that says whose copy it holds
+
+    private func rich(_ html: String) -> AgentConnection.RichText { .init(html: html) }
+
+    /// The next read, answered.
+    private func read(_ text: String = "", sequence: Int, hasImage: Bool = false,
+                      rich: AgentConnection.RichText = .init(), ours: Bool?) {
+        bridge.syncNow()
+        fake.answerRead(text: text, sequence: sequence, hasImage: hasImage, rich: rich, ours: ours)
+        settle()
+    }
+
+    /// The same words copied on the PC with other formatting: they come, once
+    /// each, and nothing goes back.
+    func testThePCsNewFormattingOfTheSameWordsComes() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac("List", html: "<a href='https://old.example'>List</a>")
+        bridge.syncNow()
+        fake.answerWrite(sequence: 41)
+        settle()
+        let sent = pasteboard.changeCount
+        // The Mac's own, which Windows gives back reworded.
+        read("List", sequence: 42, rich: rich("<A HREF=old.example>List</A>"), ours: true)
+        XCTAssertEqual(pasteboard.changeCount, sent, "the Mac's copy was replaced by its echo")
+
+        read("List", sequence: 43, rich: rich("<a href='https://new.example'>List</a>"), ours: false)
+        XCTAssertEqual(pasteboard.string(forType: .html)?.contains("new.example"), true)
+        XCTAssertEqual(pasteboard.string(forType: .string), "List")
+        // The same again there is nothing new, and leaves the Mac's alone.
+        let brought = pasteboard.changeCount
+        read("List", sequence: 44, rich: rich("<a href='https://new.example'>List</a>"), ours: false)
+        XCTAssertEqual(pasteboard.changeCount, brought)
+        // As plain text it is another copy.
+        read("List", sequence: 45, ours: false)
+        XCTAssertNil(pasteboard.string(forType: .html))
+        let plain = pasteboard.changeCount
+        read("List", sequence: 46, ours: false)
+        XCTAssertEqual(pasteboard.changeCount, plain)
+        XCTAssertEqual(fake.writes.count, 1, "something went back to the PC")
+    }
+
+    /// A Mac copy that went plain, and the same words then formatted there.
+    func testFormattingGivenToAPlainCopyOnThePCComes() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac("List")
+        bridge.syncNow()
+        fake.answerWrite(sequence: 5)
+        settle()
+        let sent = pasteboard.changeCount
+        read("List", sequence: 6, ours: false)
+        XCTAssertEqual(pasteboard.changeCount, sent, "plain there and plain here is no news")
+        read("List", sequence: 7, rich: rich("<b>List</b>"), ours: false)
+        XCTAssertEqual(pasteboard.string(forType: .html)?.contains("<b>List</b>"), true)
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 1)
+    }
+
+    /// What the PC's formatting was is remembered for the next stream, or the
+    /// same copy would be written over the Mac's at every Switch App.
+    func testThePCsFormattingIsKnownToTheNextBridge() {
+        fake.name = "PC"
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        read("List", sequence: 3, rich: rich("<b>List</b>"), ours: false)
+        let brought = pasteboard.changeCount
+        bridge.stop()
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+        read("List", sequence: 4, rich: rich("<b>List</b>"), ours: false)
+        XCTAssertEqual(pasteboard.changeCount, brought)
+    }
+
+    /// A Mac copy made while the PC's was on its way still wins.
+    func testAMacCopyWinsOverThePCsNewFormatting() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac("List")
+        bridge.syncNow()
+        fake.answerWrite(sequence: 5)
+        settle()
+        bridge.syncNow()
+        copyOnTheMac("List", html: "<i>List</i>")
+        fake.answerRead(text: "List", sequence: 6, rich: rich("<b>List</b>"), ours: false)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .html), "<i>List</i>")
+        bridge.syncNow()
+        XCTAssertEqual(fake.richWrites.last?.html, "<i>List</i>")
+    }
+
+    /// From a host that does not say whose copy it is, the same words are
+    /// taken for the echo of the Mac's, as they always were.
+    func testAnOlderHostsFormattingOfTheSameWordsIsLeft() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac("List", html: "<b>List</b>")
+        bridge.syncNow()
+        fake.answerWrite(sequence: 5)
+        settle()
+        let sent = pasteboard.changeCount
+        read("List", sequence: 6, rich: rich("<B>List</B>"), ours: nil)
+        XCTAssertEqual(pasteboard.changeCount, sent)
+    }
+
+    /// Windows' number can move with nothing copied there. What this Mac put
+    /// there is not brought back over what was copied here since and kept here.
+    func testTheMacsOwnCopyNeverComesBackOverALaterOne() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac("sent")
+        bridge.syncNow()
+        fake.answerWrite(sequence: 5)
+        settle()
+        copyAPasswordOnTheMac("hunter2")
+        bridge.syncNow()
+        let kept = pasteboard.changeCount
+        bridge.syncNow()
+        fake.answerRead(text: "sent", sequence: 6, ours: true)
+        settle()
+        XCTAssertEqual(pasteboard.changeCount, kept)
+    }
+
+    /// The picture just sent, however late it is reported, is not fetched;
+    /// one copied there at once is.
+    func testAPictureIsKnownForTheMacsByItsMark() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        pasteboard.clearContents()
+        pasteboard.setData(png(), forType: .png)
+        bridge.syncNow()
+        fake.answerImageWrite(sequence: 4)
+        settle()
+        read(sequence: 5, hasImage: true, ours: true)
+        read(sequence: 6, hasImage: true, ours: true)
+        XCTAssertEqual(fake.imageReads, [])
+
+        pasteboard.clearContents()
+        pasteboard.setData(png(8), forType: .png)
+        bridge.syncNow()
+        fake.answerImageWrite(sequence: 7)
+        settle()
+        read(sequence: 9, hasImage: true, ours: false)
+        XCTAssertEqual(fake.imageReads, [9], "a picture copied on the PC was taken for the echo")
+        fake.answerImageRead(png(4))
+        settle()
+        XCTAssertEqual(pasteboard.data(forType: .png), png(4))
     }
 
     /// Text on Windows ends at a NUL, and what was left of it came back here.

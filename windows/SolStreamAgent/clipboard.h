@@ -124,8 +124,25 @@ std::string ClipboardGetJson();
 
 /// The reply to a `clipboard` that carries text, having put it on Windows'
 /// clipboard in Windows' line endings, with its HTML and RTF when given.
+/// `mark` is put beside it; see SetClipboardMark.
 std::string ClipboardSetJson(const std::string& text, const std::string& html = {},
-                             const std::string& rtf = {});
+                             const std::string& rtf = {}, const std::string& mark = {});
+
+/// Whose copy the clipboard holds: put beside what a Mac writes, in a format of
+/// SolStream's own, and given back with every read. Whatever copies next empties
+/// the clipboard first, and the mark goes with the rest. The sequence number
+/// cannot say this: it moves again as the write itself is closed, so a Mac read
+/// its own copy back as if it had been made here, and could not tell the same
+/// words copied here with other formatting from that.
+///
+/// The Mac's word, which means nothing to this host. None when it sent none.
+/// The caller must have the clipboard open, and own it to set one.
+void SetClipboardMark(const std::string& mark);
+
+/// The field a read's reply carries it in, comma first: empty when the
+/// clipboard has none, so that a Mac can tell this host from one that never
+/// says. The caller must have the clipboard open.
+std::string ClipboardMarkField();
 
 /// The reply to a `clipboard` whose sequence number is still the current one.
 std::string ClipboardUnchangedJson();

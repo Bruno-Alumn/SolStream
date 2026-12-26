@@ -2367,7 +2367,16 @@ public final class AgentConnection {
         public var hasImage: Bool = false
         /// The text's formatting, when the copy had some and it fit.
         public var rich = RichText()
+        /// Whether it is still what this Mac put there: true until anything
+        /// is copied on the PC, however often its sequence number moves. Nil
+        /// from a host that does not keep `clipboardMark`.
+        public var isOurs: Bool?
     }
+
+    /// Sent with everything put on a host's clipboard, kept there beside it,
+    /// and given back with every read. This run of SolStream's own, so another
+    /// Mac's copy, or one from before SolStream was restarted, is not ours.
+    static let clipboardMark = UUID().uuidString.replacingOccurrences(of: "-", with: "")
 
     /// Formatted text beside the plain text: HTML, as a web page or Word puts
     /// it, and RTF, as TextEdit or WordPad does. Each is optional, and an app
@@ -2422,7 +2431,9 @@ public final class AgentConnection {
                                        isPrivate: message["private"] as? Bool ?? false,
                                        hasImage: message["image"] as? Bool ?? false,
                                        rich: RichText(html: message["html"] as? String,
-                                                      rtf: message["rtf"] as? String).travelling()))
+                                                      rtf: message["rtf"] as? String).travelling(),
+                                       isOurs: (message["mark"] as? String)
+                                           .map { $0 == Self.clipboardMark }))
         }
     }
 
@@ -2485,7 +2496,7 @@ public final class AgentConnection {
         if truncated {
             Log.info("[clipboard] trimmed to \(text.utf8.count) bytes for the host")
         }
-        var request: [String: Any] = ["cmd": "clipboard", "text": text]
+        var request: [String: Any] = ["cmd": "clipboard", "text": text, "mark": Self.clipboardMark]
         // Formatting only with the whole text: cut, it would say more than
         // the text it travels with.
         if !truncated {
@@ -2633,7 +2644,7 @@ public final class AgentConnection {
         func next() {
             let chunk = png.subdata(in: offset..<min(offset + Self.transferChunkBytes, png.count))
             send(["cmd": "clipboardImage", "offset": offset, "total": png.count,
-                  "data": chunk.base64EncodedString()]) { result in
+                  "mark": Self.clipboardMark, "data": chunk.base64EncodedString()]) { result in
                 guard case .success(let message) = result, message["ok"] as? Bool == true else {
                     if case .success(let message) = result, let why = message["message"] as? String {
                         Log.error("[clipboard] the host did not take the picture: \(why)")

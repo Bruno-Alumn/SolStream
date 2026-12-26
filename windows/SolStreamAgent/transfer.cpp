@@ -11,6 +11,7 @@
 #include <mutex>
 #include <new>
 
+#include "clipboard.h"
 #include "media/log.h"
 #include "util.h"
 
@@ -516,7 +517,8 @@ std::string ClipboardImageGetJson(long long seq, long long offset) {
          + ",\"data\":\"" + Base64Encode(g_outgoing.png.data() + start, length) + "\"}";
 }
 
-std::string ClipboardImageSetJson(long long offset, long long total, const std::string& base64) {
+std::string ClipboardImageSetJson(long long offset, long long total, const std::string& base64,
+                                  const std::string& mark) {
     std::lock_guard<std::mutex> guard(g_transfer_mutex);
     if (total <= 0 || static_cast<unsigned long long>(total) > kMaxClipboardImageBytes) {
         return Error("clipboardImage", "too large");
@@ -577,6 +579,7 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     if (!asPng && !asDib) {
         return Error("clipboardImage", "clipboard rejected it");
     }
+    SetClipboardMark(mark);
     return "{\"type\":\"clipboardImage\",\"ok\":true,\"done\":true,\"seq\":"
          + std::to_string(GetClipboardSequenceNumber()) + "}";
 }

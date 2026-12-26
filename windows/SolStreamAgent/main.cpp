@@ -6218,10 +6218,11 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         std::string text;
         if (FieldString(line, "text", text)) {
             // Formatting rides beside it when the Mac's copy had some.
-            std::string html, rtf;
+            std::string html, rtf, mark;
             FieldString(line, "html", html);
             FieldString(line, "rtf", rtf);
-            return solstream::ClipboardSetJson(text, html, rtf);
+            FieldString(line, "mark", mark);
+            return solstream::ClipboardSetJson(text, html, rtf, mark);
         }
         // No text field means "what have you got"; a seq that matches what the
         // Mac already has means it need not ask for the contents.
@@ -6254,7 +6255,9 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         FieldNumber(line, "offset", offset);
         std::string data;
         if (FieldString(line, "data", data) && FieldNumber(line, "total", total)) {
-            return solstream::ClipboardImageSetJson(offset, total, data);
+            std::string mark;
+            FieldString(line, "mark", mark);
+            return solstream::ClipboardImageSetJson(offset, total, data, mark);
         }
         FieldNumber(line, "seq", seq);
         return solstream::ClipboardImageGetJson(seq, offset);

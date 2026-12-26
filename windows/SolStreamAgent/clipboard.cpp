@@ -313,6 +313,23 @@ bool RichTextTravels(const std::string& text, bool ascii_only) {
     return true;
 }
 
+namespace {
+constexpr wchar_t kMarkFormat[] = L"SolStream Copy";
+/// A Mac's mark is 32 characters; longer is not one.
+constexpr size_t kMaxMarkBytes = 64;
+}  // namespace
+
+void SetClipboardMark(const std::string& mark) {
+    if (!mark.empty() && mark.size() <= kMaxMarkBytes) {
+        SetClipboardBytes(kMarkFormat, mark);
+    }
+}
+
+std::string ClipboardMarkField() {
+    return ",\"mark\":\"" + JsonEscape(ClipboardBytes(kMarkFormat, kMaxMarkBytes).value_or(""))
+         + "\"";
+}
+
 DWORD ClipboardSequence() {
     return GetClipboardSequenceNumber();
 }
@@ -339,7 +356,7 @@ std::string ClipboardGetJson() {
         // as it always has.
         return "{\"type\":\"clipboard\",\"ok\":true,\"text\":\"\",\"image\":"
              + std::string(ClipboardHoldsImage() ? "true" : "false")
-             + ",\"seq\":" + std::to_string(ClipboardSequence()) + "}";
+             + ClipboardMarkField() + ",\"seq\":" + std::to_string(ClipboardSequence()) + "}";
     }
     auto* wide = static_cast<const wchar_t*>(GlobalLock(handle));
     if (!wide) {
@@ -401,12 +418,12 @@ std::string ClipboardGetJson() {
         }
     }
     return "{\"type\":\"clipboard\",\"ok\":true,\"seq\":" + std::to_string(ClipboardSequence())
-         + ",\"truncated\":" + (truncated ? "true" : "false")
+         + ClipboardMarkField() + ",\"truncated\":" + (truncated ? "true" : "false")
          + ",\"text\":\"" + JsonEscape(text) + "\"" + rich + "}";
 }
 
 std::string ClipboardSetJson(const std::string& text, const std::string& html,
-                             const std::string& rtf) {
+                             const std::string& rtf, const std::string& mark) {
     // Windows' line endings whatever the Mac sent: one from before it learned
     // to convert sends bare LF. No echo follows from changing the text: the
     // Mac adopts the sequence number this write produces, so it never reads
@@ -446,6 +463,7 @@ std::string ClipboardSetJson(const std::string& text, const std::string& html,
     if (RichTextTravels(rtf, true)) {
         SetClipboardBytes(L"Rich Text Format", rtf);
     }
+    SetClipboardMark(mark);
     return "{\"type\":\"clipboard\",\"ok\":true,\"seq\":"
          + std::to_string(ClipboardSequence()) + "}";
 }
