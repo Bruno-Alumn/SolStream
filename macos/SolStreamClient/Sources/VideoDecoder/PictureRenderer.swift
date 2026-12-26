@@ -4,7 +4,7 @@ import simd
 import SolStreamLogging
 
 /// Draws a decoded picture, or a part of it, into a texture of that part's
-/// size: the decoder's own planes read where they are, and turned to RGB on
+/// size, give or take a pixel: the decoder's own planes read where they are, and turned to RGB on
 /// the way.
 ///
 /// The decoder used to be asked for BGRA. VideoToolbox then converts every
@@ -96,10 +96,13 @@ final class PictureRenderer {
         return Planes(textures: textures, kept: kept, colour: colour)
     }
 
-    /// Draw the part of the picture whose top left corner is `origin` over all
-    /// of `target`, pixel for pixel. False when nothing could be drawn.
-    func draw(_ planes: Planes, from origin: (x: Int, y: Int), into target: MTLTexture,
+    /// Draw `part` of the picture, in whole pixels, over all of `target`, pixel
+    /// for pixel from the top left. What a larger target has beyond the part
+    /// repeats its last row and column -- not the picture's next ones, which
+    /// are somebody else's window. False when nothing could be drawn.
+    func draw(_ planes: Planes, part: CGRect, into target: MTLTexture,
               with buffer: MTLCommandBuffer) -> Bool {
+        guard part.minX >= 0, part.minY >= 0, part.width >= 1, part.height >= 1 else { return false }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare    // all of it is drawn over
@@ -109,7 +112,7 @@ final class PictureRenderer {
         for (index, texture) in planes.textures.enumerated() {
             encoder.setFragmentTexture(texture, index: index)
         }
-        var uniforms = Uniforms(colour: planes.colour ?? .bt709, origin: origin)
+        var uniforms = Uniforms(colour: planes.colour ?? .bt709, part: part)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
@@ -121,12 +124,14 @@ final class PictureRenderer {
     private struct Uniforms {
         let toRGB: simd_float3x3
         let zero: SIMD3<Float>
-        let origin: SIMD2<UInt32>
+        let first: SIMD2<UInt32>
+        let last: SIMD2<UInt32>
 
-        init(colour: YCbCr, origin: (x: Int, y: Int)) {
+        init(colour: YCbCr, part: CGRect) {
             toRGB = colour.toRGB
             zero = colour.zero
-            self.origin = SIMD2(UInt32(origin.x), UInt32(origin.y))
+            first = SIMD2(UInt32(part.minX), UInt32(part.minY))
+            last = SIMD2(UInt32(part.maxX) - 1, UInt32(part.maxY) - 1)
         }
     }
 
@@ -137,7 +142,8 @@ final class PictureRenderer {
     struct Uniforms {
         float3x3 toRGB;
         float3 zero;
-        uint2 origin;
+        uint2 first;
+        uint2 last;
     };
 
     // One triangle that covers the target.
@@ -150,7 +156,7 @@ final class PictureRenderer {
                                texture2d<float> chroma [[texture(1)]],
                                constant Uniforms &u [[buffer(0)]]) {
         constexpr sampler between(coord::pixel, address::clamp_to_edge, filter::linear);
-        uint2 pixel = uint2(at.xy) + u.origin;
+        uint2 pixel = min(uint2(at.xy) + u.first, u.last);
         float y = luma.read(pixel).r;
         float2 c = chroma.sample(between, float2(pixel) / 2 + 0.5).rg;
         return float4(saturate(u.toRGB * (float3(y, c) - u.zero)), 1);
@@ -159,7 +165,7 @@ final class PictureRenderer {
     fragment float4 fromPacked(float4 at [[position]],
                                texture2d<float> picture [[texture(0)]],
                                constant Uniforms &u [[buffer(0)]]) {
-        return float4(picture.read(uint2(at.xy) + u.origin).rgb, 1);
+        return float4(picture.read(min(uint2(at.xy) + u.first, u.last)).rgb, 1);
     }
     """
 }

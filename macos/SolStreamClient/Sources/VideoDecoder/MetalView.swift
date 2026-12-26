@@ -12,7 +12,8 @@ import SolStreamLogging
 /// The drawable is sized to the incoming video rather than the view, so the
 /// picture is drawn pixel for pixel and the layer's `resizeAspect` gravity does the
 /// scaling. That keeps the picture from being cropped or stretched when the
-/// window isn't exactly the stream's size.
+/// window isn't exactly the stream's size. Not when it is a pixel or two off,
+/// though; see `drawnSize`.
 public final class MetalView: NSView {
     private let renderer: PictureRenderer
     private let commandQueue: MTLCommandQueue
@@ -80,6 +81,19 @@ public final class MetalView: NSView {
     /// second, the first time after each update.
     public static func prepare() {
         DispatchQueue.global(qos: .userInitiated).async { _ = PictureRenderer.shared }
+    }
+
+    /// How large to draw a picture in a view of `view` pixels: as it is, for
+    /// the layer to scale, or the view's own size when that is all but the
+    /// same. A window is whole points, two pixels each on a Retina display, so
+    /// a picture 1601 pixels wide is in one of 1602: centred in it, it was half
+    /// a pixel off, and every pixel of its text blended with the next. Three,
+    /// for the point of slack besides in `AppWindow.matchWindow`.
+    static func drawnSize(_ picture: CGSize, in view: CGSize) -> CGSize {
+        let view = CGSize(width: view.width.rounded(), height: view.height.rounded())
+        guard view.width >= 1, view.height >= 1, abs(view.width - picture.width) <= 3,
+              abs(view.height - picture.height) <= 3 else { return picture }
+        return view
     }
 
     public override init(frame frameRect: NSRect) {
@@ -575,7 +589,7 @@ public final class MetalView: NSView {
         let crop = (sourceRect ?? full).intersection(full).integral
         guard crop.width >= 1, crop.height >= 1 else { return }
 
-        let size = CGSize(width: crop.width, height: crop.height)
+        let size = Self.drawnSize(crop.size, in: convertToBacking(bounds).size)
         if size != drawableSize {
             drawableSize = size
             metalLayer.drawableSize = size
@@ -591,7 +605,7 @@ public final class MetalView: NSView {
         }
         guard let drawable = metalLayer.nextDrawable(),
               let commandBuffer = commandQueue.makeCommandBuffer(),
-              renderer.draw(planes, from: (Int(crop.minX), Int(crop.minY)), into: drawable.texture,
+              renderer.draw(planes, part: crop, into: drawable.texture,
                             with: commandBuffer)
         else { return }
         // Not for a covered window: nothing drawn there need ever be shown,

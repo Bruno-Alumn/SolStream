@@ -70,6 +70,31 @@ final class DrawableGateTests: XCTestCase {
         XCTAssertTrue(spin(until: { !view.isShowingStatus }))
     }
 
+    /// A window is whole points, so it is seldom a picture's size to the pixel:
+    /// drawn at the window's then, or the text in it is blurred. Any further
+    /// off, it is the layer that scales it.
+    func testAPictureAPixelOffTheWindowIsDrawnAtTheWindowsSize() throws {
+        for (picture, window) in [((61, 64), (62, 64)), ((61, 63), (62, 64)), ((64, 64), (62, 62)),
+                                  ((63, 63), (66, 66)), ((64, 64), (64, 64))] {
+            XCTAssertEqual(MetalView.drawnSize(CGSize(width: picture.0, height: picture.1),
+                                               in: CGSize(width: window.0, height: window.1)),
+                           CGSize(width: window.0, height: window.1))
+        }
+        for window in [(80, 64), (64, 32), (128, 128), (0, 0)] {
+            XCTAssertEqual(MetalView.drawnSize(CGSize(width: 64, height: 64),
+                                               in: CGSize(width: window.0, height: window.1)),
+                           CGSize(width: 64, height: 64))
+        }
+        let view = MetalView(frame: .zero)
+        view.setFrameSize(view.convertFromBacking(NSSize(width: 62, height: 64)))
+        view.setStatus("Connecting")
+        view.sourceRect = CGRect(x: 1, y: 0, width: 61, height: 63)
+        view.displayFrame(try frame())
+        XCTAssertTrue(spin(until: { !view.isShowingStatus }))
+        XCTAssertEqual((view.layer as? CAMetalLayer)?.drawableSize,
+                       CGSize(width: 62, height: 64))
+    }
+
     private func frame() throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA,
