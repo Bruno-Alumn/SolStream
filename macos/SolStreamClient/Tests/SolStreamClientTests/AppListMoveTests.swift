@@ -273,6 +273,29 @@ final class AppListMoveTests: XCTestCase {
         XCTAssertTrue(asked().contains("launch"), "\(asked())")
     }
 
+    /// Lost through Tailscale and found at home, the PC is asked for the
+    /// picture its new address can carry, by an app picked before the move.
+    func testAnOpenAsksForWhatTheNewAddressCanCarry() throws {
+        let away = "test-pc.example.ts.net"
+        func bitrate(_ host: String) -> Int {
+            StreamSettings.shared.apply(to: StreamConfig(), host: host).bitrateKbps * 1000
+        }
+        XCTAssertNotEqual(bitrate(away), bitrate(Self.new), "nothing here to tell them apart by")
+        let seen = Observations()
+        pair(at: away)
+        try moveWhileProving(from: away, during: { [app] in
+            let list = try XCTUnwrap(app?.picker)
+            list.present(windows: [Self.window], apps: [])
+            try pressReturn(in: list)
+        }, after: { connection, channel in
+            Self.answerEverything(connection, channel) { request in
+                if request["cmd"] as? String == "media" { seen.set("bitrate", request["bitrate"]) }
+            }
+        })
+        waitUntil("the stream is asked for") { seen.get("bitrate") != nil }
+        XCTAssertEqual(seen.get("bitrate") as? Int, bitrate(Self.new))
+    }
+
     /// The new list shows what the PC has while the open goes on, and goes on
     /// saying what is being opened.
     func testAListThatTookOverAnOpenIsFilled() throws {
@@ -403,7 +426,8 @@ final class AppListMoveTests: XCTestCase {
     /// while the PC there has yet to prove itself.
     /// - Parameter after: what that PC does then; asked for its lists, it
     ///   says nothing unless this does, and what waits for them waits.
-    private func moveWhileProving(during: () throws -> Void,
+    /// - Parameter list: where the list has the PC.
+    private func moveWhileProving(from list: String = old, during: () throws -> Void,
                                   after: ((ScriptedConnection, ChannelCrypto) -> Void)? = nil) throws {
         let proof = Held()
         try loseStream()
@@ -413,7 +437,7 @@ final class AppListMoveTests: XCTestCase {
             if let session { after?(connection, session.channel) }
         }
         network.there = [.init(name: "TEST-PC", address: Self.new)]
-        app.showPicker(host: Self.old, reusing: agent)
+        app.showPicker(host: list, reusing: agent)
         waitUntil("the PC is asked to prove itself") { proof.isReached }
         try during()
         proof.release()
@@ -447,6 +471,24 @@ final class AppListMoveTests: XCTestCase {
     private func pair(at address: String) {
         TokenStore.set(Self.token, for: address)
         TokenStore.setName("TEST-PC", for: address)
+    }
+
+    /// Its displays and windows when asked, and no to everything else.
+    private static func answerEverything(_ connection: ScriptedConnection, _ channel: ChannelCrypto,
+                                         heard: ([String: Any]) -> Void) {
+        while let record = connection.readRecord(timeout: 60),
+              let plain = try? channel.openAsHost(record),
+              let request = ScriptedHost.json(String(decoding: plain, as: UTF8.self)),
+              let command = request["cmd"] as? String {
+            heard(request)
+            let answer = switch command {
+            case "displays": virtualDisplay
+            case "windows": ScriptedHost.windows
+            case "ping": #"{"type":"pong"}"#
+            default: #"{"type":"\#(command)","ok":false}"#
+            }
+            connection.sendRecord(answer, sealedBy: channel)
+        }
     }
 
     /// Open the selected row.
