@@ -131,14 +131,10 @@ bool RichTextTravels(const std::string& text, bool ascii_only);
 /// `since` is the sequence number the Mac has, or -1; see ClipboardLook.
 std::string ClipboardGetJson(long long since = -1);
 
-/// Whether what is on the clipboard, under `number`, is the text that was there
-/// at `since`, and only the program that made it is gone. Nothing when the
-/// clipboard cannot be read just now. Takes the clipboard's lock.
-std::optional<bool> ClipboardOnlyLeft(DWORD since, DWORD* number);
-
-/// Look at what is there, if it has not been since it was copied, so that it
-/// is known when the program that made it is closed. Takes the clipboard's lock.
-void ClipboardLookOnce();
+/// Whether what is on the clipboard, under `number`, is what a Mac was told it
+/// had at `since`, and only the program that made it is gone. Takes the
+/// clipboard's lock.
+bool ClipboardOnlyLeft(DWORD since, DWORD* number);
 
 /// The reply to a `clipboard` that carries text, having put it on Windows'
 /// clipboard in Windows' line endings, with its HTML and RTF when given.
