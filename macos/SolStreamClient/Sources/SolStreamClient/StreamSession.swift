@@ -437,7 +437,8 @@ final class StreamSession {
     private var keyframesTaken: UInt64 = 0  // guarded by pendingLock
 
     /// From the receive thread: queued, and the queue woken if it is idle.
-    private func enqueueVideo(_ annexB: Data, isIdr: Bool) {
+    /// Not private: the tests are the PC.
+    func enqueueVideo(_ annexB: Data, isIdr: Bool) {
         pendingLock.lock()
         let verdict = pending.push(annexB, isIdr: isIdr)
         let dropped = pending.lastDropped

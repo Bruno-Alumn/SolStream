@@ -111,6 +111,23 @@ final class StreamRecoveryTests: XCTestCase {
     /// HEVC chosen on a Mac that cannot decode it: asked for again as it was,
     /// each restart failed as the last had. Not for one that showed a picture,
     /// or whose keyframes the network lost.
+    /// What that is decided on: the keyframes the decoder was given, and no
+    /// other pictures.
+    func testKeyframesGivenToTheDecoderAreCounted() {
+        let session = AppWindow.unshownSession()
+        XCTAssertEqual(session.keyframesTried, 0)
+        func give(isIdr: Bool, until count: UInt64) {
+            session.enqueueVideo(Data([0, 0, 0, 1, 0x40, 0x01, 0x0C]), isIdr: isIdr)
+            // One at a time: a keyframe takes the place of what waits before it.
+            let end = Date().addingTimeInterval(5)
+            while session.keyframesTried < count, Date() < end { usleep(1000) }
+        }
+        give(isIdr: true, until: 1)
+        give(isIdr: false, until: 1)
+        give(isIdr: true, until: 2)
+        XCTAssertEqual(session.keyframesTried, 2)
+    }
+
     func testAStreamThisMacCannotDecodeIsAskedForInH264() {
         XCTAssertTrue(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 2, decoded: 0))
         XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 2, decoded: 1))

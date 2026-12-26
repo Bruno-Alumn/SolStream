@@ -86,6 +86,30 @@ final class OwnSizeTests: XCTestCase {
         window.close()
     }
 
+    /// Zoomed on a screen larger than the PC's, a window whose app took just
+    /// the size it was asked for stays as it is. Rounded up on the way there
+    /// and back, it grew by a point each time, past the edge of the screen.
+    func testAnEnlargedWindowKeepsItsSize() throws {
+        let room = CGRect(x: 0, y: 0, width: 1024, height: 576)
+        for size in [CGSize(width: 1201, height: 675), CGSize(width: 1183, height: 641),
+                     CGSize(width: 1100, height: 607)] {
+            let window = AppWindow.unshown()
+            let mac = try XCTUnwrap(window.window)
+            mac.contentMinSize = NSSize(width: 1, height: 1)
+            mac.setContentSize(size)
+            let scale = AppWindow.fittedScale(1, size: size, room: room.size, fills: true)
+            XCTAssertLessThan(scale, 1)
+            for _ in 0..<5 {
+                let now = try XCTUnwrap(mac.contentView).bounds.size
+                window.matchWindow(to: CGRect(x: 0, y: 0, width: min((now.width * scale).rounded(), 1024),
+                                              height: min((now.height * scale).rounded(), 576)),
+                                   scale: scale, room: room)
+            }
+            XCTAssertEqual(mac.contentView?.bounds.size, size)
+            window.close()
+        }
+    }
+
     /// Beside another window this one stops at its edge; in full screen it is
     /// over it, and may have the whole display. The app's own maximum stays.
     func testRoomBesideANeighbourIsNoLimitInFullScreen() throws {

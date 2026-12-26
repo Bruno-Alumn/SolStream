@@ -1688,9 +1688,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // A point of slack: rounding between points and pixels must not start a
         // resize war between this window and the host. Not for a window that is
         // too small, in which the whole picture is scaled down by that point and
-        // its text blurred: the size it gets here is not sent to the host.
+        // its text blurred: the size it gets here is not sent to the host. An
+        // enlarged picture is scaled in any case, and its size in points came
+        // of rounding: that point made a window filling the screen grow past
+        // its edge.
+        let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
         func fits(_ target: CGFloat, _ current: CGFloat) -> Bool {
-            (-0.5...1).contains(current - target)
+            ((scale < full ? -1 : -0.5)...1).contains(current - target)
         }
         guard !fits(target.width, current.width) || !fits(target.height, current.height) else {
             return
@@ -1701,7 +1705,6 @@ final class AppWindow: NSObject, NSWindowDelegate {
         window.setContentSize(target)
         noteOwnFrame()
         if fixed { bringOnScreen(ifGrownFrom: before) }
-        let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
         keptScale = scale < full
             ? KeptScale(scale: scale, full: full, size: window.contentView?.bounds.size ?? target,
                         room: pictureRoom(in: room))

@@ -207,7 +207,10 @@ final class StreamWindowPlaceTests: XCTestCase {
 
     /// The PC's app takes another size than asked, as one at its sign-in.
     private func fit(width: CGFloat, height: CGFloat) {
-        window.matchWindow(to: CGRect(x: 0, y: 0, width: width, height: height), scale: 1,
+        // At the screen's own scale: enlarged, a point is let be.
+        let scale = AppWindow.pixelsPerPoint(
+            backing: (window.window?.screen ?? NSScreen.main)?.backingScaleFactor ?? 1, isVirtual: true)
+        window.matchWindow(to: CGRect(x: 0, y: 0, width: width * scale, height: height * scale), scale: scale,
                            room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
         settle()
     }

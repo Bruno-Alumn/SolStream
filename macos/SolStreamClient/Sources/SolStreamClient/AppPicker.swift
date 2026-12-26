@@ -389,12 +389,14 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
         if isBusy {
             // The row being opened, not the first: that one looked like it,
-            // and was what Return opened once this had failed. Nothing, when
-            // it is not here.
-            let opened = rows.firstIndex { $0.key == busyKey }
-            tableView.selectRowIndexes(opened.map { IndexSet(integer: $0) } ?? [],
-                                       byExtendingSelection: false)
-            if let opened { tableView.scrollRowToVisible(opened) }
+            // and was what Return opened once this had failed. When it is not
+            // here, the one somebody has moved to since, or nothing.
+            if let opened = rows.firstIndex(where: { $0.key == busyKey }) {
+                tableView.selectRowIndexes(IndexSet(integer: opened), byExtendingSelection: false)
+                tableView.scrollRowToVisible(opened)
+            } else if !rows.contains(where: { $0.key == keepKey }) {
+                tableView.deselectAll(nil)
+            }
         }
         if !sawSelection, let clip, let origin {
             tableView.tile()    // to the height of the new list, or its end is not known
@@ -788,7 +790,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private func moveSelection(by delta: Int) {
         guard !rows.isEmpty else { return }
         let current = tableView.selectedRow
-        let next = min(max((current < 0 ? 0 : current) + delta, 0), rows.count - 1)
+        // With nothing selected, the first: ↓ went past it to the second.
+        let next = current < 0 ? 0 : min(max(current + delta, 0), rows.count - 1)
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
     }

@@ -315,6 +315,32 @@ final class AppListMoveTests: XCTestCase {
         XCTAssertEqual(table(in: list)?.numberOfRows, 1)
     }
 
+    /// An open whose row is not in the list selects none. ↓ then goes to the
+    /// first, not past it, and the next refresh leaves it where it went.
+    func testArrowingWhileAnOpenHasNoRow() throws {
+        let list = AppPicker(host: Self.new, onChoose: { _ in }, onCancel: {})
+        list.showBusy("Opening Gone…", key: "Gone/9")
+        let windows = (1...3).map { id in
+            RemoteWindow(id: UInt64(id), pid: id, title: "\(id)", className: "W", x: 0, y: 0, width: 80,
+                         height: 60, isOccluded: false, occludedBy: nil, captionInset: 0)
+        }
+        list.present(windows: windows, apps: [])
+        let table = try XCTUnwrap(self.table(in: list))
+        XCTAssertEqual(table.selectedRow, -1)
+        func down() {
+            _ = list.control(NSControl(), textView: NSTextView(),
+                             doCommandBy: #selector(NSResponder.moveDown(_:)))
+        }
+        down()
+        XCTAssertEqual(table.selectedRow, 0)
+        down()
+        list.present(windows: windows, apps: [])
+        XCTAssertEqual(table.selectedRow, 1)
+        // Its window closed: nothing stands in for it.
+        list.present(windows: [windows[0], windows[2]], apps: [])
+        XCTAssertEqual(table.selectedRow, -1)
+    }
+
     /// The row being opened is the one marked on the new list, whichever comes
     /// first there: its window cannot be quit under the open, and Return after
     /// a failure tries it again.
