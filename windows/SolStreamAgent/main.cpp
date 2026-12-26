@@ -4833,9 +4833,12 @@ DWORD WINAPI WatcherProc(LPVOID) {
 #ifdef SOLSTREAM_MEDIA
         if (now - released_at >= 200 && solstream::media::AnyReleaseInDoubt()) {
             released_at = now;
-            std::string app;
-            if (InputBlockedReason(app).empty()) {
-                solstream::media::LookAtReleasesInDoubt();
+            const auto reaches = [] {
+                std::string app;
+                return InputBlockedReason(app).empty();
+            };
+            if (reaches()) {
+                solstream::media::LookAtReleasesInDoubt(reaches);
             }
         }
 #endif

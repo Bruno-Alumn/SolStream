@@ -23,6 +23,8 @@
 
 #include <windows.h>
 
+#include "../integrity.h"
+
 #include <algorithm>
 #include <array>
 #include <mutex>
@@ -60,12 +62,9 @@ inline int VirtualKeyOf(const INPUT& input, bool* up) {
 
 class ReleaseDoubts {
 public:
-    /// How often in a row a key has to be found up to be believed: a window
-    /// that comes in front just before the look has every key look up.
-    static constexpr int kSeenUp = 2;
-    /// How often one that is found down is let go of: once more, as such a
-    /// window can come in front again just before. Down after that, it is a
-    /// hand at the PC's own keyboard that holds it.
+    /// How often a key is let go of again without it being sure that this
+    /// arrived. Down after that, it is a hand at the PC's own keyboard that
+    /// holds it.
     static constexpr int kTries = 2;
 
     /// Before `count` inputs are sent; whether there is a key or a button
@@ -75,44 +74,52 @@ public:
     bool Sending(const INPUT* inputs, UINT count) {
         std::lock_guard<std::mutex> guard(lock_);
         bool any = false;
+        bool up = false;
         for (UINT i = 0; i < count; ++i) {
-            bool up = false;
+            if (Key* key = Find(inputs[i], &up)) {
+                any = true;
+                key->was_pressed_again = key->pressed_again;
+            }
+        }
+        for (UINT i = 0; i < count; ++i) {
             Key* key = Find(inputs[i], &up);
-            any = any || key;
             if (key && !up) { key->pressed_again = true; }
         }
         return any;
     }
 
     /// The first `sent` of them were sent, or so Windows says, with a window
-    /// in front that is out of reach `before` that, and `after`.
+    /// in front that this reached so `before` that, and `after`.
     ///
     /// A press dropped there leaves the key as it was, which may be down from
     /// before: only one that arrived settles a doubt.
-    void Sent(const INPUT* inputs, UINT count, UINT sent, bool before, bool after) {
+    void Sent(const INPUT* inputs, UINT count, UINT sent, Reach before, Reach after) {
         std::lock_guard<std::mutex> guard(lock_);
-        bool up = false;
-        // Refused, as on the lock screen, and so not held after all.
-        for (UINT i = sent; i < count; ++i) {
-            Key* key = Find(inputs[i], &up);
-            if (key && !up) { key->pressed_again = false; }
-        }
-        for (UINT i = 0; i < sent; ++i) {
+        const bool arrived = before == Reach::kYes && after == Reach::kYes;
+        const bool dropped = before == Reach::kNo && after == Reach::kNo;
+        for (UINT i = 0; i < count; ++i) {
+            bool up = false;
             Key* key = Find(inputs[i], &up);
             if (!key) { continue; }
-            if (!up) {
-                if (before && after) {
-                    key->pressed_again = true;
-                } else {
-                    *key = Key{};
-                    key->went_down = true;
-                }
-            } else if (!before && !after) {
+            const bool certain = i < sent && arrived;
+            const bool in_vain = i >= sent || dropped;
+            if (certain) {
                 *key = Key{};
-            } else if (key->went_down) {
+                key->went_down = !up;
+            } else if (Tapped(inputs, count, i)) {
+                // As the Shift of a character typed whole. The key stays what
+                // it was: the Mac may be holding it.
+                key->pressed_again = key->was_pressed_again;
+                if (up && !in_vain && !key->went_down) { Doubt(*key, inputs[i]); }
+            } else if (up) {
+                key->pressed_again = false;
+                // Refused, it is owed elsewhere.
+                if (i < sent && key->went_down) { Doubt(*key, inputs[i]); }
+            } else if (i >= sent) {
+                key->pressed_again = key->was_pressed_again;
+            } else if (!in_vain) {
                 *key = Key{};
-                key->went_down = key->in_doubt = true;
-                key->up = inputs[i];
+                key->went_down = true;
             }
         }
     }
@@ -124,24 +131,26 @@ public:
 
     /// With input reaching the PC: let go of what is down after all, by
     /// `send`, going by `is_down`, asked by virtual key. How many that was.
-    template <typename IsDown, typename Send>
-    int Look(IsDown is_down, Send send) {
+    ///
+    /// Settled at once when input still `reaches` it afterwards: a hand at the
+    /// PC may press the key next. Otherwise what was asked and sent may be
+    /// worth nothing, as a window can come in front just before, which has
+    /// every key look up.
+    template <typename IsDown, typename Send, typename Reaches>
+    int Look(IsDown is_down, Send send, Reaches reaches) {
         std::lock_guard<std::mutex> guard(lock_);
         int sent = 0;
         for (size_t i = 0; i < keys_.size(); ++i) {
             Key& key = keys_[i];
-            if (!key.Due()) { continue; }
-            if (!is_down((int) i)) {
-                if (++key.seen_up >= kSeenUp) { key = Key{}; }
-                continue;
+            if (key.Due() && is_down((int) i)) {
+                send(key.up);
+                ++key.tries;
+                ++sent;
             }
-            key.seen_up = 0;
-            if (++key.tries > kTries) {
-                key = Key{};
-                continue;
-            }
-            send(key.up);
-            ++sent;
+        }
+        const bool sure = reaches();
+        for (Key& key : keys_) {
+            if (key.Due() && (sure || key.tries >= kTries)) { key = Key{}; }
         }
         return sent;
     }
@@ -155,7 +164,8 @@ private:
         /// Pressed since, which was dropped or is on its way: left alone until
         /// it is let go of.
         bool pressed_again = false;
-        int seen_up = 0;
+        /// The same before what is being sent now.
+        bool was_pressed_again = false;
         int tries = 0;
         INPUT up{};
 
@@ -166,6 +176,22 @@ private:
     Key* Find(const INPUT& input, bool* up) {
         const int key = VirtualKeyOf(input, up);
         return key > 0 && key < (int) keys_.size() ? &keys_[(size_t) key] : nullptr;
+    }
+
+    static void Doubt(Key& key, const INPUT& up) {
+        key.went_down = key.in_doubt = true;
+        key.up = up;
+    }
+
+    /// Whether an input is half of a press and a release sent as one.
+    static bool Tapped(const INPUT* inputs, UINT count, UINT index) {
+        bool up = false;
+        bool other_up = false;
+        const int key = VirtualKeyOf(inputs[index], &up);
+        for (UINT i = up ? 0 : index + 1; i < (up ? index : count); ++i) {
+            if (VirtualKeyOf(inputs[i], &other_up) == key && other_up != up) { return true; }
+        }
+        return false;
     }
 
     mutable std::mutex lock_;

@@ -29,6 +29,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 
 #include "buttons.h"
@@ -206,7 +207,8 @@ private:
 /// of over a window that this host's input does not reach; see release_doubts.h.
 bool AnyReleaseInDoubt();
 
-/// Look, and let go of it again if so. Only with input reaching the PC.
-void LookAtReleasesInDoubt();
+/// Look, and let go of it again if so. Only with input reaching the PC, which
+/// `reaches` says again afterwards.
+void LookAtReleasesInDoubt(const std::function<bool()>& reaches);
 
 }  // namespace solstream::media

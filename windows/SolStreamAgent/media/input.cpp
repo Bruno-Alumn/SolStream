@@ -35,9 +35,9 @@ UINT SendTagged(UINT count, INPUT* inputs, int size) {
     if (!g_doubts.Sending(inputs, count)) {
         return SendInput(count, inputs, size);
     }
-    const bool before = FrontIsOutOfReach();
+    const Reach before = ReachOfFront();
     const UINT sent = SendInput(count, inputs, size);
-    g_doubts.Sent(inputs, count, sent, before, FrontIsOutOfReach());
+    g_doubts.Sent(inputs, count, sent, before, ReachOfFront());
     return sent;
 }
 
@@ -473,11 +473,11 @@ void InputInjector::Reset() {
 
 bool AnyReleaseInDoubt() { return g_doubts.Any(); }
 
-void LookAtReleasesInDoubt() {
+void LookAtReleasesInDoubt(const std::function<bool()>& reaches) {
     const int again = g_doubts.Look(
         [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; },
         // Not SendTagged: the lock is held.
-        [](INPUT up) { SendInput(1, &up, sizeof(INPUT)); });
+        [](INPUT up) { SendInput(1, &up, sizeof(INPUT)); }, reaches);
     if (again > 0) {
         Log("[input] let go of %d key(s) or button(s) again that Windows had kept down", again);
     }

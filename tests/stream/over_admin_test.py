@@ -128,10 +128,6 @@ def wait(stream, seconds, shown=None):
     stream.run(lambda: (shown and shown.update()) or time.monotonic() > until, seconds + 5, "")
 
 
-def in_front(window):
-    return user.GetForegroundWindow() == user.GetParent(window.winfo_id())
-
-
 def pointer_over(window):
     return window.winfo_rootx() + 150, window.winfo_rooty() + 100
 
@@ -187,7 +183,7 @@ def test(token):
             inside = pointer_over(shown)
             user.SetForegroundWindow(int(window["id"]))
             wait(stream, 0.5, shown)
-            check(not in_front(shown), "the streamed window is in front again")
+            check(user.GetForegroundWindow() == int(window["id"]), "the streamed window is in front again")
             move_to(stream, display, 200, 200)
             stream.button(1)
             stream.settle("the button was never acknowledged")

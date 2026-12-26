@@ -7165,6 +7165,7 @@ void TestLeftDown() {
 void TestReleaseDoubts() {
     using media::ReleaseDoubts;
     using media::VirtualKeyOf;
+    constexpr Reach kNo = Reach::kNo, kYes = Reach::kYes, kUnknown = Reach::kUnknown;
 
     const auto scan = [](WORD code, bool extended, bool up) {
         INPUT input{};
@@ -7208,7 +7209,9 @@ void TestReleaseDoubts() {
     };
     const INPUT press = scan(0x1D, false, false), release = scan(0x1D, false, true);
     ReleaseDoubts doubts;
-    const auto sent = [&](const INPUT& input, bool before, bool after) {
+    bool reaches = true;
+    const auto look = [&] { return doubts.Look(is_down, send, [&] { return reaches; }); };
+    const auto sent = [&](const INPUT& input, Reach before, Reach after) {
         CHECK(doubts.Sending(&input, 1));
         doubts.Sent(&input, 1, 1, before, after);
     };
@@ -7216,100 +7219,157 @@ void TestReleaseDoubts() {
     CHECK(!doubts.Sending(&moved, 1));
 
     // With nothing in the way there is no doubt.
-    sent(press, false, false);
-    sent(release, false, false);
+    sent(press, kYes, kYes);
+    sent(release, kYes, kYes);
     CHECK(!doubts.Any());
 
     // Dropped over a window out of reach: let go of again, and then believed.
-    sent(press, false, false);
-    sent(release, true, true);
+    sent(press, kYes, kYes);
+    sent(release, kNo, kNo);
     CHECK(doubts.Any());
     down = {VK_LCONTROL};
-    CHECK(doubts.Look(is_down, send) == 1 && sends == 1 && down.empty());
-    CHECK(doubts.Look(is_down, send) == 0 && doubts.Any());
-    CHECK(doubts.Look(is_down, send) == 0 && !doubts.Any());
+    CHECK(look() == 1 && sends == 1 && down.empty() && !doubts.Any());
+
+    // Such a window came in front again during the look: nothing is known.
+    sent(press, kYes, kYes);
+    sent(release, kNo, kNo);
+    reaches = false;
+    CHECK(look() == 0 && doubts.Any());
+    CHECK(look() == 0 && doubts.Any());
+    reaches = true;
+    down = {VK_LCONTROL};
+    CHECK(look() == 1 && down.empty() && !doubts.Any());
+
+    // Settled, it is the PC's own: pressed over such a window right after, and
+    // then held by a hand there.
+    sends = 0;
+    sent(press, kNo, kNo);
+    sent(release, kNo, kNo);
+    down = {VK_LCONTROL};
+    CHECK(!doubts.Any() && look() == 0 && sends == 0);
 
     // The window came in front, or went, just then: it may have arrived.
-    for (const bool before : {true, false}) {
-        sent(press, before, !before);
-        sent(release, before, !before);
+    for (const Reach before : {kNo, kYes}) {
+        const Reach after = before == kNo ? kYes : kNo;
+        sent(press, before, after);
+        sent(release, before, after);
         CHECK(doubts.Any());
-        CHECK(doubts.Look(is_down, send) == 0 && doubts.Any());
-        CHECK(doubts.Look(is_down, send) == 0 && !doubts.Any());
+        down.clear();
+        CHECK(look() == 0 && !doubts.Any());
     }
 
     // Pressed over it as well, it never went down: what is down later is a
     // hand's at the PC. The next time counts anew.
     sends = 0;
-    sent(press, true, true);
-    sent(release, true, true);
+    sent(press, kNo, kNo);
+    sent(release, kNo, kNo);
     CHECK(!doubts.Any());
-    sent(press, false, false);
-    sent(release, true, true);
+    sent(press, kYes, kYes);
+    sent(release, kNo, kNo);
     CHECK(doubts.Any());
 
     // Pressed again since: held, and left alone, from before it is sent.
     down = {VK_LCONTROL};
     CHECK(doubts.Sending(&press, 1));
-    CHECK(!doubts.Any() && doubts.Look(is_down, send) == 0 && sends == 0);
+    CHECK(!doubts.Any() && look() == 0 && sends == 0);
 
     // Held by a hand at the PC by the time of the look: not fought over.
     drops = true;
-    sent(press, false, false);
-    sent(release, true, true);
-    for (int i = 0; i < 20; ++i) { doubts.Look(is_down, send); }
-    CHECK(sends == ReleaseDoubts::kTries && !doubts.Any());
+    for (const bool sure : {true, false}) {
+        sent(press, kYes, kYes);
+        sent(release, kNo, kNo);
+        sends = 0;
+        reaches = sure;
+        for (int i = 0; i < 20; ++i) { look(); }
+        CHECK(sends == (sure ? 1 : ReleaseDoubts::kTries) && !doubts.Any());
+    }
+    reaches = true;
 
     // Refused, and so owed elsewhere: only what was sent is in doubt.
     CHECK(doubts.Sending(&release, 1));
-    doubts.Sent(&release, 1, 0, true, true);
+    doubts.Sent(&release, 1, 0, kNo, kNo);
     CHECK(!doubts.Any());
     // A key pressed and let go of over and over is one doubt, and one that
     // ends pressed is none.
     const INPUT chord[] = {press, release, press, release};
     CHECK(doubts.Sending(chord, 4));
-    doubts.Sent(chord, 4, 4, false, true);
+    doubts.Sent(chord, 4, 4, kYes, kNo);
     drops = false;
     sends = 0;
-    CHECK(doubts.Look(is_down, send) == 1 && sends == 1);
-    doubts.Sent(chord, 3, 3, false, true);
+    CHECK(look() == 1 && sends == 1);
+    doubts.Sent(chord, 3, 3, kYes, kNo);
     CHECK(!doubts.Any());
 
     // Down, let go of in vain, and then pressed in vain as well: still down.
     const auto stuck = [&] {
-        sent(press, false, false);
-        sent(release, true, true);
+        sent(press, kYes, kYes);
+        sent(release, kNo, kNo);
         down = {VK_LCONTROL};
         drops = false;
         sends = 0;
     };
     const auto comes_up = [&] {
-        CHECK(doubts.Look(is_down, send) == 1 && sends == 1 && down.empty());
-        doubts.Look(is_down, send);
-        doubts.Look(is_down, send);
-        CHECK(!doubts.Any());
+        CHECK(look() == 1 && sends == 1 && down.empty() && !doubts.Any());
     };
     stuck();
-    sent(press, true, true);
-    CHECK(!doubts.Any() && doubts.Look(is_down, send) == 0);
-    sent(release, true, true);
+    sent(press, kNo, kNo);
+    CHECK(!doubts.Any() && look() == 0);
+    sent(release, kNo, kNo);
     comes_up();
     // Let go of once the window has gone: that one arrived.
     stuck();
-    sent(press, true, true);
-    sent(release, false, false);
+    sent(press, kNo, kNo);
+    sent(release, kYes, kYes);
     CHECK(!doubts.Any());
     // A press that the lock screen refused.
     stuck();
     CHECK(doubts.Sending(&press, 1));
-    doubts.Sent(&press, 1, 0, false, false);
+    doubts.Sent(&press, 1, 0, kYes, kYes);
     comes_up();
     // A key held down goes on being pressed.
-    sent(press, false, false);
-    for (int i = 0; i < 3; ++i) { sent(press, true, true); }
-    sent(release, true, true);
+    sent(press, kYes, kYes);
+    for (int i = 0; i < 3; ++i) { sent(press, kNo, kNo); }
+    sent(release, kNo, kNo);
     down = {VK_LCONTROL};
     sends = 0;
+    comes_up();
+    // A program that does not say: the press may have arrived there, and the
+    // release may not.
+    sent(press, kUnknown, kUnknown);
+    sent(release, kNo, kNo);
+    CHECK(doubts.Any() && look() == 0);
+    sent(press, kYes, kYes);
+    sent(release, kUnknown, kUnknown);
+    CHECK(doubts.Any() && look() == 0);
+
+    // A character typed whole with the key it needs, in vain: what the Mac
+    // holds stays held, and what was in doubt stays so.
+    const auto typed_whole = [&](UINT arrives) {
+        CHECK(doubts.Sending(chord, 2));
+        doubts.Sent(chord, 2, arrives, kNo, kNo);
+    };
+    sent(press, kYes, kYes);
+    typed_whole(2);
+    CHECK(!doubts.Any());
+    typed_whole(0);
+    CHECK(!doubts.Any());
+    stuck();
+    typed_whole(2);
+    comes_up();
+
+    // Let go of in vain, pressed in vain, and that release refused.
+    stuck();
+    sent(press, kNo, kNo);
+    CHECK(doubts.Sending(&release, 1));
+    doubts.Sent(&release, 1, 0, kYes, kYes);
+    comes_up();
+    // Held after a press in vain, and pressed again where that is refused.
+    stuck();
+    sent(press, kNo, kNo);
+    CHECK(doubts.Sending(&press, 1));
+    doubts.Sent(&press, 1, 0, kYes, kYes);
+    CHECK(!doubts.Any());
+    sent(release, kNo, kNo);
     comes_up();
 }
 

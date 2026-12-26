@@ -36,36 +36,42 @@ inline DWORD IntegrityOf(HANDLE process) {
     return level;
 }
 
-/// Whether the window in front is known to be out of reach. Asked around every
-/// key and button sent, so the answer for a window is kept while it is in front.
-inline bool FrontIsOutOfReach() {
+/// Whether what this host sends reaches a window.
+enum class Reach {
+    kYes,
+    kUnknown,  ///< its program refuses to be asked: SYSTEM's, or one run as another user
+    kNo,
+};
+
+/// Whether it reaches the window in front. Asked around every key and button
+/// sent, so the answer for a window is kept while it is in front.
+inline Reach ReachOfFront() {
     thread_local HWND window = nullptr;
     thread_local DWORD process = 0;
-    thread_local bool above = false;
+    thread_local Reach reach = Reach::kYes;
     const HWND front = GetForegroundWindow();
     DWORD pid = 0;
     if (!front || !GetWindowThreadProcessId(front, &pid) || pid == 0) {
-        return false;
+        return Reach::kYes;
     }
     if (front == window && pid == process) {
-        return above;
+        return reach;
     }
     window = nullptr;
     const DWORD own = IntegrityOf(GetCurrentProcess());
     const HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    // Refused, as the UAC prompt's on a desktop that is not dimmed may be: above.
-    const DWORD theirs = handle ? IntegrityOf(handle)
-                       : GetLastError() == ERROR_ACCESS_DENIED ? MAXDWORD : 0;
+    const bool refused = !handle && GetLastError() == ERROR_ACCESS_DENIED;
+    const DWORD theirs = handle ? IntegrityOf(handle) : 0;
     if (handle) {
         CloseHandle(handle);
     }
-    if (own == 0 || own == MAXDWORD || theirs == 0) {
-        return false;
+    if (own == 0 || own == MAXDWORD || (theirs == 0 && !refused)) {
+        return Reach::kYes;
     }
     window = front;
     process = pid;
-    above = theirs > own;
-    return above;
+    reach = refused ? Reach::kUnknown : theirs > own ? Reach::kNo : Reach::kYes;
+    return reach;
 }
 
 }  // namespace solstream
