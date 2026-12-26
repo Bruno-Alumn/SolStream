@@ -362,11 +362,35 @@ std::string ClipboardLeftField(long long since, const std::string& body) {
 }
 }  // namespace
 
-bool ClipboardOnlyLeft(DWORD since, DWORD* number) {
+std::optional<bool> ClipboardOnlyLeft(DWORD since, DWORD* number) {
     *number = ClipboardSequence();
-    // No text can hold it: a quote in one is escaped.
-    return ClipboardGetJson(since).find(kLeft) != std::string::npos
-        && ClipboardSequence() == *number;
+    const std::string answer = ClipboardGetJson(since);
+    // No text can hold any of these: a quote in one is escaped.
+    const auto says = [&answer](const char* what) { return answer.find(what) != std::string::npos; };
+    if (says("\"ok\":false")) {
+        return std::nullopt;
+    }
+    // One picture is not told from another here, nor are files.
+    return says(kLeft) && !says(",\"image\":") && ClipboardSequence() == *number;
+}
+
+void ClipboardLookOnce() {
+    static DWORD tried = 0;
+    static int tries = 0;
+    {
+        const DWORD number = ClipboardSequence();
+        std::lock_guard<std::mutex> guard(g_look_mutex);
+        if (!g_look.New(number)) {
+            return;
+        }
+        tries = number == tried ? tries + 1 : 1;
+        tried = number;
+        // Its owner does not answer, and is not waited for at every poll.
+        if (tries > 3) {
+            return;
+        }
+    }
+    ClipboardGetJson();
 }
 
 std::string ClipboardGetJson(long long since) {
@@ -387,7 +411,7 @@ std::string ClipboardGetJson(long long since) {
     if (ClipboardIsPrivate(ReadClipboardMarkers())) {
         {
             std::lock_guard<std::mutex> guard(g_look_mutex);
-            g_look.Forget();
+            g_look.Forget(ClipboardSequence());
         }
         return "{\"type\":\"clipboard\",\"ok\":true,\"private\":true,\"text\":\"\",\"seq\":"
              + std::to_string(ClipboardSequence()) + "}";
@@ -516,6 +540,8 @@ std::string ClipboardSetJson(const std::string& text, const std::string& html,
 }
 
 std::string ClipboardUnchangedJson() {
+    // Read before the number below: a copy made meanwhile is one to ask for.
+    ClipboardLookOnce();
     {
         std::lock_guard<std::mutex> guard(g_look_mutex);
         g_look.Same(ClipboardSequence(), GetClipboardOwner() != nullptr, GetTickCount64());

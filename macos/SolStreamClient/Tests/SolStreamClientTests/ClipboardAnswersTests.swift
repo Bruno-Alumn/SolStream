@@ -268,6 +268,69 @@ final class ClipboardAnswersTests: XCTestCase {
         XCTAssertEqual(board.data(forType: .png), Data([4, 5, 6, 0]))
     }
 
+    /// A picture that was never read, from before sync or since, is older than
+    /// a password copied here after it, however often its number moves, and at
+    /// the next stream.
+    func testAPictureThatWasNeverReadIsNoNewerWhenItsProgramIsClosed() {
+        for (before, reopened) in [(true, false), (true, true), (false, false), (false, true)] {
+            let which = "from before sync \(before), another stream \(reopened)"
+            pc = PC(); pc.marks = true
+            if before {
+                pc.copyPicture(q); pc.busy = 1; open(resuming: true)
+            } else {
+                pc.copy("words"); open()
+                pc.copyPicture(q); pc.unreadable = true; sync(4)
+            }
+            mac("secret", pw: true); sync(2)
+            if reopened { open() }
+            pc.unreadable = false
+            for _ in 0..<2 { pc.closeTheProgram(); sync(3) }
+            XCTAssertEqual(macText, "secret", which)
+        }
+    }
+
+    /// Sync is turned off and on while the PC is still being asked, or a
+    /// picture is on its way there or here: what comes of it is not applied.
+    func testAnAnswerFromBeforeSyncWasTurnedOffSaysNothing() {
+        for request in ["read", "picture there", "words there", "picture here"] {
+            pc = PC(); pc.marks = true; pc.copy("words")
+            var late: [() -> Void] = [], holds = false
+            func later(_ answer: @escaping () -> Void) { if holds { late.append(answer) } else { answer() } }
+            var host = pc.host
+            let (read, write, readImage, writeImage) = (host.read, host.write, host.readImage, host.writeImage)
+            host.read = { since, done in read(since) { answer in later { done(answer) } } }
+            host.write = { text, done in write(text) { answer in later { done(answer) } } }
+            host.writeImage = { png, done in writeImage(png) { answer in later { done(answer) } } }
+            host.readImage = { number, done in readImage(number) { png in later { done(png) } } }
+            bridge?.stop()
+            bridge = ClipboardBridge(host: host, pasteboard: board, settleTime: 0, polls: false) { true }
+            bridge.start(resuming: false); sync(2)
+            switch request {
+            case "picture there": macPicture()
+            case "words there": mac("mine")
+            case "picture here": pc.copyPicture(q)
+            default: break
+            }
+            if request == "picture here" {
+                // Asked for what is there first, and then for the picture.
+                bridge.syncNow(); drain(); holds = true; drain(); drain()
+            } else {
+                holds = true; bridge.syncNow(); drain()
+                XCTAssertEqual(late.count, 1, "precondition, \(request)")
+            }
+            bridge.stop(); bridge.forgetHandledCopies()
+            if request.hasSuffix("there") { pc.copy("copied while it was off") }
+            mac("secret", pw: true)
+            bridge.start(resuming: true)
+            holds = false
+            late.forEach { $0() }
+            sync(3)
+            XCTAssertEqual(macText, "secret", request)
+            pc.closeTheProgram(); sync(3)
+            XCTAssertEqual(macText, "secret", "\(request), and the program was closed")
+        }
+    }
+
     /// Sync is turned on over a picture on the PC, which refuses the first
     /// copy it is sent. It is asked for its mark while it can still be.
     func testAPictureFromBeforeSyncWasTurnedOnIsNoNewer() {

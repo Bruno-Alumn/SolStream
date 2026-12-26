@@ -7,11 +7,13 @@ input is a step, answered with "ok" once it is done:
     copy TEXT    copy TEXT
     promise TEXT copy TEXT, made only once something asks for it or the window
                  closes, as all is that goes through OLE
+    picture N    copy a picture, all of one colour, a different one for each N
     hang         stop answering until the next line
     close        give the window up and end
 """
 import ctypes
 import ctypes.wintypes as w
+import struct
 import sys
 import threading
 
@@ -28,7 +30,7 @@ kernel.GlobalLock.argtypes = kernel.GlobalUnlock.argtypes = [w.HGLOBAL]
 kernel.GlobalLock.restype = ctypes.c_void_p
 
 
-CF_UNICODETEXT = 13
+CF_DIB, CF_UNICODETEXT = 8, 13
 WM_RENDERFORMAT, WM_RENDERALLFORMATS = 0x305, 0x306
 Procedure = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 user.DefWindowProcW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
@@ -43,11 +45,14 @@ class WindowClass(ctypes.Structure):
 
 
 def put(text):
-    data = text.encode("utf-16-le") + b"\0\0"
+    put_as(CF_UNICODETEXT, text.encode("utf-16-le") + b"\0\0")
+
+
+def put_as(kind, data):
     memory = kernel.GlobalAlloc(2, len(data))  # GMEM_MOVEABLE
     ctypes.memmove(kernel.GlobalLock(memory), data, len(data))
     kernel.GlobalUnlock(memory)
-    user.SetClipboardData(CF_UNICODETEXT, memory)
+    user.SetClipboardData(kind, memory)
 
 
 def open_clipboard(window):
@@ -80,6 +85,16 @@ def copy(window, text, at_once):
     user.CloseClipboard()
 
 
+def copy_picture(window, colour):
+    global promised
+    promised = None
+    open_clipboard(window)
+    user.EmptyClipboard()
+    put_as(CF_DIB, struct.pack("<IiiHHIIiiII", 40, 64, 64, 1, 32, 0, 0, 0, 0, 0, 0)
+           + bytes((10, 20, colour, 0)) * 64 * 64)
+    user.CloseClipboard()
+
+
 def main():
     kind = WindowClass(procedure=procedure, name="SolStreamCopier")
     user.RegisterClassW(ctypes.byref(kind))
@@ -108,6 +123,8 @@ def main():
         hung = step == "hang"
         if step in ("copy", "promise"):
             copy(window, text, at_once=step == "copy")
+        elif step == "picture":
+            copy_picture(window, int(text))
         elif step == "close":
             user.DestroyWindow(window)
         print("ok", flush=True)

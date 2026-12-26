@@ -36,6 +36,8 @@ public:
             from_ = to_ = number;
             body_ = body;
         }
+        looked_ = true;
+        last_ = number;
         Same(number, owned, now);
         // Counted from the first, as the numbers start again from 0.
         return since >= 0 && static_cast<DWORD>(since) != number
@@ -56,12 +58,22 @@ public:
     }
 
     /// What is there does not go to the Mac at all.
-    void Forget() { seen_ = false; }
+    void Forget(DWORD number) {
+        seen_ = false;
+        looked_ = true;
+        last_ = number;
+    }
+
+    /// Whether what is there has not been looked at: a Mac can know it from
+    /// before the host was started again.
+    bool New(DWORD number) const { return !looked_ || number != last_; }
 
 private:
     /// How long the number may go on moving once the owner is gone.
     static constexpr unsigned long long kSteps = 2000;
 
+    bool looked_ = false;
+    DWORD last_ = 0;
     bool seen_ = false;
     bool owned_ = false;
     /// When it was first seen without an owner; 0 while it has one.

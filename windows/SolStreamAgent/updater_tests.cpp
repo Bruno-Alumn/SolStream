@@ -7168,6 +7168,7 @@ void TestLeftDown() {
 /// again once it is found down, and one that is held is not.
 void TestClipboardLook() {
     ClipboardLook look;
+    CHECK(look.New(0));
     CHECK(!look.Left(10, -1, true, 1, 1000));    // a program copied it
     CHECK(!look.Left(10, 10, true, 1, 1000));
     CHECK(look.Left(11, 10, false, 1, 9000));    // and was closed
@@ -7180,7 +7181,9 @@ void TestClipboardLook() {
     CHECK(!look.Left(17, 15, false, 2, 9500));   // others, by a program that owns nothing
     CHECK(!look.Left(19, 17, false, 2, 9600));   // which copies them again
     look.Left(21, 19, true, 3, 9700);
-    look.Forget();                               // a password in between
+    CHECK(look.New(22) && !look.New(21));
+    look.Forget(22);                             // a password in between
+    CHECK(!look.New(22));
     CHECK(!look.Left(24, 21, false, 3, 9800));
     // An owner that was not there yet as it was first looked at.
     ClipboardLook late;

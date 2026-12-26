@@ -188,6 +188,9 @@ final class ClipboardBridge {
     /// The Mac copy on its way to the PC.
     private var sendingChangeCount: Int?
     private var inFlight = false
+    /// How often sync was turned on: an answer to something asked before that
+    /// says nothing any more.
+    private var starts = 0
     /// A sync asked for while a request was on the wire, run as soon as it is
     /// answered rather than left to the next tick.
     private var syncAgain = false
@@ -228,6 +231,10 @@ final class ClipboardBridge {
     /// The PC's clipboard number whose picture was there before this bridge
     /// looked, and is not brought over.
     private var pictureAtBaseline: Int?
+    /// What was on the Mac's clipboard as the picture in `held` was copied
+    /// over there, and so is older than it. Of a picture that was there before
+    /// there is none.
+    private var pictureIsOver: Int? { didSet { remember() } }
     /// `held` is a picture of this Mac's that the PC took, and has not said
     /// is the Mac's.
     private var heldWasSent = false { didSet { remember() } }
@@ -262,6 +269,7 @@ final class ClipboardBridge {
         let triedTexts: Set<String>
         let held: Held?
         let heldWasSent: Bool
+        let pictureIsOver: Int?
     }
     /// One for each PC, the last of them the latest: another PC's stream in
     /// between, or a copy refused there, changes nothing of what was seen on
@@ -290,7 +298,7 @@ final class ClipboardBridge {
                 host: name, changeCount: changeCount, sequence: sequence,
                 text: lastSyncedText, rich: lastSyncedRich, broughtRich: broughtRich, image: lastSyncedImage,
                 pushedPicture: pushedPicture, pushedText: pushedText, triedTexts: triedTexts, held: held,
-                heldWasSent: heldWasSent))
+                heldWasSent: heldWasSent, pictureIsOver: pictureIsOver))
         }
         Self.carried[pasteboard.name] = kept
     }
@@ -438,6 +446,7 @@ final class ClipboardBridge {
                 self.triedTexts = carried.triedTexts
                 self.held = carried.held
                 self.heldWasSent = carried.heldWasSent
+                self.pictureIsOver = carried.pictureIsOver
                 self.looksBeforeSending = changeCount
             } else {
                 self.adoptsRemoteBaseline = true
@@ -470,6 +479,7 @@ final class ClipboardBridge {
                 self.triedTexts = carried.triedTexts
                 self.held = carried.held
                 self.heldWasSent = carried.heldWasSent
+                self.pictureIsOver = carried.pictureIsOver
             }
             noteFilesAtBaseline()
         }
@@ -535,6 +545,8 @@ final class ClipboardBridge {
             held = nil
             heldWasSent = false
             looksBeforeSending = nil
+            pictureIsOver = nil
+            starts += 1
             // Nor does the next bridge go on from before sync was off.
             Self.carried[pasteboard.name] = nil
         }
@@ -710,13 +722,14 @@ final class ClipboardBridge {
                 lastSyncedImage = nil
                 inFlight = true
                 sendingChangeCount = changeCount
-                let done: (Int?) -> Void = { [weak self, name = pasteboard.name] answer in
+                let done: (Int?) -> Void = { [weak self, starts, name = pasteboard.name] answer in
                     let lost = answer == AgentConnection.answerLost
                     let sequence = lost ? nil : answer
                     DispatchQueue.main.async {
                         if sequence != nil { Self.taken(changeCount, from: name) }
                         guard let self else { return }
                         self.sendingChangeCount = nil
+                        guard starts == self.starts else { return self.settle() }
                         if let sequence {
                             self.untakenChangeCount = nil
                             // Adopt the sequence our own write produced, so it is
@@ -784,7 +797,7 @@ final class ClipboardBridge {
         // anything the answer can say.
         let changeCountAsked = pasteboard.changeCount
         let isFirst = lastRemoteSequence == nil
-        askHost { [weak self] remote, hadPicture in
+        askHost { [weak self, starts] remote, hadPicture in
             DispatchQueue.main.async {
                 guard let self else { return }
                 // After the answer is applied, so a sync waiting on it starts
@@ -798,8 +811,8 @@ final class ClipboardBridge {
                     self.quietUntil = Date().addingTimeInterval(Self.idleInterval)
                 }
                 // Asked for before a stop and answered after it: sync is off
-                // now, so the answer is not applied.
-                guard let remote, self.isRunning else { return }
+                // now, so the answer is not applied. Nor once it is on again.
+                guard let remote, self.isRunning, starts == self.starts else { return }
                 // Only the first answer after a picture went can be its echo.
                 let pushed = self.pushedPicture, pushedText = self.pushedText
                 self.pushedPicture = nil
@@ -840,6 +853,7 @@ final class ClipboardBridge {
                 if self.keepsUntaken, self.holdsNothing(remote, since: before) { return }
                 self.held = Held(remote)
                 self.heldWasSent = false
+                self.pictureIsOver = remote.hasImage ? changeCountAsked : nil
                 // The PC's copy is newer than one it refused, which no later
                 // stream is to put over it.
                 self.untakenChangeCount = nil
@@ -985,13 +999,14 @@ final class ClipboardBridge {
         let keepsUntaken = keepsUntaken
         // Not read below, which runs on the connection's queue.
         let markless = markless
-        // One seen since and never read is none to go by: the host says of
-        // any picture that a program has just left that it is the same.
-        let wasThere = pictureAtBaseline != nil && pictureAtBaseline == lastRemoteSequence
+        // The host says of any picture that a program has just left that it is
+        // the same. Taken for that where the Mac has something newer than the
+        // one before, and asked for where it does not.
+        let isOlder = pictureIsOver != pasteboard.changeCount
         host.read(lastRemoteSequence) { [weak self, host] remote in
             guard hadOne, let remote, keepsUntaken || remote.isLeft, !remote.isUnchanged, remote.hasImage,
                   remote.text.isEmpty, remote.isOurs != true else { return done(remote, false) }
-            guard let mark else { return done(remote, remote.isLeft && (keepsUntaken || wasThere)) }
+            guard let mark else { return done(remote, remote.isLeft && (keepsUntaken || isOlder)) }
             if let markless, markless.sequence == remote.sequence, Date() < markless.until {
                 return done(nil, false)
             }
@@ -1364,13 +1379,14 @@ final class ClipboardBridge {
         inFlight = true
         sendingChangeCount = changeCount
         Log.info("[clipboard] sending a picture to the host (\(png.count) bytes)")
-        host.writeImage(png) { [weak self, name = pasteboard.name] answer in
+        host.writeImage(png) { [weak self, starts, name = pasteboard.name] answer in
             let lost = answer == AgentConnection.answerLost
             let sequence = lost ? nil : answer
             DispatchQueue.main.async {
                 if sequence != nil { Self.taken(changeCount, from: name) }
                 guard let self else { return }
                 self.sendingChangeCount = nil
+                guard starts == self.starts else { return self.settle() }
                 if let sequence {
                     self.untakenChangeCount = nil
                     self.lastRemoteSequence = sequence
@@ -1504,13 +1520,14 @@ final class ClipboardBridge {
     /// poll that named it.
     private func pullImage(sequence: Int, changeCountAsked: Int, onOpening: Bool) {
         fetchingPicture = true
-        host.readImage(sequence) { [weak self] png in
+        host.readImage(sequence) { [weak self, starts] png in
             DispatchQueue.main.async {
                 guard let self else { return }
                 defer {
                     self.fetchingPicture = false
                     self.settle()
                 }
+                guard starts == self.starts else { return }
                 guard let png else {
                     // Asked again at the next poll, once: most often another
                     // program had the PC's clipboard open. A picture the host

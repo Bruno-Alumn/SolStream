@@ -853,6 +853,14 @@ def closed_or_hung(control):
         program.tell("copy after all")
         check(settled(control).get("text") == "after all", "and gets what is copied once it answers")
 
+    # Known to the Mac, and new to the host, as after it was started again.
+    with Copier() as program:
+        program.tell("promise not looked at")
+        number = ctypes.windll.user32.GetClipboardSequenceNumber()
+        check(look(number).get("unchanged") is True, "what the Mac has is not sent again")
+        program.tell("close")
+        check(look(number).get("left") is True, "and is known for it once its program is closed")
+
 
 class DevMode(ctypes.Structure):
     _fields_ = [("device", ctypes.c_wchar * 32), ("versions", ctypes.c_ushort * 2),
@@ -1360,19 +1368,30 @@ def test(host_exe, address, token, artifacts, target):
                                       "data": base64.b64encode(part).decode(), **more}, "clipboardImage")
             return answer
 
+        def bitmap(red):
+            return (struct.pack("<IiiHHIIiiII", 40, 64, 64, 1, 32, 0, 0, 0, 0, 0, 0)
+                    + bytes((10, 20, red, 0)) * 64 * 64)
+
         newer = f"copied while the picture came {time.time()}"
         answer = send_picture(meanwhile=newer)
         check(answer.get("done"), "a picture arrives after something newer was copied")
         check(answer.get("seq") == 0, "and the Mac is told it is not there")
         back = control.ask({"cmd": "clipboard", "seq": 0}, "clipboard")
         check(back.get("text") == newer, "which stays, and is given to the Mac")
+        for looked_at in (True, False):
+            with Copier() as program:
+                program.tell("promise copied before the picture")
+                if looked_at:
+                    settled(control)
+                answer = send_picture(meanwhile=lambda: program.tell("close"))
+            back = control.ask({"cmd": "clipboard"}, "clipboard")
+            check(answer.get("seq") and back.get("image") and not back.get("text"),
+                  "a program closed meanwhile has copied nothing newer")
         with Copier() as program:
-            program.tell("promise copied before the picture")
+            program.tell("picture 40")
             settled(control)
-            answer = send_picture(meanwhile=lambda: program.tell("close"))
-        back = control.ask({"cmd": "clipboard"}, "clipboard")
-        check(answer.get("seq") and back.get("image") and not back.get("text"),
-              "a program closed meanwhile has copied nothing newer")
+            answer = send_picture(meanwhile=lambda: copy_here(bitmap(41), 8))
+            check(answer.get("seq") == 0, "another picture copied meanwhile is newer")
         answer = send_picture()
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(answer.get("done") and not back.get("text"),
@@ -1391,10 +1410,6 @@ def test(host_exe, address, token, artifacts, target):
                 time.sleep(0.2)
                 seq = control.ask({"cmd": "clipboard"}, "clipboard")["seq"]
             raise Failed(f"the picture is not given: {got}")
-
-        def bitmap(red):
-            return (struct.pack("<IiiHHIIiiII", 40, 64, 64, 1, 32, 0, 0, 0, 0, 0, 0)
-                    + bytes((10, 20, red, 0)) * 64 * 64)
 
         seen = []
         for copy in (send_picture, send_picture, lambda: copy_here(bitmap(30), 8),
