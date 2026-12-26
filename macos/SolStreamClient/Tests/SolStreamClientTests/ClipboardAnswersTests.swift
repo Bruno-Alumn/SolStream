@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import AgentChannel
+@testable import MediaSession
 @testable import SolStreamClient
 
 /// Answers lost, clipboards emptied and things that do not cross, on a host
@@ -24,7 +25,7 @@ final class ClipboardAnswersTests: XCTestCase {
                 if down || refuses { return done(nil) }
                 text = t; png = nil; files = false; ours = true; seq += 2
                 let s = seq; seq += 1
-                if loses { down = true; loses = false; return done(nil) }
+                if loses { down = true; loses = false; return done(AgentConnection.answerLost) }
                 done(s)
             }, readImage: { [unowned self] _, done in pulls += 1; done(png.map { $0 + Data([0]) }) },
                writeImage: { [unowned self] d, done in
@@ -32,7 +33,7 @@ final class ClipboardAnswersTests: XCTestCase {
                 if down { return done(nil) }
                 text = ""; png = d; ours = true; seq += 2
                 let s = seq; seq += 1
-                if loses { down = true; loses = false; return done(nil) }
+                if loses { down = true; loses = false; return done(AgentConnection.answerLost) }
                 done(s)
             }, name: "a-pc")
         }
@@ -61,6 +62,7 @@ final class ClipboardAnswersTests: XCTestCase {
         board.setData(image.representation(using: .png, properties: [:])!, forType: .png)
         board.setString("beside it", forType: .init("com.example.layers"))
     }
+    let q = Data([1, 2, 3])
     var macText: String? { board.string(forType: .string) }
 
     /// A taken, its answer lost with the connection; B copied while down.
@@ -146,5 +148,136 @@ final class ClipboardAnswersTests: XCTestCase {
             pc.refuses = false; pc.copy("", files: true); sync(3)
             XCTAssertEqual(pc.writes.count, 1, "went over the files, marks: \(marks)")
         }
+    }
+
+    /// The PC's clipboard was busy because somebody was copying a picture there.
+    func testARefusedPictureDoesNotGoOverANewerOne() {
+        pc.copy("old"); open()
+        pc.down = true; macPicture(); sync(1); pc.down = false
+        pc.copyPicture(q); sync(5)
+        XCTAssertEqual(pc.png, q, "the refused picture went over a newer one on the PC")
+        XCTAssertEqual(pc.writes.count, 1)
+    }
+
+    /// Refused twice, and then a picture is copied on the PC.
+    func testAPictureCopiedThereAfterARefusedOneComes() {
+        pc.copy("old"); open()
+        pc.down = true; macPicture(); sync(4); pc.down = false
+        pc.copyPicture(q); sync(4)
+        XCTAssertGreaterThan(pc.pulls, 0, "the PC's new picture never came")
+    }
+
+    /// The same with text copied here in between.
+    func testAPictureCopiedThereAfterARefusedOneAndTextComes() {
+        pc.copy("old"); open()
+        pc.down = true; macPicture(); sync(3); mac("B"); sync(3)
+        pc.copyPicture(q); pc.down = false; bridge.hostCameBack(); sync(4)
+        XCTAssertEqual(pc.png, q); XCTAssertGreaterThan(pc.pulls, 0)
+    }
+
+    /// The same with a password.
+    func testAPictureCopiedThereAfterARefusedOneAndAPasswordComes() {
+        pc.copy("old"); open()
+        pc.down = true; macPicture(); sync(3); mac("pw", pw: true); sync(2)
+        pc.copyPicture(q); pc.down = false; bridge.hostCameBack(); sync(4)
+        XCTAssertGreaterThan(pc.pulls, 0, "the PC's new picture never came")
+    }
+
+    /// Copied here with no connection, and then one on the PC.
+    func testAPictureCopiedDuringADropDoesNotGoOverANewerOne() {
+        pc.copy("old"); open()
+        pc.down = true; macPicture(); sync(4)
+        pc.copyPicture(q); pc.down = false; bridge.hostCameBack(); sync(4)
+        XCTAssertEqual(pc.png, q, "the refused picture went over a newer one")
+    }
+
+    /// Taken, with its answer lost, and then a password copied here.
+    func testWordsTakenWithTheirAnswerLostDoNotComeBackOverAPassword() {
+        pc.copy("old"); open()
+        pc.loses = true; mac("A"); sync(1)
+        XCTAssertEqual(pc.text, "A")
+        mac("pw", pw: true); sync(2)
+        pc.down = false; bridge.hostCameBack(); sync(4)
+        XCTAssertEqual(macText, "pw")
+    }
+
+    /// The same with files copied here.
+    func testWordsTakenWithTheirAnswerLostDoNotComeBackOverFiles() {
+        pc.copy("old"); open()
+        pc.loses = true; mac("A"); sync(1)
+        board.clearContents(); board.writeObjects([URL(fileURLWithPath: "/etc/hosts") as NSURL])
+        let n = board.changeCount; sync(2)
+        pc.down = false; bridge.hostCameBack(); sync(4)
+        XCTAssertEqual(board.changeCount, n, "files replaced by the Mac's own older words")
+    }
+
+    /// Files the PC has had all along, whose number moves as they are pasted there.
+    func testACopyRefusedOverFilesSeenBeforeStillGoes() {
+        for marks in [false, true] {
+            pc = PC(); pc.marks = marks
+            pc.copy("old"); open()
+            pc.copy("", files: true); sync(2)
+            pc.refuses = true; mac("X\(marks)"); sync(1)
+            pc.refuses = false; pc.seq += 1; sync(5)
+            bridge.hostCameBack(); sync(3)
+            XCTAssertEqual(pc.text, "X\(marks)", "the newer Mac copy never went")
+        }
+    }
+
+    /// Told apart by the connection: a copy whose answer was lost, one the PC
+    /// refused, and one there was nobody to send to.
+    func testTheConnectionSaysWhetherACopyWasSent() throws {
+        let store = try TemporaryPairings()
+        defer { withExtendedLifetime(store) {} }
+        let token = "00112233445566778899aabbccddeeff"
+        let host = ScriptedHost { _, connection in
+            guard let channel = connection.greetAndAuthenticate(token: token)?.channel else { return }
+            while let record = connection.readRecord(timeout: 10), let plain = try? channel.openAsHost(record),
+                  let request = ScriptedHost.json(String(decoding: plain, as: UTF8.self)) {
+                let command = request["cmd"] as? String ?? ""
+                if request["text"] as? String == "lost" || request["offset"] as? Int ?? 0 > 0 {
+                    return connection.close()
+                }
+                connection.sendRecord(command == "clipboardImage"
+                    ? #"{"type":"clipboardImage","ok":\#(request["total"] as? Int ?? 0 > 100)}"#
+                    : #"{"type":"\#(command)","ok":false}"#, sealedBy: channel)
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        func connected(_ body: (AgentConnection) -> Void) {
+            let agent = AgentConnection(host: "::1", port: port, token: token)
+            defer { agent.disconnect() }
+            agent.connect()
+            let end = Date().addingTimeInterval(5)
+            while !agent.isConnected, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            XCTAssertTrue(agent.isConnected)
+            body(agent)
+        }
+        func answer(_ ask: (@escaping (Int?) -> Void) -> Void) -> Int? {
+            let answered = expectation(description: "answered")
+            var got: Int?
+            ask { got = $0; answered.fulfill() }
+            wait(for: [answered], timeout: 5)
+            return got
+        }
+        connected { agent in
+            XCTAssertNil(answer { agent.setClipboard("refused", completion: $0) })
+            XCTAssertNil(answer { agent.setClipboardImage(Data(count: 50), completion: $0) })
+            XCTAssertEqual(answer { agent.setClipboard("lost", completion: $0) }, AgentConnection.answerLost)
+        }
+        connected { agent in
+            let chunk = AgentConnection.transferChunkBytes
+            XCTAssertEqual(answer { agent.setClipboardImage(Data(count: chunk + 1), completion: $0) },
+                           AgentConnection.answerLost)
+        }
+        connected { agent in
+            let chunk = AgentConnection.transferChunkBytes
+            XCTAssertNil(answer { agent.setClipboardImage(Data(count: 2 * chunk + 1), completion: $0) },
+                         "its last part never went")
+        }
+        let nobody = AgentConnection(host: "::1", port: port, token: token)
+        XCTAssertNil(answer { nobody.setClipboard("lost", completion: $0) })
+        XCTAssertNil(answer { nobody.setClipboardImage(Data(count: 50), completion: $0) })
     }
 }

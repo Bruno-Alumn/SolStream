@@ -2515,8 +2515,21 @@ public final class AgentConnection {
         clipboardPayload(text, limit: maxClipboardSetBytes)
     }
 
+    /// What the two below say in place of a sequence when the last of a copy
+    /// was sent and the connection went before an answer came: the host may
+    /// have taken it. No sequence of Windows' is negative.
+    public static let answerLost = -1
+    private static func unanswered(_ result: Result<[String: Any], Error>) -> Int? {
+        guard case .failure(let error) = result else { return nil }
+        switch error as? AgentError {
+        case .notSent, .badRequest: return nil
+        default: return answerLost
+        }
+    }
+
     /// Put text on the host's clipboard, already in Windows' line endings: a
-    /// `clipboardPayload` once every LF has gained its CR.
+    /// `clipboardPayload` once every LF has gained its CR. The new clipboard
+    /// sequence, nil if it was not taken, or `answerLost`.
     public func setClipboard(_ text: String, rich: RichText = RichText(),
                              completion: ((Int?) -> Void)? = nil) {
         let (text, truncated) = Self.clipboardSetPayload(text)
@@ -2534,7 +2547,7 @@ public final class AgentConnection {
         send(request) { result in
             guard case .success(let message) = result,
                   message["ok"] as? Bool == true else {
-                completion?(nil)
+                completion?(Self.unanswered(result))
                 return
             }
             completion?(message["seq"] as? Int)
@@ -2661,7 +2674,7 @@ public final class AgentConnection {
     }
 
     /// Put a PNG on the host's clipboard. The new clipboard sequence, or nil
-    /// if it was not taken.
+    /// if it was not taken, or `answerLost`.
     public func setClipboardImage(_ png: Data, completion: ((Int?) -> Void)? = nil) {
         guard !png.isEmpty, png.count <= Self.maxClipboardImageBytes else {
             completion?(nil)
@@ -2676,7 +2689,8 @@ public final class AgentConnection {
                     if case .success(let message) = result, let why = message["message"] as? String {
                         Log.error("[clipboard] the host did not take the picture: \(why)")
                     }
-                    completion?(nil)
+                    // Without its last chunk the host has done nothing with it.
+                    completion?(offset + chunk.count == png.count ? Self.unanswered(result) : nil)
                     return
                 }
                 offset += chunk.count
@@ -3357,7 +3371,7 @@ public final class AgentConnection {
                          completion: @escaping (Result<[String: Any], Error>) -> Void) {
         do {
             guard let connection = self.connection else {
-                completion(.failure(AgentError.disconnected))
+                completion(.failure(AgentError.notSent))
                 return
             }
             // Held, not dropped and not sent: see `authInFlight`. The wait is
@@ -4074,7 +4088,7 @@ public final class AgentConnection {
             item.completion(.failure(error))
         }
         for item in held {
-            item.completion(.failure(error))
+            item.completion(.failure(AgentError.notSent))
         }
     }
 
@@ -4301,6 +4315,8 @@ public final class AgentConnection {
 
 public enum AgentError: Error {
     case disconnected
+    /// There was no connection to send it over: the host never saw it.
+    case notSent
     case badRequest
     /// A line arrived that could not be parsed, so replies can no longer be
     /// matched to the requests that asked for them.

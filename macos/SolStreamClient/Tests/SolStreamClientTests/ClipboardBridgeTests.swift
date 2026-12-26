@@ -1963,7 +1963,7 @@ final class ClipboardBridgeTests: XCTestCase {
             bridgeToANamedPC()
             fake.writes = []
             bridge.syncNow()
-            fake.answerRead(text: "", sequence: files ? 46 : 40)
+            fake.answerRead(text: "there before \(files)", sequence: files ? 46 : 40)
             settle()
             refuseTwice("refused \(files)")
             if files {

@@ -160,9 +160,8 @@ final class ClipboardBridge {
     private var pushedPicture: (changeCount: Int, sequence: Int)? { didSet { remember() } }
     /// The same for text, on a host that does not say whose its copy is.
     private var pushedText: String? { didSet { remember() } }
-    /// Words this bridge sent, and was given no answer for or was refused:
-    /// with the connection lost just then, the PC may have them. Until it
-    /// takes something.
+    /// Words this bridge sent as the connection went: the PC may have them,
+    /// though it never said so. Until it takes something.
     private var triedTexts: Set<String> = [] { didSet { remember() } }
     /// The host sequence whose picture failed to come once and was asked for
     /// again; see `pullImage`.
@@ -199,8 +198,15 @@ final class ClipboardBridge {
         case its(text: String, rich: AgentConnection.RichText)
         /// This Mac's, in the Mac's line endings.
         case ours(String)
+        /// Something that does not cross, as files.
+        case other
         init?(_ remote: AgentConnection.RemoteClipboard) {
-            guard !remote.isPrivate, !remote.text.isEmpty else { return nil }
+            guard !remote.isPrivate, !remote.hasImage else { return nil }
+            guard !remote.text.isEmpty else {
+                guard remote.isEmpty != true else { return nil }
+                self = .other
+                return
+            }
             self = .its(text: remote.text, rich: remote.rich)
         }
     }
@@ -667,7 +673,9 @@ final class ClipboardBridge {
                 lastSyncedImage = nil
                 inFlight = true
                 sendingChangeCount = changeCount
-                let done: (Int?) -> Void = { [weak self, name = pasteboard.name] sequence in
+                let done: (Int?) -> Void = { [weak self, name = pasteboard.name] answer in
+                    let lost = answer == AgentConnection.answerLost
+                    let sequence = lost ? nil : answer
                     DispatchQueue.main.async {
                         if sequence != nil { Self.taken(changeCount, from: name) }
                         guard let self else { return }
@@ -685,7 +693,10 @@ final class ClipboardBridge {
                             self.pushedPicture = nil
                             self.triedTexts = []
                         } else if self.lastSyncedText == sent {
-                            self.triedTexts.insert(sent)
+                            if lost {
+                                self.triedTexts.insert(sent)
+                                self.pushedText = sent
+                            }
                             // Not taken — most often another program holding
                             // the PC's clipboard open — so the PC does not hold
                             // it, and the same text copied again goes again.
@@ -882,7 +893,7 @@ final class ClipboardBridge {
         if now == held { return true }
         // A host that does not say whose they are: words of this Mac's that it
         // took, or the kept copy itself, taken with the answer lost.
-        guard remote.isOurs == nil else { return false }
+        guard remote.isOurs == nil, !remote.text.isEmpty else { return false }
         let text = Self.macLineEndings(remote.text)
         return held == .ours(text) || triedTexts.contains(text)
             || pasteboard.string(forType: .string).map { Self.payload($0).text } == text
@@ -1213,7 +1224,9 @@ final class ClipboardBridge {
         inFlight = true
         sendingChangeCount = changeCount
         Log.info("[clipboard] sending a picture to the host (\(png.count) bytes)")
-        host.writeImage(png) { [weak self, name = pasteboard.name] sequence in
+        host.writeImage(png) { [weak self, name = pasteboard.name] answer in
+            let lost = answer == AgentConnection.answerLost
+            let sequence = lost ? nil : answer
             DispatchQueue.main.async {
                 if sequence != nil { Self.taken(changeCount, from: name) }
                 guard let self else { return }
@@ -1234,8 +1247,8 @@ final class ClipboardBridge {
                     }
                 } else if self.lastSyncedImage == digest {
                     self.lastSyncedImage = nil
-                    // It may have got there, and only the answer be lost.
-                    self.pushedPicture = (changeCount, 0)
+                    // It may have got there.
+                    if lost { self.pushedPicture = (changeCount, 0) }
                     // Refused twice, by a host from before pictures perhaps.
                     if self.retriedChangeCount != changeCount || !self.sendsAddressInstead(changeCount) {
                         self.sendAgainOnce(changeCount)
