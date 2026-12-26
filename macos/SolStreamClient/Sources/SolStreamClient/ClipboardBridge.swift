@@ -80,9 +80,9 @@ final class ClipboardBridge {
         var readImage: (_ sequence: Int, _ completion: @escaping (Data?) -> Void) -> Void
         /// A PNG onto the host's clipboard; the sequence that made.
         var writeImage: (_ png: Data, _ completion: @escaping (Int?) -> Void) -> Void
-        /// Which PC this is, as the person named it. What a bridge learned
-        /// of a PC's clipboard is passed to the next bridge only for the
-        /// same name; with none, nothing is passed on.
+        /// Which PC this is: the address it is reached at. What a bridge
+        /// learned of a PC's clipboard is passed to the next bridge only for
+        /// the same PC; with none, nothing is passed on.
         var name: String?
 
         init(read: @escaping (Int?, @escaping (AgentConnection.RemoteClipboard?) -> Void) -> Void,
@@ -338,7 +338,9 @@ final class ClipboardBridge {
         // it: kept here, and for that PC, until something newer is copied.
         var isForAnotherPC = false
         if let left = Self.untakenCopies[pasteboard.name], left.changeCount == pasteboard.changeCount {
-            isForAnotherPC = left.host != host.name
+            isForAnotherPC = !Self.isSamePC(left.host, host.name)
+            // For `stop`, should this bridge never send it either.
+            if !isForAnotherPC { self.untakenChangeCount = left.changeCount }
             Self.handledChangeCounts[pasteboard.name] = left.changeCount - (isForAnotherPC ? 0 : 1)
         }
         if !isForAnotherPC { Self.untakenCopies[pasteboard.name] = nil }
@@ -361,7 +363,10 @@ final class ClipboardBridge {
             // the sequence the last bridge saw, the PC answers "unchanged"
             // unless something was copied there since.
             if let name = host.name, let carried = Self.carried[pasteboard.name],
-               carried.host == name, carried.changeCount == pasteboard.changeCount {
+               Self.isSamePC(carried.host, name), carried.changeCount == pasteboard.changeCount {
+                // Its clipboard was looked at then: what it has now that it
+                // did not is a copy made there since.
+                self.adoptsRemoteBaseline = false
                 self.lastRemoteSequence = carried.sequence
                 self.lastSyncedText = carried.text
                 self.lastSyncedRich = carried.rich
@@ -372,6 +377,15 @@ final class ClipboardBridge {
             noteFilesAtBaseline()
         }
         Self.handledChangeCounts[pasteboard.name] = self.lastLocalChangeCount
+    }
+
+    /// Whether two names bridges had for their PC are of the same one: its
+    /// address, which changes as it is found at another, or is written another
+    /// way.
+    private static func isSamePC(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return a == b }
+        return TokenStore.sameHost(a, b)
+            || TokenStore.addresses(pairedLike: a, named: nil).contains { TokenStore.sameHost($0, b) }
     }
 
     /// Files already on the clipboard when this bridge takes it as its
@@ -1127,6 +1141,9 @@ final class ClipboardBridge {
         // copy it is.
         retriedChangeCount = nil
         addressInstead = nil
+        // On its way already. Taken, it is not to go twice, and refused, it
+        // is sent again as it would have been.
+        guard sendingChangeCount != changeCount else { return }
         Log.info("[clipboard] the PC is back; sending it the copy it missed")
         // Seen when it was copied, long settled: only counted as unhandled.
         lastLocalChangeCount = changeCount - 1

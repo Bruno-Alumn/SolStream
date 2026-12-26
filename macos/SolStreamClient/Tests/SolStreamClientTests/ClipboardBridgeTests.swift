@@ -1828,6 +1828,115 @@ final class ClipboardBridgeTests: XCTestCase {
         }
     }
 
+    /// The bridge to a PC by that name, in place of the one there is.
+    private func bridge(to name: String) {
+        bridge.stop()
+        fake.name = name
+        bridge = makeBridge(settleTime: 0)
+        bridge.start(resuming: false)
+    }
+
+    /// Opened again and closed before the copy went, the PC that refused it is
+    /// still the only one it is for.
+    func testARefusedCopyIsStillThatPCsAfterAStreamThatNeverSentIt() {
+        bridgeToANamedPC()
+        let office = fake.name!
+        refuseTwice("for the office")
+        streamHasKeyboard = false
+        bridge(to: office)
+        bridge(to: "home-pc")
+        streamHasKeyboard = true
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 2, "sent to the PC at home")
+        fake.answerRead(text: "at home", sequence: 7)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "for the office")
+    }
+
+    /// What is copied on the other PC meanwhile comes, though between two
+    /// streams: its clipboard was only the baseline the first time.
+    func testACopyOnTheOtherPCBetweenItsStreamsComes() {
+        bridgeToANamedPC()
+        refuseTwice("for the office")
+        bridge(to: "home-pc")
+        bridge.syncNow()
+        fake.answerRead(text: "at home all along", sequence: 7)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "for the office")
+        bridge(to: "home-pc")
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 7)
+        fake.answerRead(text: "copied at home since", sequence: 8)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "copied at home since")
+    }
+
+    /// The PC that refused it, at another of its addresses, is not another PC.
+    func testACopyFollowsItsPCToAnotherAddress() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("solstream-clip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let names = TokenStore.namesDefaults
+        TokenStore.directoryOverride = folder
+        TokenStore.namesDefaults = try XCTUnwrap(
+            UserDefaults(suiteName: folder.appendingPathComponent("names").path))
+        defer {
+            TokenStore.directoryOverride = nil
+            TokenStore.namesDefaults = names
+            try? FileManager.default.removeItem(at: folder)
+        }
+        for (address, name, token) in [("192.0.2.10", "OFFICE", "aa"), ("100.64.0.9", "OFFICE", "aa"),
+                                       ("192.0.2.20", "OFFICE", "bb")] {
+            TokenStore.set(token, for: address)
+            TokenStore.setName(name, for: address)
+        }
+        bridge(to: "192.0.2.10")
+        streamHasKeyboard = true
+        refuseTwice("for the office")
+        // A PC by the same name and with another token is another.
+        bridge(to: "192.0.2.20")
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 2)
+        fake.answerRead(text: "", sequence: 1)
+        settle()
+        bridge(to: "100.64.0.9")
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 3)
+        fake.answerWrite(sequence: 2)
+        settle()
+    }
+
+    /// Back while the copy is on its way to it: taken, it does not go again.
+    func testACopyTakenAsThePCComesBackGoesOnce() {
+        bridgeToANamedPC()
+        copyOnTheMac("once")
+        bridge.syncNow()
+        fake.answerWrite(sequence: nil)
+        settle()
+        bridge.syncNow()
+        bridge.hostCameBack()
+        fake.answerWrite(sequence: 5)
+        settle()
+        bridge(to: "home-pc")
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 2)
+        fake.answerRead(text: "", sequence: 7)
+        settle()
+        // Refused on its way instead, it still gets its other try.
+        bridgeToANamedPC()
+        fake.writes = []
+        refuseTwice("twice")
+        bridge.hostCameBack()
+        bridge.syncNow()
+        bridge.hostCameBack()
+        fake.answerWrite(sequence: nil)
+        settle()
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.count, 4)
+        fake.answerWrite(sequence: 9)
+        settle()
+    }
+
     func testTheCopyOnItsWayIsTheOneLeft() {
         bridgeToANamedPC()
         refuseTwice("first")
