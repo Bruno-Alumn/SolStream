@@ -804,26 +804,28 @@ class Copier:
         self.program.wait()
 
 
+def settled(control):
+    """What is on the clipboard, once its number has stopped moving."""
+    look = lambda: control.ask({"cmd": "clipboard"}, "clipboard")
+    now = look()
+    for _ in range(20):
+        time.sleep(0.1)
+        before, now = now, look()
+        if now["seq"] == before["seq"]:
+            break
+    return now
+
+
 def closed_or_hung(control):
     """The program that copied something is closed, or does not answer."""
     def look(since=None):
         ask = {"cmd": "clipboard"} if since is None else {"cmd": "clipboard", "seq": since}
         return control.ask(ask, "clipboard")
 
-    def settled():
-        """Once the number of the clipboard has stopped moving."""
-        now = look()
-        for _ in range(20):
-            time.sleep(0.1)
-            before, now = now, look()
-            if now["seq"] == before["seq"]:
-                break
-        return now
-
     words = f"copied by a program {time.time()}"
     with Copier() as program:
         program.tell(f"promise {words}")
-        first = settled()
+        first = settled(control)
         check(first.get("text") == words and "left" not in first, "what a program copies is a copy")
         program.tell("close")
         gone = look(first["seq"])
@@ -840,7 +842,7 @@ def closed_or_hung(control):
         check("left" not in look(again["seq"]), "and so are others, whose program was closed at once")
 
     with Copier() as program:
-        before = settled()
+        before = settled(control)
         program.tell("promise never seen")
         program.tell("hang")
         started = time.monotonic()
@@ -849,7 +851,7 @@ def closed_or_hung(control):
         check(took < 3, f"a program that hangs with its copy does not hold the Mac up ({took:.1f} s)")
         check(answer.get("ok") is False, "which is told to ask again")
         program.tell("copy after all")
-        check(settled().get("text") == "after all", "and gets what is copied once it answers")
+        check(settled(control).get("text") == "after all", "and gets what is copied once it answers")
 
 
 class DevMode(ctypes.Structure):
@@ -1350,7 +1352,9 @@ def test(host_exe, address, token, artifacts, target):
 
         def send_picture(meanwhile=None, **more):
             for offset, part in ((0, png[:half]), (half, png[half:])):
-                if offset and meanwhile:
+                if offset and callable(meanwhile):
+                    meanwhile()
+                elif offset and meanwhile:
                     control.ask({"cmd": "clipboard", "text": meanwhile}, "clipboard")
                 answer = control.ask({"cmd": "clipboardImage", "offset": offset, "total": len(png),
                                       "data": base64.b64encode(part).decode(), **more}, "clipboardImage")
@@ -1362,6 +1366,13 @@ def test(host_exe, address, token, artifacts, target):
         check(answer.get("seq") == 0, "and the Mac is told it is not there")
         back = control.ask({"cmd": "clipboard", "seq": 0}, "clipboard")
         check(back.get("text") == newer, "which stays, and is given to the Mac")
+        with Copier() as program:
+            program.tell("promise copied before the picture")
+            settled(control)
+            answer = send_picture(meanwhile=lambda: program.tell("close"))
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(answer.get("seq") and back.get("image") and not back.get("text"),
+              "a program closed meanwhile has copied nothing newer")
         answer = send_picture()
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(answer.get("done") and not back.get("text"),

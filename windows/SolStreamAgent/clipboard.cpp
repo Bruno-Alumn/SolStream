@@ -350,16 +350,24 @@ bool ClipboardOwnerAnswers() {
 namespace {
 std::mutex g_look_mutex;
 ClipboardLook g_look;
+constexpr char kLeft[] = ",\"left\":true";
 
 /// `"left"` when the copy the Mac has already seen is still there, and only the
 /// program that made it is gone. The caller must have the clipboard open.
 std::string ClipboardLeftField(long long since, const std::string& body) {
     std::lock_guard<std::mutex> guard(g_look_mutex);
     return g_look.Left(ClipboardSequence(), since, GetClipboardOwner() != nullptr,
-                       std::hash<std::string>{}(body))
-        ? ",\"left\":true" : "";
+                       std::hash<std::string>{}(body), GetTickCount64())
+        ? kLeft : "";
 }
 }  // namespace
+
+bool ClipboardOnlyLeft(DWORD since, DWORD* number) {
+    *number = ClipboardSequence();
+    // No text can hold it: a quote in one is escaped.
+    return ClipboardGetJson(since).find(kLeft) != std::string::npos
+        && ClipboardSequence() == *number;
+}
 
 std::string ClipboardGetJson(long long since) {
     constexpr char kBusy[] = "{\"type\":\"clipboard\",\"ok\":false,\"message\":\"clipboard busy\"}";
@@ -508,6 +516,10 @@ std::string ClipboardSetJson(const std::string& text, const std::string& html,
 }
 
 std::string ClipboardUnchangedJson() {
+    {
+        std::lock_guard<std::mutex> guard(g_look_mutex);
+        g_look.Same(ClipboardSequence(), GetClipboardOwner() != nullptr, GetTickCount64());
+    }
     return "{\"type\":\"clipboard\",\"ok\":true,\"unchanged\":true,\"seq\":"
          + std::to_string(ClipboardSequence()) + "}";
 }

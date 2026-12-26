@@ -13,6 +13,8 @@ final class ClipboardAnswersTests: XCTestCase {
         var asked: (() -> Void)?
         /// Its number moved last as the program that had copied was closed.
         var left = false
+        /// The picture there cannot be given, as one too big.
+        var unreadable = false
         func closeTheProgram() { seq += 1; left = marks }
         var writes: [String] = [], pulls = 0, marksAsked = 0, busy = 0
         func copy(_ t: String, files: Bool = false) { self.files = files; text = t; png = nil; ours = false; left = false; seq += 3 }
@@ -32,7 +34,7 @@ final class ClipboardAnswersTests: XCTestCase {
                 let s = seq; seq += 1
                 if loses { down = true; loses = false; return done(AgentConnection.answerLost) }
                 done(s)
-            }, readImage: { [unowned self] _, done in pulls += 1; done(png.map { $0 + Data([0]) }) },
+            }, readImage: { [unowned self] _, done in pulls += 1; done(unreadable ? nil : png.map { $0 + Data([0]) }) },
                writeImage: { [unowned self] d, done in
                 writes.append("picture")
                 if down || refuses { return done(nil) }
@@ -42,7 +44,7 @@ final class ClipboardAnswersTests: XCTestCase {
                 done(s)
             }, imageMark: { [unowned self] s, done in
                 marksAsked += 1; asked?()
-                if down || busy > 0 || s != seq { busy -= 1; return done(nil) }
+                if down || unreadable || busy > 0 || s != seq { busy -= 1; return done(nil) }
                 done(png.map { AgentConnection.pictureMark(of: $0 + Data([0])) })
             }, name: "a-pc")
         }
@@ -237,6 +239,33 @@ final class ClipboardAnswersTests: XCTestCase {
             copyThere(); sync(4)
             XCTAssertNotEqual(macText, "secret", "what was copied there since, \(which)")
         } }
+    }
+
+    /// Sync turned off and on again in Settings, with nothing copied meanwhile:
+    /// what the PC has is older than what is copied here from then on.
+    func testWhatThePCHeldAsSyncWasTurnedOffAndOnIsNoNewer() {
+        for picture in [false, true] { for refused in [false, true] {
+            let which = "picture \(picture), refused \(refused)"
+            pc = PC(); pc.marks = true
+            if picture { pc.copyPicture(q) } else { pc.copy("words") }
+            open()
+            bridge.stop(); bridge.forgetHandledCopies(); bridge.start(resuming: true); sync(2)
+            pc.refuses = refused
+            mac("mine", pw: !refused); sync(3)
+            XCTAssertEqual(macText, "mine", "precondition, \(which)")
+            if refused { pc.seq += 1 } else { pc.closeTheProgram() }
+            sync(4)
+            XCTAssertEqual(macText, "mine", which)
+        } }
+    }
+
+    /// A picture that cannot be read, and then another by a program that is
+    /// gone at once: the host cannot tell them apart, and says it is the same.
+    func testAPictureAfterOneThatCannotBeReadComes() {
+        pc.marks = true; pc.copy("words"); open()
+        pc.copyPicture(q); pc.unreadable = true; sync(4)
+        pc.copyPicture(Data([4, 5, 6])); pc.unreadable = false; pc.left = true; sync(4)
+        XCTAssertEqual(board.data(forType: .png), Data([4, 5, 6, 0]))
     }
 
     /// Sync is turned on over a picture on the PC, which refuses the first

@@ -524,6 +524,9 @@ final class ClipboardBridge {
             untakenChangeCount = nil
             noteFilesAtBaseline()
             adoptsRemoteBaseline = true
+            // Asked for in full: what the PC has had all along is to be known
+            // when its number moves with nothing copied.
+            lastRemoteSequence = nil
             lastSyncedText = nil
             lastSyncedImage = nil
             pushedPicture = nil
@@ -982,10 +985,13 @@ final class ClipboardBridge {
         let keepsUntaken = keepsUntaken
         // Not read below, which runs on the connection's queue.
         let markless = markless
+        // One seen since and never read is none to go by: the host says of
+        // any picture that a program has just left that it is the same.
+        let wasThere = pictureAtBaseline != nil && pictureAtBaseline == lastRemoteSequence
         host.read(lastRemoteSequence) { [weak self, host] remote in
             guard hadOne, let remote, keepsUntaken || remote.isLeft, !remote.isUnchanged, remote.hasImage,
                   remote.text.isEmpty, remote.isOurs != true else { return done(remote, false) }
-            guard let mark else { return done(remote, remote.isLeft) }
+            guard let mark else { return done(remote, remote.isLeft && (keepsUntaken || wasThere)) }
             if let markless, markless.sequence == remote.sequence, Date() < markless.until {
                 return done(nil, false)
             }

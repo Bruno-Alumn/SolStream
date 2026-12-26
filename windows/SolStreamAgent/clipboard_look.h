@@ -24,30 +24,48 @@ public:
     /// whether it has an owner.
     ///
     /// Without one it could have been copied again by a program that never
-    /// owns what it copies. That is told only by there having been none before
-    /// either.
-    bool Left(DWORD number, long long since, bool owned, size_t body) {
-        if (seen_ && number == to_) {
-            owned_ = owned_ || owned;
-        } else if (seen_ && owned_ && !owned && body == body_) {
+    /// owns what it copies. That is told by there having been none before
+    /// either, or none for a while. `now` is in milliseconds.
+    bool Left(DWORD number, long long since, bool owned, size_t body, unsigned long long now) {
+        if (seen_ && owned_ && !owned && body == body_ && number != to_
+            && (alone_ == 0 || now - alone_ <= kSteps)) {
             to_ = number;
-        } else {
+        } else if (!seen_ || number != to_) {
             seen_ = true;
-            owned_ = owned;
+            owned_ = false;
             from_ = to_ = number;
             body_ = body;
         }
+        Same(number, owned, now);
         // Counted from the first, as the numbers start again from 0.
         return since >= 0 && static_cast<DWORD>(since) != number
             && static_cast<DWORD>(since) - from_ < to_ - from_;
+    }
+
+    /// Asked by a Mac that has what is there already.
+    void Same(DWORD number, bool owned, unsigned long long now) {
+        if (!seen_ || number != to_) {
+            return;
+        }
+        if (owned) {
+            owned_ = true;
+            alone_ = 0;
+        } else if (alone_ == 0) {
+            alone_ = now;
+        }
     }
 
     /// What is there does not go to the Mac at all.
     void Forget() { seen_ = false; }
 
 private:
+    /// How long the number may go on moving once the owner is gone.
+    static constexpr unsigned long long kSteps = 2000;
+
     bool seen_ = false;
     bool owned_ = false;
+    /// When it was first seen without an owner; 0 while it has one.
+    unsigned long long alone_ = 0;
     DWORD from_ = 0;
     DWORD to_ = 0;
     size_t body_ = 0;

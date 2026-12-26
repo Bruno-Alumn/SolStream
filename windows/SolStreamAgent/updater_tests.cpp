@@ -7168,30 +7168,42 @@ void TestLeftDown() {
 /// again once it is found down, and one that is held is not.
 void TestClipboardLook() {
     ClipboardLook look;
-    CHECK(!look.Left(10, -1, true, 1));   // a program copied it
-    CHECK(!look.Left(10, 10, true, 1));
-    CHECK(look.Left(11, 10, false, 1));   // and was closed
-    CHECK(look.Left(11, 10, false, 1));   // asked again, or by another Mac
-    CHECK(!look.Left(11, -1, false, 1));  // by one that has nothing
-    CHECK(look.Left(13, 11, false, 1));   // it moves in steps
-    CHECK(look.Left(13, 10, false, 1));
-    CHECK(!look.Left(13, 9, false, 1));   // something else was there then
-    CHECK(!look.Left(15, 13, true, 1));   // the same words, copied again
-    CHECK(!look.Left(17, 15, false, 2));  // others, by a program that owns nothing
-    CHECK(!look.Left(19, 17, false, 2));  // which copies them again
-    look.Left(21, 19, true, 3);
-    look.Forget();                        // a password in between
-    CHECK(!look.Left(24, 21, false, 3));
+    CHECK(!look.Left(10, -1, true, 1, 1000));    // a program copied it
+    CHECK(!look.Left(10, 10, true, 1, 1000));
+    CHECK(look.Left(11, 10, false, 1, 9000));    // and was closed
+    CHECK(look.Left(11, 10, false, 1, 9100));    // asked again, or by another Mac
+    CHECK(!look.Left(11, -1, false, 1, 9100));   // by one that has nothing
+    CHECK(look.Left(13, 11, false, 1, 9200));    // it moves in steps
+    CHECK(look.Left(13, 10, false, 1, 9300));
+    CHECK(!look.Left(13, 9, false, 1, 9300));    // something else was there then
+    CHECK(!look.Left(15, 13, true, 1, 9400));    // the same words, copied again
+    CHECK(!look.Left(17, 15, false, 2, 9500));   // others, by a program that owns nothing
+    CHECK(!look.Left(19, 17, false, 2, 9600));   // which copies them again
+    look.Left(21, 19, true, 3, 9700);
+    look.Forget();                               // a password in between
+    CHECK(!look.Left(24, 21, false, 3, 9800));
     // An owner that was not there yet as it was first looked at.
     ClipboardLook late;
-    late.Left(5, -1, false, 1);
-    late.Left(5, 5, true, 1);
-    CHECK(late.Left(6, 5, false, 1));
+    late.Left(5, -1, false, 1, 1000);
+    late.Same(5, true, 1100);
+    CHECK(late.Left(6, 5, false, 1, 1200));
+    // The same words copied again by a program that owns nothing, long after
+    // the first was closed: its number moved with it, or did not.
+    CHECK(!late.Left(8, 6, false, 1, 5000));
+    ClipboardLook eager;
+    eager.Left(5, -1, true, 1, 1000);
+    eager.Same(5, false, 2000);
+    eager.Same(5, false, 3000);
+    CHECK(!eager.Left(7, 5, false, 1, 5000));
+    // Not looked at for long, as while no Mac was here: that may be the owner's.
+    ClipboardLook away;
+    away.Left(5, -1, true, 1, 1000);
+    CHECK(away.Left(6, 5, false, 1, 9000000));
     // The numbers start again.
     ClipboardLook round;
-    round.Left(0xFFFFFFFF, -1, true, 1);
-    CHECK(round.Left(1, 0xFFFFFFFFLL, false, 1));
-    CHECK(!round.Left(1, 0xFFFFFFFELL, false, 1));
+    round.Left(0xFFFFFFFF, -1, true, 1, 1000);
+    CHECK(round.Left(1, 0xFFFFFFFFLL, false, 1, 1100));
+    CHECK(!round.Left(1, 0xFFFFFFFELL, false, 1, 1100));
 }
 
 void TestReleaseDoubts() {

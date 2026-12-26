@@ -561,6 +561,12 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
         Log("[transfer] not enough memory for the Mac's picture");
         return Error("clipboardImage", "not enough memory for that picture");
     }
+    // Nothing was, when the program whose copy was there has only been closed.
+    DWORD left = 0;
+    if (GetClipboardSequenceNumber() == g_incoming_over
+        || !ClipboardOnlyLeft(g_incoming_over, &left)) {
+        left = g_incoming_over;
+    }
     ClipboardLock lock;
     if (!lock.held()) {
         return Error("clipboardImage", "clipboard busy");
@@ -570,7 +576,7 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     // send it again, and with 0, which no clipboard here has for its number,
     // so that it asks for the newer one and knows it for that. A clipboard
     // only emptied, as a password manager does, holds nothing newer.
-    if (GetClipboardSequenceNumber() != g_incoming_over && CountClipboardFormats() > 0) {
+    if (GetClipboardSequenceNumber() != left && CountClipboardFormats() > 0) {
         Log("[transfer] something newer was copied here; not putting the Mac's picture over it");
         return "{\"type\":\"clipboardImage\",\"ok\":true,\"done\":true,\"seq\":0}";
     }
