@@ -321,16 +321,22 @@ final class ClipboardBridge {
         // the PC's is only adopted. With no bridge before it there is nothing
         // to tell an old copy from a new one, and the PC's comes over as it
         // always has.
-        if let left = Self.untakenCopies.removeValue(forKey: pasteboard.name),
-           left.changeCount == pasteboard.changeCount, left.host == host.name {
-            Self.handledChangeCounts[pasteboard.name] = left.changeCount - 1
+        //
+        // One meant for another PC neither goes to this one nor is lost to
+        // it: kept here, and for that PC, until something newer is copied.
+        var isForAnotherPC = false
+        if let left = Self.untakenCopies[pasteboard.name], left.changeCount == pasteboard.changeCount {
+            isForAnotherPC = left.host != host.name
+            Self.handledChangeCounts[pasteboard.name] = left.changeCount - (isForAnotherPC ? 0 : 1)
         }
+        if !isForAnotherPC { Self.untakenCopies[pasteboard.name] = nil }
         if let handled = Self.handledChangeCounts[pasteboard.name],
            handled != pasteboard.changeCount {
             self.lastLocalChangeCount = handled
             self.adoptsRemoteBaseline = true
         } else {
             self.lastLocalChangeCount = pasteboard.changeCount
+            self.adoptsRemoteBaseline = isForAnotherPC
             // Nothing copied here since the last bridge, and the same PC:
             // this one goes on from where that one was. Starting from
             // nothing, its first read was answered in full whether or not
@@ -1087,7 +1093,8 @@ final class ClipboardBridge {
               pasteboard.changeCount == changeCount,
               lastLocalChangeCount == changeCount || addressInstead == changeCount
         else { return }
-        untakenChangeCount = nil
+        // Not taken yet: `untakenChangeCount` stays, for `stop` to say whose
+        // copy it is.
         retriedChangeCount = nil
         addressInstead = nil
         Log.info("[clipboard] the PC is back; sending it the copy it missed")

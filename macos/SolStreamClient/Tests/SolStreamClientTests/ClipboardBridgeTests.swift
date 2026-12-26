@@ -1789,16 +1789,41 @@ final class ClipboardBridgeTests: XCTestCase {
         }
     }
 
-    /// Refused by one PC, a copy is not sent to another.
+    /// Refused by one PC, a copy is not sent to another, nor replaced by what
+    /// that one has: it is still the first one's. Also when it was about to
+    /// go again, after one refusal or once its PC was back.
     func testACopyForOnePCIsNotSentToAnother() {
-        bridgeToANamedPC()
-        refuseTwice("for the office")
-        bridge.stop()
-        fake.name = "home-pc"
-        bridge = makeBridge(settleTime: 0)
-        bridge.start(resuming: false)
-        bridge.syncNow()
-        XCTAssertEqual(fake.writes.count, 2)
+        for (refusals, cameBack) in [(1, false), (2, false), (2, true)] {
+            let text = "for the office \(refusals) \(cameBack)"
+            bridgeToANamedPC()
+            fake.writes = []
+            copyOnTheMac(text)
+            for _ in 0..<refusals {
+                bridge.syncNow()
+                fake.answerWrite(sequence: nil)
+                settle()
+            }
+            if cameBack { bridge.hostCameBack() }
+            bridge.stop()
+            fake.name = "home-pc"
+            bridge = makeBridge(settleTime: 0)
+            bridge.start(resuming: false)
+            bridge.syncNow()
+            XCTAssertEqual(fake.writes.count, refusals, text)
+            fake.answerRead(text: "at home all along", sequence: 7)
+            settle()
+            XCTAssertEqual(pasteboard.string(forType: .string), text)
+            bridge.syncNow()
+            fake.answerRead(text: "", sequence: 7, unchanged: true)
+            settle()
+            bridge.stop()
+            bridgeToANamedPC()
+            bridge.syncNow()
+            XCTAssertEqual(fake.writes, Array(repeating: text, count: refusals + 1))
+            fake.answerWrite(sequence: 9)
+            settle()
+            bridge.stop()
+        }
     }
 
     func testTheCopyOnItsWayIsTheOneLeft() {
