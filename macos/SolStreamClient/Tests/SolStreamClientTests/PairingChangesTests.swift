@@ -1,0 +1,173 @@
+import XCTest
+@testable import SolStreamClient
+@testable import AgentChannel
+
+/// What the Mac keeps of its pairings when a PC or the person changes one: a
+/// token forgotten while connected, a PC paired again, renamed, or answering at
+/// another's address, and a token file that cannot be read.
+final class PairingChangesTests: XCTestCase {
+    private var folder: URL!
+    private let old = "00112233445566778899aabbccddeeff"
+    private let new = "ffeeddccbbaa99887766554433221100"
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("solstream-pairing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        TokenStore.directoryOverride = folder
+        TokenStore.namesDefaults = try XCTUnwrap(
+            UserDefaults(suiteName: folder.appendingPathComponent("names").path))
+        AgentConnection.clientIDDefaultsOverride = try XCTUnwrap(
+            UserDefaults(suiteName: folder.appendingPathComponent("defaults").path))
+    }
+    override func tearDown() {
+        AgentConnection.clientIDDefaultsOverride = nil
+        TokenStore.directoryOverride = nil
+        TokenStore.namesDefaults = .standard
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func pair(_ host: String, _ name: String, _ token: String) {
+        TokenStore.set(token, for: host); TokenStore.setName(name, for: host)
+    }
+    /// What the next launch of the app would read.
+    private func relaunch() { let d = TokenStore.directoryOverride; TokenStore.directoryOverride = d }
+
+    /// "Forget Paired PCs" was undone by the next Wi-Fi blip.
+    func testAPairingForgottenWhileConnectedStaysForgotten() throws {
+        pair("::1", "TEST-PC", old)
+        let lose = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { [old] index, c in
+            _ = c.greetAndAuthenticate(token: old)
+            if index == 0 { _ = lose.wait(timeout: .now() + 10); c.close() }
+            else { Thread.sleep(forTimeInterval: 3) }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port); defer { agent.disconnect() }
+        let first = expectation(description: "first"), second = expectation(description: "second")
+        var n = 0
+        agent.onDisplays = { _ in n += 1; if n == 1 { first.fulfill() } else if n == 2 { second.fulfill() } }
+        agent.connect()
+        wait(for: [first], timeout: 8)
+        TokenStore.removeAll()
+        relaunch()
+        XCTAssertNil(TokenStore.token(for: "::1"))
+        lose.signal()
+        wait(for: [second], timeout: 12)
+        relaunch()
+        XCTAssertNil(TokenStore.token(for: "::1"), "forgotten pairing is back on disk")
+    }
+
+    /// Paired again at one address, a PC is not asked for again at another.
+    func testAPCPairedAgainIsKnownAtItsOtherAddress() throws {
+        pair("::1", "TEST-PC", old)
+        pair("wifi.invalid", "TEST-PC", new)
+        let host = ScriptedHost { [new] _, c in
+            _ = c.greetAndAuthenticate(token: new, refusingFirst: true); Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port); defer { agent.disconnect() }
+        let done = expectation(description: "settled"); done.assertForOverFulfill = false
+        var asked: String?
+        agent.onState = { if case .needsToken(let h, let r) = $0 { asked = "\(h) rejected=\(r)"; done.fulfill() } }
+        agent.onDisplays = { _ in done.fulfill() }
+        agent.connect()
+        wait(for: [done], timeout: 8)
+        XCTAssertNil(asked, "asked although the token is held")
+    }
+
+    /// The token it no longer takes goes everywhere it was kept.
+    func testANewTokenReplacesTheOldOneAtEveryAddress() throws { try repaired(["::1", "wifi.invalid"]) }
+    func testANewTokenReplacesTheOldOne() throws { try repaired(["::1"]) }
+    private func repaired(_ hosts: [String]) throws {
+        hosts.forEach { pair($0, "TEST-PC", old) }
+        let host = ScriptedHost { [new] _, c in
+            _ = c.greetAndAuthenticate(token: new, refusingFirst: true); Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port); defer { agent.disconnect() }
+        let shown = expectation(description: "displays")
+        agent.onState = { [new] in if case .needsToken = $0 { agent.supplyToken(new) } }
+        agent.onDisplays = { _ in shown.fulfill() }
+        agent.connect()
+        wait(for: [shown], timeout: 8)
+        XCTAssertEqual(TokenStore.token(for: "::1"), new)
+        XCTAssertEqual(TokenStore.token(forPCNamed: "TEST-PC"), new, "a new address would ask again")
+    }
+    /// Written over by the next pairing, every token in it was gone.
+    private func loses(_ spoil: (URL) throws -> Void, _ mend: (URL) throws -> Void) throws {
+        pair("desk.invalid", "DESK", old)
+        let file = TokenStore.fileURL
+        try spoil(file)
+        relaunch()
+        TokenStore.set(new, for: "laptop.invalid")
+        try mend(file)
+        relaunch()
+        let kept = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { (try? String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8))?.contains(old) == true }
+        XCTAssertFalse(kept.isEmpty, "no file holds DESK's token any more")
+    }
+    func testATokenFileThatCannotBeReadIsNotLost() throws {
+        try loses({ try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: $0.path) },
+                  { try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: $0.path) })
+        XCTAssertEqual(TokenStore.token(for: "desk.invalid"), old)
+    }
+    func testADamagedTokenFileIsKeptAside() throws {
+        try loses({ u in var d = try Data(contentsOf: u); d.append(0x2c); try d.write(to: u) }, { _ in })
+        XCTAssertEqual(TokenStore.token(for: "laptop.invalid"), new)
+        // It holds tokens too, and goes with them.
+        TokenStore.removeAll()
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { $0.hasPrefix("pairing-tokens") }
+        XCTAssertEqual(left, ["pairing-tokens.json"])
+    }
+
+    /// Asked for again after it was forgotten, the same token is kept.
+    func testATokenTypedAgainAfterForgettingIsKept() throws {
+        pair("::1", "TEST-PC", old)
+        let lose = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { [old] index, c in
+            _ = c.greetAndAuthenticate(token: old, refusingFirst: index == 1)
+            if index == 0 { _ = lose.wait(timeout: .now() + 10); c.close() }
+            else { Thread.sleep(forTimeInterval: 1) }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port); defer { agent.disconnect() }
+        let first = expectation(description: "first"), second = expectation(description: "second")
+        var n = 0
+        agent.onState = { [old] in if case .needsToken = $0 { agent.supplyToken(old) } }
+        agent.onDisplays = { _ in n += 1; if n == 1 { first.fulfill() } else if n == 2 { second.fulfill() } }
+        agent.connect()
+        wait(for: [first], timeout: 8)
+        TokenStore.removeAll()
+        lose.signal()
+        wait(for: [second], timeout: 12)
+        relaunch()
+        XCTAssertEqual(TokenStore.token(for: "::1"), old)
+    }
+
+    /// The address was OFFICE-PC's, and its only pairing.
+    func testTypingAnotherPCsTokenKeepsThePairingThatWasThere() throws {
+        pair("::1", "OFFICE-PC", old)
+        let host = ScriptedHost { [new] _, c in
+            _ = c.greetAndAuthenticate(token: new, refusingFirst: true); Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port); defer { agent.disconnect() }
+        let shown = expectation(description: "displays")
+        agent.onState = { [new] in if case .needsToken = $0 { agent.supplyToken(new) } }
+        agent.onDisplays = { _ in shown.fulfill() }
+        agent.connect()
+        wait(for: [shown], timeout: 8)
+        XCTAssertEqual(TokenStore.token(for: "::1"), new)
+        XCTAssertEqual(TokenStore.token(forPCNamed: "OFFICE-PC"), old, "OFFICE-PC's only pairing is gone")
+    }
+
+    func testARenamedPCIsForgottenAtEveryAddress() {
+        pair("192.0.2.10", "DESKTOP-1A2B", old); pair("192.0.2.11", "DESKTOP-1A2B", old)
+        TokenStore.setName("STUDIO", for: "192.0.2.10")   // the accept after the rename
+        PairingForget.forget(hosts: PairingForget.hosts(address: "192.0.2.10", name: "STUDIO"),
+                             removingLaunchers: false, defaults: UserDefaults(suiteName: folder.appendingPathComponent("p").path)!)
+        XCTAssertFalse(TokenStore.hasToken(for: "192.0.2.11"), "the PC just forgotten is still paired")
+    }
+}

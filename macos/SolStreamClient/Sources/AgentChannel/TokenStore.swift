@@ -160,14 +160,44 @@ public enum TokenStore {
         : .standard
     private static var defaults: UserDefaults { namesDefaults }
 
-    /// Record that `host` is the PC called `name`.
+    /// Record that `host` is the PC called `name`. One that had another name
+    /// and has the same token still was renamed, and is at its other addresses
+    /// too: left under the old name there, it stayed paired at them when it was
+    /// forgotten, and was not looked for at them when it was lost.
     public static func setName(_ name: String, for host: String) {
         lock.lock()
         defer { lock.unlock() }
         var names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
         guard names[host] != name else { return }
+        if let before = names[host], let token = stored(host) {
+            for (other, called) in names
+            where called.caseInsensitiveCompare(before) == .orderedSame && stored(other) == token {
+                names[other] = name
+            }
+        }
         names[host] = name
         defaults.set(names, forKey: namesKey)
+    }
+
+    /// Whether `token` is kept for any PC.
+    static func holds(_ token: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return loaded().values.contains(token)
+    }
+
+    /// The PC called `name` takes `token` now, and `refused` no more: at every
+    /// address that has that one for it. Left there, the PC was asked for again
+    /// at each, and at any address it had next, where two tokens for one name
+    /// are two PCs.
+    static func replace(_ refused: String, with token: String, forPCNamed name: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
+        for (host, called) in names
+        where called.caseInsensitiveCompare(name) == .orderedSame && stored(host) == refused {
+            store(token, for: host)
+        }
     }
 
     /// The token proved at a PC called `name` -- any of its addresses that
@@ -265,6 +295,7 @@ public enum TokenStore {
         defer { lock.unlock() }
         namesDefaults.removeObject(forKey: namesKey)
         save([:])
+        try? FileManager.default.removeItem(at: damagedURL)
         // The test runner's own preferences, under a test: safe to clear.
         for key in UserDefaults.standard.dictionaryRepresentation().keys
         where legacyDefaultsAreOurs && key.hasPrefix(legacyPrefix) {
@@ -335,13 +366,26 @@ public enum TokenStore {
             .appendingPathComponent("pairing-tokens.json")
     }
 
+    /// Where a token file that is damaged is put aside.
+    private static var damagedURL: URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent("pairing-tokens.damaged.json")
+    }
+
     /// Call with `lock` held.
     private static func loaded() -> [String: String] {
         if let tokens { return tokens }
         var read: [String: String] = [:]
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
-            read = decoded
+        if let data = try? Data(contentsOf: fileURL) {
+            if let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+                read = decoded
+            } else {
+                // Written over by the next pairing, there would be nothing
+                // left to put right.
+                Log.error("[agent] the pairing tokens could not be read: the file is damaged. It is "
+                          + "kept as \(damagedURL.lastPathComponent), and each PC has to be paired again")
+                try? FileManager.default.removeItem(at: damagedURL)
+                try? FileManager.default.moveItem(at: fileURL, to: damagedURL)
+            }
         }
         tokens = read
         return read
