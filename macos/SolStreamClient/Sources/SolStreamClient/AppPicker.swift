@@ -333,16 +333,20 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // A launch already under way owns the list — the row is showing its
         // progress and the window it is waiting for is about to appear, which
         // would rebuild the list out from under it. A list with nothing in
-        // it is filled all the same: it took over an open from the one before
-        // it, and was empty until that ended.
-        guard !isBusy || allRows.isEmpty else { return }
+        // it, or not that row, is filled all the same: it took over an open
+        // from the one before it, and the PC may answer it in parts.
+        guard !isBusy || allRows.isEmpty
+                || busyKey.map({ key in !allRows.contains { $0.key == key } }) == true
+        else { return }
         // And nobody asked for this refresh, so it must not move the selection.
         // applyFilter drops it back to the first row, which is right when the
         // person is typing and wrong when something opened Notepad on the PC
         // while they were arrowing down the list.
         let keepKey = tableView.selectedRow >= 0 && tableView.selectedRow < rows.count
             ? rows[tableView.selectedRow].key : nil
-
+        // Nor put one where there was none: an open whose row is not here has
+        // none, and Return after it failed opened the first app there was.
+        let hadNone = keepKey == nil && !rows.isEmpty
         var built: [Row] = windows.map {
             // Only the exception is noted, quietly: an application that draws
             // its own window buttons, which therefore arrive inside the stream.
@@ -383,6 +387,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if let keepKey, let again = rows.firstIndex(where: { $0.key == keepKey }) {
             tableView.selectRowIndexes(IndexSet(integer: again), byExtendingSelection: false)
             if sawSelection { tableView.scrollRowToVisible(again) }
+        } else if hadNone {
+            tableView.deselectAll(nil)
         }
         if isBusy {
             // The row being opened, not the first: that one looked like it,

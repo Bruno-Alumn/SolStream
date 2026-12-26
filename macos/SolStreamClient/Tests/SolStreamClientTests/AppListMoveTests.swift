@@ -330,14 +330,20 @@ final class AppListMoveTests: XCTestCase {
         let list = try XCTUnwrap(app.picker)
         // An empty answer first does not keep the next from filling it.
         list.present(windows: [], apps: [])
-        list.present(windows: [calculator, Self.window], apps: [])
         let table = try XCTUnwrap(table(in: list))
+        // Nor one without it, on which no other row stands in for it.
+        list.present(windows: [calculator], apps: [])
+        XCTAssertEqual(table.selectedRow, -1)
+        list.present(windows: [calculator, Self.window], apps: [])
         XCTAssertEqual(table.numberOfRows, 2)
         XCTAssertEqual(table.selectedRow, 1, "Calculator was marked as opening")
         XCTAssertEqual(list.busyKey, AppPicker.key(of: .running(Self.window)))
         list.clearBusy()
         list.present(windows: [calculator, Self.window], apps: [])
         XCTAssertEqual(table.selectedRow, 1, "Return would open Calculator")
+        table.deselectAll(nil)
+        list.present(windows: [calculator, Self.window], apps: [])
+        XCTAssertEqual(table.selectedRow, -1, "a refresh selected Calculator")
     }
 
     /// An open that failed before the list moved is over on the new one too.

@@ -400,9 +400,9 @@ public final class InputCapture {
     /// The device bits of the two ⌥ keys.
     private static let optionBits = modifierFamilies[2].left | modifierFamilies[2].right
     /// Either key the PC has as Ctrl.
-    private static let shiftBits = modifierFamilies[0].left | modifierFamilies[0].right
     private static let controlOrCommandBits = modifierFamilies[1].left | modifierFamilies[1].right
         | commandBits
+    private static let shiftBits = modifierFamilies[0].left | modifierFamilies[0].right
 
     /// Which modifier keys an event's flags say are down, as device bits.
     ///
@@ -746,27 +746,20 @@ public final class InputCapture {
     /// is composing -- Return to settle, Delete to take back, the arrows to
     /// pick a candidate. What it settles on reaches the PC as text
     /// (`sendText`). Keys that do not type, with nothing being composed, still
-    /// go to the PC as keys: Return, Tab, the arrows, Escape. ⌘ chords never go
-    /// to the input method, and ⌃ and ⌥ ones only while it is composing, when
-    /// they may be its own: ⌃K for katakana, ⌥Return for a Korean word's Hanja.
+    /// go to the PC as keys: Return, Tab, the arrows, Escape. ⌘, ⌃ and ⌥
+    /// chords never go to the input method, not even its own (⌃K for katakana):
+    /// one it has no use for comes back from AppKit as a control character
+    /// typed over the word, or not at all.
     private func routeToInputMethod(_ event: NSEvent) -> Bool {
         if event.type == .keyUp {
             return keysAtInputMethod.remove(event.keyCode) != nil
         }
-        // Not in gaming mode, where letters are controls, nor a letter with ⌥
-        // held, which the PC has as Alt: Alt+F is a menu there, and here an
-        // input method with no use for it would type its symbol.
-        let chord = event.modifierFlags.intersection([.command, .control, .option])
+        // Not in gaming mode, where letters are controls, nor with ⌥ held,
+        // which the PC has as Alt: Alt+F is a menu there, not a letter here.
         guard let hand = inputMethodHandles, Self.pointerMode != .gaming, !isPointerCaptured,
-              !chord.contains(.command),
-              !chord.contains(.option) || !Self.typesCharacters(event),
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               inputMethodIsSelected() else { return false }
         let composing = inputMethodComposing?() ?? false
-        if !chord.isEmpty {
-            guard composing else { return false }
-            // It may type the word under them.
-            liftForText(from: event.modifierFlags)
-        }
         // Space with nothing composed is the Space key, not the input
         // method's full-width space: it pauses a video, it is a game's jump.
         let typesWord = Self.typesCharacters(event) && event.keyCode != 0x31

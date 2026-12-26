@@ -1647,8 +1647,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let target = Self.points(for: achieved.size, scale: scale)
         let current = window.contentView?.bounds.size ?? .zero
         // A point of slack: rounding between points and pixels must not start a
-        // resize war between this window and the host.
-        guard abs(target.width - current.width) > 1 || abs(target.height - current.height) > 1 else {
+        // resize war between this window and the host. Not for a window that is
+        // too small, in which the whole picture is scaled down by that point and
+        // its text blurred: the size it gets here is not sent to the host.
+        func fits(_ target: CGFloat, _ current: CGFloat) -> Bool {
+            (-0.5...1).contains(current - target)
+        }
+        guard !fits(target.width, current.width) || !fits(target.height, current.height) else {
             return
         }
         noteArranged()

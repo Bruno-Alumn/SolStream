@@ -172,7 +172,6 @@ final class InputMethodRoutingTests: XCTestCase {
                                 (NSEvent.ModifierFlags.option.rawValue | 0x20, "a4")] {
             let rig = Rig()
             rig.compose()
-            rig.takes = false
             let flags = NSEvent.ModifierFlags(rawValue: flag)
             rig.key(.keyDown, returnKey, "\r", flags)
             XCTAssertFalse(rig.composing)
@@ -214,26 +213,22 @@ final class InputMethodRoutingTests: XCTestCase {
         XCTAssertEqual(rig.sent, ["text"])
     }
 
-    /// ⌃K while composing Japanese makes katakana: the input method's, and the
-    /// PC sees no Ctrl+K.
-    func testAnInputMethodsOwnShortcutIsItsOwn() {
-        let rig = Rig()
-        rig.compose(korean: false)
-        defer { rig.capture.disableCapture() }
-        let control = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.control.rawValue | 0x1)
-        rig.key(.keyDown, kKey, "k", control)
-        rig.key(.keyUp, kKey, "k", control)
-        let option = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | 0x20)
-        rig.key(.keyDown, returnKey, "\r", option)
-        XCTAssertEqual(rig.toInputMethod, [kKey, returnKey])
-        XCTAssertEqual(rig.sent, [])
-        XCTAssertTrue(rig.composing)
-        // ⌥F is a menu on the PC, and ⌘ is never the input method's.
-        rig.key(.keyDown, 0x03, "ƒ", option)
-        XCTAssertEqual(rig.toInputMethod, [kKey, returnKey])
-        rig.composing = false
-        rig.key(.keyDown, kKey, "k", control)
-        XCTAssertEqual(rig.toInputMethod, [kKey, returnKey], "nothing composed: Ctrl+K")
+    /// ⌃ and ⌥ chords are the PC's, dead keys too: handed to an input method
+    /// that had no use for them, the word was lost and ⌃C came back as Return.
+    func testNoShortcutGoesToTheInputMethodWhileComposing() {
+        for (code, characters, flags) in [
+            (UInt16(0x08), "\u{3}", NSEvent.ModifierFlags.control.rawValue | 0x1),
+            (0x24, "\r", NSEvent.ModifierFlags.option.rawValue | 0x20),
+            (0x0E, "", NSEvent.ModifierFlags.option.rawValue | 0x20),
+        ] {
+            let rig = Rig()
+            rig.compose(korean: false)
+            rig.key(.keyDown, code, characters, NSEvent.ModifierFlags(rawValue: flags))
+            XCTAssertEqual(rig.toInputMethod, [])
+            XCTAssertEqual(rig.sent.first, "text")
+            XCTAssertEqual(rig.sent.count, 3, "the shortcut was lost: \(rig.sent)")
+            rig.capture.disableCapture()
+        }
     }
 
     /// Ctrl let go of for the word with Shift held is no Ctrl+Shift alone,

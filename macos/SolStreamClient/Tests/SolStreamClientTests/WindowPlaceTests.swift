@@ -212,6 +212,17 @@ final class StreamWindowPlaceTests: XCTestCase {
         settle()
     }
 
+    /// A point too large is left; a point too small would blur the picture.
+    func testAWindowAPointTooSmallGrowsToItsPicture() {
+        restore()
+        fit(width: 700, height: 500)
+        let content = { self.window.window?.contentView?.bounds.size }
+        fit(width: 699, height: 499)
+        XCTAssertEqual(content(), CGSize(width: 700, height: 500))
+        fit(width: 701, height: 500)
+        XCTAssertEqual(content(), CGSize(width: 701, height: 500))
+    }
+
     func testItOpensWhereItWasPut() {
         restore()
         XCTAssertEqual(CGPoint(x: frame.minX, y: frame.maxY), kept.corner)
