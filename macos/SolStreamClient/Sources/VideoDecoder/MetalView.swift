@@ -4,6 +4,7 @@ import MediaSession
 import Metal
 import CoreVideo
 import QuartzCore
+import SolStreamLogging
 
 /// A CAMetalLayer-backed view that presents decoded frames and hosts the
 /// connection status overlay.
@@ -69,6 +70,8 @@ public final class MetalView: NSView {
     /// A drawable waited for longer than this, for a window nobody sees, is a
     /// main thread held up for nothing.
     private static let patienceCovered: TimeInterval = 0.2
+    /// A picture that could not be read was logged, which is done once.
+    private var saidUndrawable = false
     /// When the texture cache was last flushed; see `present`.
     private var lastFlush = Date.distantPast
 
@@ -82,7 +85,7 @@ public final class MetalView: NSView {
     public override init(frame frameRect: NSRect) {
         guard let renderer = PictureRenderer.shared,
               let queue = renderer.device.makeCommandQueue() else {
-            fatalError("Metal is not supported on this system")
+            fatalError("Metal cannot draw pictures on this system; the log says why")
         }
         let device = renderer.device
         self.renderer = renderer
@@ -578,8 +581,15 @@ public final class MetalView: NSView {
             metalLayer.drawableSize = size
         }
 
-        guard let planes = renderer.planes(of: pixelBuffer, cache: textureCache),
-              let drawable = metalLayer.nextDrawable(),
+        guard let planes = renderer.planes(of: pixelBuffer, cache: textureCache) else {
+            if !saidUndrawable {
+                saidUndrawable = true
+                Log.error("[video] cannot draw a \(frameWidth)x\(frameHeight) picture of format "
+                          + "\(CVPixelBufferGetPixelFormatType(pixelBuffer))")
+            }
+            return
+        }
+        guard let drawable = metalLayer.nextDrawable(),
               let commandBuffer = commandQueue.makeCommandBuffer(),
               renderer.draw(planes, from: (Int(crop.minX), Int(crop.minY)), into: drawable.texture,
                             with: commandBuffer)

@@ -10,7 +10,9 @@ import SolStreamLogging
 /// The decoder used to be asked for BGRA. VideoToolbox then converts every
 /// picture itself, once it is decoded, into a second one of 2.7 times the
 /// size, and the view copied that into a drawable. The conversion is done
-/// here instead, in place of the copy, by the same rules: `YCbCr`.
+/// here instead, in place of the copy, by the same rules: `YCbCr`, and each
+/// colour sample taken to be at the top left of the four pixels sharing it.
+/// That is where VideoToolbox has it whatever the stream says.
 ///
 /// One for the whole app, which is what it costs to build: the shaders are
 /// compiled when the first view is made. SwiftPM leaves a .metal file alone,
@@ -21,13 +23,19 @@ final class PictureRenderer {
     private let packed: MTLRenderPipelineState
 
     static let shared: PictureRenderer? = {
-        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
-        do {
-            return try PictureRenderer(device: device)
-        } catch {
-            Log.error("[video] could not build the picture shaders: \(error)")
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            Log.error("[video] this Mac has no Metal device")
             return nil
         }
+        // Twice: the compiler is a process of its own, and may be interrupted.
+        for _ in 0..<2 {
+            do {
+                return try PictureRenderer(device: device)
+            } catch {
+                Log.error("[video] could not build the picture shaders: \(error)")
+            }
+        }
+        return nil
     }()
 
     init(device: MTLDevice) throws {
@@ -113,13 +121,11 @@ final class PictureRenderer {
     private struct Uniforms {
         let toRGB: simd_float3x3
         let zero: SIMD3<Float>
-        let chromaSite: SIMD2<Float>
         let origin: SIMD2<UInt32>
 
         init(colour: YCbCr, origin: (x: Int, y: Int)) {
             toRGB = colour.toRGB
             zero = colour.zero
-            chromaSite = colour.chromaSite
             self.origin = SIMD2(UInt32(origin.x), UInt32(origin.y))
         }
     }
@@ -131,7 +137,6 @@ final class PictureRenderer {
     struct Uniforms {
         float3x3 toRGB;
         float3 zero;
-        float2 chromaSite;
         uint2 origin;
     };
 
@@ -147,7 +152,7 @@ final class PictureRenderer {
         constexpr sampler between(coord::pixel, address::clamp_to_edge, filter::linear);
         uint2 pixel = uint2(at.xy) + u.origin;
         float y = luma.read(pixel).r;
-        float2 c = chroma.sample(between, (float2(pixel) + 0.5) / 2 + u.chromaSite).rg;
+        float2 c = chroma.sample(between, float2(pixel) / 2 + 0.5).rg;
         return float4(saturate(u.toRGB * (float3(y, c) - u.zero)), 1);
     }
 
@@ -166,16 +171,12 @@ struct YCbCr: Equatable {
     let toRGB: simd_float3x3
     /// Black, and no colour, as the texture reads them.
     let zero: SIMD3<Float>
-    /// Where a pixel's colour is, measured in chroma pixels from where it
-    /// would be if each was taken in the middle of the four pixels sharing it.
-    /// Usually it is taken at the left two, so that is a quarter further on.
-    let chromaSite: SIMD2<Float>
 
     /// - Parameters:
     ///   - red: how much of luma is red, `Kr`, and `blue` blue, `Kb`.
     ///   - fullRange: 0 to 255, rather than 16 to 235 for luma and 16 to 240
     ///     for the differences.
-    init(red: Double, blue: Double, fullRange: Bool, chromaSite: SIMD2<Float> = [0.25, 0]) {
+    init(red: Double, blue: Double, fullRange: Bool) {
         let green = 1 - red - blue
         let luma = fullRange ? 1 : 255.0 / 219, chroma = fullRange ? 1 : 255.0 / 224
         let cr = 2 * (1 - red) * chroma, cb = 2 * (1 - blue) * chroma
@@ -184,7 +185,6 @@ struct YCbCr: Equatable {
             SIMD3(0, Float(-cb * blue / green), Float(cb)),
             SIMD3(Float(cr), Float(-cr * red / green), 0))
         zero = SIMD3(fullRange ? 0 : 16.0 / 255, 128.0 / 255, 128.0 / 255)
-        self.chromaSite = chromaSite
     }
 
     /// What the PC sends: see `Encoder::Impl` on the host.
@@ -203,16 +203,8 @@ struct YCbCr: Equatable {
         case kCVImageBufferYCbCrMatrix_ITU_R_2020: weights = (0.2627, 0.0593)
         default: weights = (0.2126, 0.0722)
         }
-        let site: SIMD2<Float>
-        switch says(kCVImageBufferChromaLocationTopFieldKey) {
-        case kCVImageBufferChromaLocation_Center: site = [0, 0]
-        case kCVImageBufferChromaLocation_TopLeft: site = [0.25, 0.25]
-        case kCVImageBufferChromaLocation_Top: site = [0, 0.25]
-        default: site = [0.25, 0]
-        }
         self.init(red: weights.0, blue: weights.1,
                   fullRange: CVPixelBufferGetPixelFormatType(picture)
-                      == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-                  chromaSite: site)
+                      == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
     }
 }

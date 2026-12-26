@@ -19,6 +19,7 @@ final class PictureRendererTests: XCTestCase {
     func testItMakesTheRGBVideoToolboxMakes() throws {
         for (format, matrix) in [(video, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
                                  (video, kCVImageBufferYCbCrMatrix_ITU_R_601_4),
+                                 (video, kCVImageBufferYCbCrMatrix_ITU_R_2020),
                                  (full, kCVImageBufferYCbCrMatrix_ITU_R_709_2)] {
             let picture = try planar(192, 128, format, matrix: matrix) { x, y in
                 // Colour that varies slowly, with an edge down the middle.
@@ -29,6 +30,22 @@ final class PictureRendererTests: XCTestCase {
             let (worst, mean) = difference(try draw(picture), reference)
             XCTAssertLessThanOrEqual(worst, 3, "\(format) \(matrix)")
             XCTAssertLessThan(mean, 0.8, "\(format) \(matrix)")
+        }
+    }
+
+    /// Where a colour starts and ends, as in coloured text: at the pixel where
+    /// VideoToolbox has it, across and down, wherever the stream says its
+    /// colour was taken.
+    func testASharpColourStaysWhereVideoToolboxHasIt() throws {
+        for site in [kCVImageBufferChromaLocation_Left, kCVImageBufferChromaLocation_Center,
+                     kCVImageBufferChromaLocation_TopLeft, nil] {
+            for down in [false, true] {
+                let picture = try planar(96, 96, video, site: site) { x, y in
+                    (120, 128, (down ? y : x) / 6 % 2 == 0 ? 90 : 170)
+                }
+                let (worst, _) = difference(try draw(picture), try videoToolboxRGB(picture))
+                XCTAssertLessThanOrEqual(worst, 3, "\(site as Any), \(down ? "down" : "across")")
+            }
         }
     }
 
@@ -198,6 +215,7 @@ final class PictureRendererTests: XCTestCase {
     /// four pixels is taken for them all.
     private func planar(_ width: Int, _ height: Int, _ format: OSType,
                         matrix: CFString? = kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                        site: CFString? = kCVImageBufferChromaLocation_Left,
                         _ colour: (Int, Int) -> (Int, Int, Int)) throws -> CVPixelBuffer {
         let picture = try buffer(width, height, format)
         CVPixelBufferLockBaseAddress(picture, [])
@@ -218,8 +236,10 @@ final class PictureRendererTests: XCTestCase {
         CVPixelBufferUnlockBaseAddress(picture, [])
         if let matrix {
             CVBufferSetAttachment(picture, kCVImageBufferYCbCrMatrixKey, matrix, .shouldPropagate)
-            CVBufferSetAttachment(picture, kCVImageBufferChromaLocationTopFieldKey,
-                                  kCVImageBufferChromaLocation_Left, .shouldPropagate)
+        }
+        if let site {
+            CVBufferSetAttachment(picture, kCVImageBufferChromaLocationTopFieldKey, site,
+                                  .shouldPropagate)
         }
         return picture
     }
