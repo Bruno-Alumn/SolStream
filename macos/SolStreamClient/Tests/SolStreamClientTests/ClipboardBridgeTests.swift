@@ -18,7 +18,7 @@ final class ClipboardBridgeTests: XCTestCase {
         var imageWrites: [Data] = []
         /// Which PC it is; with none, a bridge passes nothing to the next.
         var name: String?
-        private var pendingReads: [(AgentConnection.RemoteClipboard?) -> Void] = []
+        private(set) var pendingReads: [(AgentConnection.RemoteClipboard?) -> Void] = []
         private var pendingWrites: [(Int?) -> Void] = []
         private var pendingImageReads: [(Data?) -> Void] = []
         private var pendingImageWrites: [(Int?) -> Void] = []
@@ -1755,7 +1755,7 @@ final class ClipboardBridgeTests: XCTestCase {
             settle()
         }
         nextBridge()
-        bridge.syncNow()
+        syncNowWithNothingNewer()
         XCTAssertEqual(fake.writes, Array(repeating: "made while away", count: 3))
         XCTAssertEqual(pasteboard.string(forType: .string), "made while away")
     }
@@ -1780,6 +1780,15 @@ final class ClipboardBridgeTests: XCTestCase {
             settle()
             bridge.stop()
         }
+    }
+
+    /// A copy a PC missed waits for word of whether anything was copied there
+    /// since; nothing was.
+    private func syncNowWithNothingNewer() {
+        bridge.syncNow()
+        guard !fake.pendingReads.isEmpty else { return }
+        fake.answerRead(text: "", sequence: fake.reads.last.flatMap { $0 } ?? 0, unchanged: true)
+        settle()
     }
 
     private func refuseTwice(_ text: String) {
@@ -1820,7 +1829,7 @@ final class ClipboardBridgeTests: XCTestCase {
             settle()
             bridge.stop()
             bridgeToANamedPC()
-            bridge.syncNow()
+            syncNowWithNothingNewer()
             XCTAssertEqual(fake.writes, Array(repeating: text, count: refusals + 1))
             fake.answerWrite(sequence: 9)
             settle()
@@ -1927,7 +1936,7 @@ final class ClipboardBridgeTests: XCTestCase {
         fake.writes = []
         refuseTwice("twice")
         bridge.hostCameBack()
-        bridge.syncNow()
+        syncNowWithNothingNewer()
         bridge.hostCameBack()
         fake.answerWrite(sequence: nil)
         settle()
