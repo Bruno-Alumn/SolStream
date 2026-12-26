@@ -64,7 +64,7 @@ struct OutputRest: Equatable {
     }
 }
 
-/// Whether an output started after a rest came to life, told by whether the
+/// Whether an output just started came to life, told by whether the
 /// device has asked for anything since.
 ///
 /// Pure, as `OutputRest` is.

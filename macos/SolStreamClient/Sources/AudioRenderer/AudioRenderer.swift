@@ -11,7 +11,7 @@ import SolStreamLogging
 /// Packets arrive from the stream connection, are decoded if they need to be,
 /// and are queued in a ring buffer for the AudioUnit's render callback.
 public final class AudioRenderer {
-    private var audioUnit: AudioUnit?
+    private(set) var audioUnit: AudioUnit?
     /// Whether the unit is playing, and whether `stop()` has been called;
     /// written by the main thread's stop() and the receive thread's retry,
     /// read by both.
@@ -166,8 +166,8 @@ public final class AudioRenderer {
 
     private let wake = OSAllocatedUnfairLock(initialState: OutputWake())
 
-    /// Whether the output was started again and never came to ask for
-    /// anything: CoreAudio's server went while the unit was stopped. `stalled`
+    /// Whether the output was started and never came to ask for anything:
+    /// CoreAudio's server or the device went as it was. `stalled`
     /// waits for a first read, which would be for ever.
     private func neverWoke() -> Bool {
         let asked = ringBuffer.wasAsked
@@ -329,13 +329,20 @@ public final class AudioRenderer {
         guard tick - lastAttempt >= 2_000_000_000 else { return false }
         lastAttempt = tick
         // Packets meanwhile are dropped, as they were while it was not running.
-        retryQueue.async { [self] in
-            guard !state.withLock({ $0.stopped }) else { return }
-            tearDownUnit()
-            setupAudio()
-            if isRunning { Log.info("[audio] sound started on a later try") }
-        }
+        retryQueue.async { [self] in rebuild() }
         return false
+    }
+
+    /// One try at starting a failed output again. On `retryQueue`.
+    ///
+    /// Not once it runs: a device slow to start -- a headset, an AirPlay
+    /// speaker -- holds the first try up while packets ask for more of them,
+    /// and each of those then took down the output that had just started.
+    func rebuild() {
+        guard !state.withLock({ $0.stopped || $0.running }) else { return }
+        tearDownUnit()
+        setupAudio()
+        if isRunning { Log.info("[audio] sound started on a later try") }
     }
 
     // MARK: - Whether anything can be heard
@@ -499,6 +506,10 @@ public final class AudioRenderer {
         rest.withLock {
             $0 = OutputRest(startedAt: DispatchTime.now().uptimeNanoseconds, allowed: $0.isAllowed)
         }
+        // Told it started is not yet started: with the device or CoreAudio's
+        // server going at that moment nothing was ever asked for, and the
+        // sound stayed off for the session. See `neverWoke`.
+        wake.withLock { $0.started(asked: true, at: DispatchTime.now().uptimeNanoseconds) }
         state.withLock { if !$0.stopped { $0.running = true } }
         failureLock.withLock { $0 = nil }
         Log.info("[audio] output unit running at 48 kHz, 16-bit stereo")

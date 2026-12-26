@@ -41,24 +41,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The display stays on while a stream is open; see StayAwake.
     private let stayAwake = StayAwake()
     private var connectWindow: ConnectWindow?
-    private var agent: AgentConnection?
+    var agent: AgentConnection?
     /// Files sent from the PC with Send to Mac; one per connection.
     private var fileReceiver: FileReceiver?
     /// The stream window showing files from the PC coming in, until the last
     /// report.
     private weak var receivingWindow: AppWindow?
     private var session: StreamSession?
-    private var appWindows: [AppWindow] = []
+    var appWindows: [AppWindow] = []
     private(set) var picker: AppPicker?
     private var clipboard: ClipboardBridge?
 
     /// What the running stream was opened with, so a lost one can be opened
     /// again without going back through the picker. See `recoverMedia`.
-    private var mediaRequest: AgentConnection.MediaRequest?
-    private var streamConfig: StreamConfig?
-    private var streamDisplay: RemoteDisplay?
+    var mediaRequest: AgentConnection.MediaRequest?
+    var streamConfig: StreamConfig?
+    var streamDisplay: RemoteDisplay?
     private(set) var streamHost: String?
-    private var recoveringMedia = false
+    private(set) var recoveringMedia = false
     private var mediaRecoveryAttempts = 0
     /// When the stream was last restarted to recover it, newest last. The
     /// attempts above count from zero again at each first picture, so a PC
@@ -2862,9 +2862,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   lost, or failed -- rather than a retry, a reconnect or a wake: only
     ///   those are what `restartLimit` counts, so a few Wi-Fi blips or lid
     ///   closes never add up to giving up.
-    private func recoverMedia(host: String, agent: AgentConnection,
-                              status: (title: String, detail: String)? = nil,
-                              countsTowardLimit: Bool = false) {
+    func recoverMedia(host: String, agent: AgentConnection,
+                      status: (title: String, detail: String)? = nil,
+                      countsTowardLimit: Bool = false) {
         // Every caller is a handler the session or the agent delivers on main.
         dispatchPrecondition(condition: .onQueue(.main))
         // Where the PC is now: a caller may have been waiting since before it
@@ -2931,7 +2931,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         Task { @MainActor [weak self, weak agent] in
-            guard let self, let agent else { return }
+            guard let self else { return }
+            guard let agent else {
+                // The PC was left as the stream was being stopped. Not said,
+                // no later stream was ever restarted: each found this one
+                // still under way.
+                self.recoveringMedia = false
+                return
+            }
             let media = agent.isConnected ? await agent.openMediaSession(request) : nil
             self.recoveringMedia = false
             // The windows may all have closed during the wait -- Back to Apps
@@ -4297,7 +4304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Off this PC, from whatever was showing, with nothing put up instead.
-    private func leaveHost() {
+    func leaveHost() {
         // Detach the close callbacks first. A window's onClose is delivered on the
         // NEXT main-loop turn — deliberately, so it cannot deallocate the window
         // inside its own delegate method — and it routes back to the picker. Left

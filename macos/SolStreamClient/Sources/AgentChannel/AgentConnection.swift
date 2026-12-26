@@ -1578,26 +1578,48 @@ public final class AgentConnection {
     /// the host is wanted and away, and ended by a socket that is up.
     ///
     /// - Parameter lost: the path is known to have gone, so a network there
-    ///   now is one that came back. Otherwise it has to be seen to go first:
-    ///   a watch says what there is as it starts, and every failure of a PC
-    ///   that is merely off would call its own backoff off.
+    ///   now is one that came back. Otherwise it has to be seen to go or to
+    ///   change first: a watch says what there is as it starts, and every
+    ///   failure of a PC that is merely off would call its own backoff off.
     private func reconnectWhenThePathReturns(lost: Bool) {
         if !lost, stopPathWatch != nil { return }
         stopPathWatch?()
         pathWatches += 1
         let watch = pathWatches
-        var wasLost = lost
+        var wasLost = lost, isFirst = true, changes = 0
         stopPathWatch = watchPath(queue) { [weak self] satisfied in
             guard let self, self.stopPathWatch != nil, self.pathWatches == watch else { return }
+            changes += 1
             guard satisfied else { return wasLost = true }
-            guard wasLost else { return }
-            wasLost = false
-            guard self.wantsConnection, self.connection == nil, self.reconnectPending else { return }
-            Log.info("[agent] the network is back; trying \(self.host) now")
-            self.reconnectGeneration += 1
-            self.reconnectPending = false
-            self.openConnection()
+            let saysWhatThereIs = isFirst && !wasLost
+            isFirst = false
+            if wasLost {
+                wasLost = false
+                self.tryNow("the network is back")
+            } else if !saysWhatThereIs {
+                // There all along but another one now: Ethernet plugged in, a
+                // VPN up, another Wi-Fi. Those come as several changes at
+                // once, of which the first may not reach the PC yet.
+                let change = changes
+                self.queue.asyncAfter(deadline: .now() + self.networkSettles) { [weak self] in
+                    guard let self, self.stopPathWatch != nil, self.pathWatches == watch,
+                          changes == change else { return }
+                    self.tryNow("the network changed")
+                }
+            }
         }
+    }
+
+    /// How long a changed network is left before it is tried.
+    var networkSettles: TimeInterval = 1
+
+    /// The next try to reconnect now, if one is being waited for.
+    private func tryNow(_ why: String) {
+        guard wantsConnection, connection == nil, reconnectPending else { return }
+        Log.info("[agent] \(why); trying \(host) now")
+        reconnectGeneration += 1
+        reconnectPending = false
+        openConnection()
     }
 
     private func endPathWatch() {
