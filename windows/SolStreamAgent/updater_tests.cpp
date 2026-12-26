@@ -54,8 +54,10 @@
 #include "foreground.h"
 #include "full_screen.h"
 #include "own_size.h"
+#include "held_place.h"
 #include "host_theme.h"
 #include "media/audio_reopen.h"
+#include "media/conversion_failures.h"
 #include "media/audio_source.h"
 #include "media/audio_downmix.h"
 #include "media/resampler.h"
@@ -3133,6 +3135,52 @@ void TestSoundDeviceAbsence() {
     for (uint64_t at = 0; at < 10 * kNoDeviceMs; at += 1000) {
         CHECK(!switching.Looked(at % 3000 == 0, at));
     }
+}
+
+/// An app that has the output to itself is not a PC without one: the open fails
+/// for as long as it plays.
+void TestSoundDeviceTaken() {
+    using media::DeviceAbsence;
+    using media::kNoDeviceMs;
+    using media::OutputDeviceThere;
+
+    const auto told = [](HRESULT opened, bool there) {
+        DeviceAbsence absence;
+        bool missing = false;
+        for (uint64_t at = 0; at <= 2 * kNoDeviceMs; at += 500) {
+            missing = absence.Looked(OutputDeviceThere(opened, [&] { return there; }), at);
+        }
+        return missing;
+    };
+    CHECK(!told(AUDCLNT_E_DEVICE_IN_USE, true));
+    CHECK(told(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), false));
+    // One that opened is there, and not looked for.
+    int looks = 0;
+    CHECK(OutputDeviceThere(S_OK, [&] { ++looks; return false; }) && looks == 0);
+}
+
+/// Pictures that will not convert, one after another, are the encoder's
+/// failure, said once; now and then one is not.
+void TestConversionFailures() {
+    using media::ConversionFailures;
+    using media::kUnconvertedFrames;
+
+    const auto failures = [](ConversionFailures& run, int frames) {
+        int said = 0;
+        for (int i = 0; i < frames; ++i) {
+            said += run.Failed() ? 1 : 0;
+        }
+        return said;
+    };
+    ConversionFailures run;
+    CHECK(failures(run, kUnconvertedFrames - 1) == 0);
+    run.Worked();
+    CHECK(failures(run, kUnconvertedFrames - 1) == 0);
+    CHECK(run.Failed());
+    CHECK(failures(run, 1000) == 0);
+    // Rebuilt, and no better.
+    run.Worked();
+    CHECK(failures(run, 1000) == 1);
 }
 
 /// The report to the Mac, byte for byte: every Mac released reads the
@@ -7040,8 +7088,31 @@ void TestOcclusion() {
     CHECK(said(fresh, nullptr, 50) == 0 && said(fresh, nullptr, 50) == 0);
 }
 
-/// A window that takes the keyboard is said once it has kept it, taken back at
-/// once, and said again to a Mac that has just connected.
+/// A window is held where it is, unless that is no place to hold it at; and one
+/// that does not answer goes where the Mac asked only if it is held nowhere yet,
+/// or its display has moved away from under it.
+void TestHeldPlace() {
+    CHECK(!HoldsWherePlaced(true, false, false, false));
+    CHECK(HoldsWherePlaced(true, true, false, false));
+    CHECK(HoldsWherePlaced(true, false, true, false));
+    CHECK(HoldsWherePlaced(true, false, false, true));
+    // Never placed: there is only where it is.
+    CHECK(!HoldsWherePlaced(false, true, true, true));
+
+    using enum UnansweredPlace;
+    CHECK(WhenUnanswered(false, false, false, false) == Owed);
+    CHECK(WhenUnanswered(false, false, false, true) == Owed);
+    CHECK(WhenUnanswered(false, false, true, true) == Stays);
+    CHECK(WhenUnanswered(false, false, true, false) == Owed);
+    // One that answers is placed, and one of one size is only moved.
+    for (const bool held : {false, true}) {
+        for (const bool there : {false, true}) {
+            CHECK(WhenUnanswered(true, false, held, there) == Nothing);
+            CHECK(WhenUnanswered(false, true, held, there) == Nothing);
+        }
+    }
+}
+
 /// What a crash left held is let go of, and nothing else is touched.
 void TestLeftDown() {
     CHECK(LetGoOfLeftDown([](int) { return false; }).empty());
@@ -7064,6 +7135,8 @@ void TestLeftDown() {
     }
 }
 
+/// A window that takes the keyboard is said once it has kept it, taken back at
+/// once, and said again to a Mac that has just connected.
 void TestKeyboardHolder() {
     const HWND thief = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x100));
     const HWND other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x200));
@@ -7435,6 +7508,8 @@ int wmain(int argc, wchar_t** argv) {
     TestSoundReopener();
     TestSoundDefaultDevice();
     TestSoundDeviceAbsence();
+    TestSoundDeviceTaken();
+    TestConversionFailures();
     TestHostStat();
     TestSilentClient();
     TestLostModifiers();
@@ -7491,6 +7566,7 @@ int wmain(int argc, wchar_t** argv) {
     TestFullScreen();
     TestOcclusion();
     TestKeyboardHolder();
+    TestHeldPlace();
     TestLeftDown();
     TestResampler();
     TestAudioTree();

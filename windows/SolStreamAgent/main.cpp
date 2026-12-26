@@ -77,6 +77,7 @@
 #include "foreground.h"
 #include "full_screen.h"
 #include "own_size.h"
+#include "held_place.h"
 #include "keyboard_holder.h"
 #include "left_down.h"
 #include "mouse_fence.h"
@@ -5017,12 +5018,11 @@ bool LockWindow(HWND window) {
     // Firefox at 16,3 on the real monitor while the Mac streamed an empty
     // virtual display: the watcher kept it there and every later `place` lost
     // to it. A `place` has already said where it belongs; the watcher puts it
-    // there on its next pass.
+    // there on its next pass. See HoldsWherePlaced for when else.
     const RECT& placed = g_locks[slot].desired;
-    // Nor where it is while a `place` it did not answer is still owed, or
-    // while it is minimised, which is a place off every display.
     const bool has_place = placed.right > placed.left && placed.bottom > placed.top;
-    if (!((was_zoomed || g_locks[slot].place_owed || IsIconic(window)) && has_place)) {
+    if (!solstream::HoldsWherePlaced(has_place, was_zoomed, g_locks[slot].place_owed,
+                                     IsIconic(window) != FALSE)) {
         g_locks[slot].desired = ClientAreaInScreen(window);
     }
     g_locks[slot].removed_style |= removing;
@@ -6610,15 +6610,14 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // One held somewhere already stays held there. The Mac is told it was
         // not moved, and goes on showing that part of the display: moved later
         // by the watcher, it was cut off there until the Mac placed it again.
-        // Not where the display has moved away from under it, though, as when
-        // a monitor beside it is turned off: nothing would be shown at all.
         const bool answers = AnswersWithin(window, kCommandAnswerMs);
-        const bool stays = was_held
-            && IsOnTheDisplayOf(held, RECT{(LONG) x, (LONG) y, (LONG) (x + w), (LONG) (y + h)});
+        const solstream::UnansweredPlace unanswered = solstream::WhenUnanswered(
+            answers, fixed_size, was_held,
+            IsOnTheDisplayOf(held, RECT{(LONG) x, (LONG) y, (LONG) (x + w), (LONG) (y + h)}));
         EnterCriticalSection(&g_lock_cs);
         if (g_locks[slot].window == window) {
-            g_locks[slot].place_owed = !answers && !fixed_size && !stays;
-            if (!answers && !fixed_size && stays) {
+            g_locks[slot].place_owed = unanswered == solstream::UnansweredPlace::Owed;
+            if (unanswered == solstream::UnansweredPlace::Stays) {
                 g_locks[slot].desired = held;
             }
         }

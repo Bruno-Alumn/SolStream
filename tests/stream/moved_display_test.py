@@ -21,7 +21,7 @@ import tempfile
 import time
 
 from smt1 import CONTROL_PORT, Failed, check
-from stream_test import (TARGET_COLOUR, Control, DevMode, Stream, close_to, pixel, save_png,
+from stream_test import (CSC, TARGET_COLOUR, Control, DevMode, Stream, close_to, pixel, save_png,
                          target_window)
 
 DM_POSITION, CDS_UPDATEREGISTRY, CDS_NORESET = 0x20, 0x1, 0x10000000
@@ -139,6 +139,81 @@ def enlarged(control, address, window, artifacts):
         control.ask({"cmd": "media", "op": "stop"}, "media")
 
 
+# An app that stops answering for as long as the file it is given is there.
+HANGS = """
+using System; using System.Drawing; using System.IO; using System.Threading; using System.Windows.Forms;
+class Hangs : Form {
+    [STAThread] static void Main(string[] args) {
+        var game = new Hangs { Text = "A Game", ClientSize = new Size(500, 300) };
+        var timer = new System.Windows.Forms.Timer { Interval = 50 };
+        timer.Tick += (s, e) => { while (File.Exists(args[0])) Thread.Sleep(50); };
+        game.Shown += (s, e) => timer.Start();
+        Application.Run(game);
+    }
+}
+"""
+
+
+def left_behind(control, first, below, artifacts):
+    """The display moves away from under a window that is held on it and does not
+    answer: it follows once it does. Asked for elsewhere on the same display, it
+    stays where the Mac was last told it is."""
+    source, program, hang = (artifacts / name for name in ("hangs.cs", "Hangs.exe", "hang"))
+    source.write_text(HANGS)
+    subprocess.run([str(CSC), "/nologo", "/target:winexe", f"/out:{program}",
+                    "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", str(source)], check=True)
+    process = subprocess.Popen([str(program), str(hang)])
+
+    def game():
+        return next((w for w in control.ask({"cmd": "windows"}, "windows")["windows"]
+                     if w["title"] == "A Game"), None)
+
+    def where():
+        window = game()
+        return window and tuple(window[side] for side in "xywh")
+
+    def until(holds, seconds, what):
+        deadline = time.monotonic() + seconds
+        while not holds() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        check(holds(), what)
+
+    def place(x, y):
+        return control.ask({"cmd": "place", "id": window["id"], "x": x, "y": y,
+                            "w": SIZE[0], "h": SIZE[1]}, "placed")
+
+    try:
+        until(game, 15, "a window that can stop answering is listed")
+        window = game()
+        x, y = first["x"] + AT[0], first["y"] + AT[1]
+        placed = place(x, y)
+        check(placed.get("ok"), f"it is placed on the display: {placed}")
+        check(control.ask({"cmd": "lock", "on": 1, "id": window["id"]}, "locked").get("ok"), "and held")
+        hang.touch()
+        time.sleep(1)
+        check(place(x + 40, y).get("ok") is False, "not answering, it is not moved")
+        hang.unlink()
+        time.sleep(3)
+        check(where() == (x, y, *SIZE), f"and stays where it was: {where()}")
+
+        hang.touch()
+        time.sleep(1)
+        put_display(first["name"], 0, below)
+        until(lambda: (virtual(control)["x"], virtual(control)["y"]) == (0, below), 12,
+              "the display is moved from under it")
+        x, y = AT[0], below + AT[1]
+        check(place(x, y).get("ok") is False, "not answering, it is not moved")
+        hang.unlink()
+        until(lambda: where() == (x, y, *SIZE), 10, "and goes to where the display is, once it answers")
+        time.sleep(2)
+        check(where() == (x, y, *SIZE), f"and stays there: {where()}")
+    finally:
+        process.kill()
+        put_display(first["name"], first["x"], first["y"])
+    until(lambda: (virtual(control)["x"], virtual(control)["y"]) == (first["x"], first["y"]), 12,
+          "the display is back")
+
+
 def test(address, token, artifacts):
     control = Control(address, token)
     check(control.authenticate(pushes="title displaysChanged").get("ok"), "pairs")
@@ -169,6 +244,8 @@ def test(address, token, artifacts):
             check(not stream.said_goodbye, "in the same stream")
     finally:
         control.ask({"cmd": "media", "op": "stop"}, "media")
+    print("Moved from under a window that does not answer", flush=True)
+    left_behind(control, first, below, artifacts)
     print("Made larger", flush=True)
     enlarged(control, address, window, artifacts)
     control.close()
