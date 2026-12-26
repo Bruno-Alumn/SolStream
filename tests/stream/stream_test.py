@@ -863,6 +863,69 @@ def own_size(address, token):
             time.sleep(1)
 
 
+# An app that does not answer from three seconds on, for six: a game loading.
+LOADING = """
+using System; using System.Drawing; using System.Threading; using System.Windows.Forms;
+class Loading : Form {
+    [STAThread] static void Main() {
+        var game = new Loading { Text = "A Game", ClientSize = new Size(500, 300) };
+        var timer = new System.Windows.Forms.Timer { Interval = 3000 };
+        timer.Tick += (s, e) => { timer.Stop(); Thread.Sleep(6000); };
+        game.Shown += (s, e) => timer.Start();
+        Application.Run(game);
+    }
+}
+"""
+
+
+def slow_to_answer(address, token):
+    """A window that does not answer as it is placed goes there once it does."""
+    print("A window that does not answer", flush=True)
+    if not CSC.exists():
+        print("  skipped: nothing here to build one with", flush=True)
+        return
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        source, program = pathlib.Path(folder, "loading.cs"), pathlib.Path(folder, "Loading.exe")
+        source.write_text(LOADING)
+        subprocess.run([str(CSC), "/nologo", "/target:winexe", f"/out:{program}",
+                        "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", str(source)],
+                       check=True)
+        control = Control(address, token)
+        check(control.authenticate().get("ok"), "pairs")
+        process = subprocess.Popen([str(program)])
+
+        def game():
+            return next((w for w in control.ask({"cmd": "windows"}, "windows")["windows"]
+                         if w["title"] == "A Game"), None)
+
+        try:
+            deadline, window = time.monotonic() + 10, None
+            while window is None and time.monotonic() < deadline:
+                window = game()
+                time.sleep(0.2)
+            check(window, "it is listed")
+            time.sleep(3.5)
+            place = {"cmd": "place", "id": window["id"], "x": 60, "y": 70, "w": 640, "h": 400}
+            placed = control.ask(place, "placed")
+            check(placed.get("ok") is False and "try again" in placed.get("message", ""),
+                  f"while it does not answer, that is said: {placed}")
+            # Until it answers, and not placed again: held, it goes there.
+            deadline, locked = time.monotonic() + 15, {}
+            while not locked.get("ok") and time.monotonic() < deadline:
+                locked = control.ask({"cmd": "lock", "on": 1, "id": window["id"]}, "locked")
+            check(locked.get("ok"), f"held once it answers: {locked}")
+            deadline, at = time.monotonic() + 5, None
+            while at != (60, 70, 640, 400) and time.monotonic() < deadline:
+                time.sleep(0.2)
+                now = game()
+                at = (now["x"], now["y"], now["w"], now["h"])
+            check(at == (60, 70, 640, 400), f"and it is where it was asked to be: {at}")
+        finally:
+            process.kill()
+            control.close()
+        time.sleep(1)
+
+
 TITLED = """
 import tkinter
 root = tkinter.Tk()
@@ -1242,6 +1305,7 @@ def test(host_exe, address, token, artifacts, target):
     control.close()
     time.sleep(1)
     own_size(address, token)
+    slow_to_answer(address, token)
     titles(address, token)
     displays_change(address, token)
 
