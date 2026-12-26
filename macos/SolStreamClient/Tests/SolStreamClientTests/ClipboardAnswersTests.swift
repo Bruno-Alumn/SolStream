@@ -224,6 +224,18 @@ final class ClipboardAnswersTests: XCTestCase {
         }
     }
 
+    /// Files there before it, and others copied after it.
+    func testACopyTakenWithItsAnswerLostDoesNotGoOverFilesCopiedAfterIt() {
+        for marks in [false, true] {
+            pc = PC(); pc.marks = marks
+            pc.copy("old"); open(); pc.copy("", files: true); sync(2)
+            pc.loses = true; mac("A\(marks)"); sync(1)
+            XCTAssertEqual(pc.text, "A\(marks)")
+            pc.copy("", files: true); pc.down = false; bridge.hostCameBack(); sync(4)
+            XCTAssertTrue(pc.files, "files copied after the Mac's copy were replaced, marks \(marks)")
+        }
+    }
+
     /// Told apart by the connection: a copy whose answer was lost, one the PC
     /// refused, and one there was nobody to send to.
     func testTheConnectionSaysWhetherACopyWasSent() throws {

@@ -696,6 +696,8 @@ final class ClipboardBridge {
                             if lost {
                                 self.triedTexts.insert(sent)
                                 self.pushedText = sent
+                                // Files there now would be others.
+                                if self.held == .other { self.held = nil }
                             }
                             // Not taken — most often another program holding
                             // the PC's clipboard open — so the PC does not hold
@@ -1248,7 +1250,10 @@ final class ClipboardBridge {
                 } else if self.lastSyncedImage == digest {
                     self.lastSyncedImage = nil
                     // It may have got there.
-                    if lost { self.pushedPicture = (changeCount, 0) }
+                    if lost {
+                        self.pushedPicture = (changeCount, 0)
+                        if self.held == .other { self.held = nil }
+                    }
                     // Refused twice, by a host from before pictures perhaps.
                     if self.retriedChangeCount != changeCount || !self.sendsAddressInstead(changeCount) {
                         self.sendAgainOnce(changeCount)
