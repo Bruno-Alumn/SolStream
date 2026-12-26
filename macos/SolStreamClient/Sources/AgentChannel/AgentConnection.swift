@@ -3032,13 +3032,9 @@ public final class AgentConnection {
     /// spends bitrate on pixels it will never show, a smaller one gets upscaled.
     /// The host switches to the smallest mode that covers the request and reports
     /// what it actually achieved, which may differ — its mode list is fixed.
-    /// - Parameter growing: with a stream on it: no smaller than it is on either
-    ///   side, and left alone when it can get no larger.
-    public func setCanvas(display: String, width: Int, height: Int, growing: Bool = false,
+    public func setCanvas(display: String, width: Int, height: Int,
                           completion: @escaping (CGSize?) -> Void) {
-        var request: [String: Any] = ["cmd": "canvas", "display": display, "w": width, "h": height]
-        if growing { request["grow"] = 1 }
-        send(request) { result in
+        send(["cmd": "canvas", "display": display, "w": width, "h": height]) { result in
             guard case .success(let message) = result,
                   message["ok"] as? Bool == true,
                   let w = message["w"] as? Int, let h = message["h"] as? Int else {
@@ -3046,6 +3042,28 @@ public final class AgentConnection {
                 return
             }
             completion(CGSize(width: w, height: h))
+        }
+    }
+
+    /// What `setCanvas` would make of the same request, changing nothing.
+    public struct CanvasLook: Sendable, Equatable {
+        public let size: CGSize
+        /// A streamed app is in full screen on that display, which a change of
+        /// its size would throw it out of.
+        public let isFullScreen: Bool
+    }
+
+    /// Nil from a host from before it could be asked.
+    public func lookAtCanvas(display: String, width: Int, height: Int,
+                             completion: @escaping (CanvasLook?) -> Void) {
+        send(["cmd": "canvasLook", "display": display, "w": width, "h": height]) { result in
+            guard case .success(let message) = result, message["ok"] as? Bool == true,
+                  let w = message["w"] as? Int, let h = message["h"] as? Int else {
+                completion(nil)
+                return
+            }
+            completion(CanvasLook(size: CGSize(width: w, height: h),
+                                  isFullScreen: message["fullScreen"] as? Bool ?? false))
         }
     }
 

@@ -22,23 +22,39 @@ final class CanvasGrowthTests: XCTestCase {
 
     // MARK: - What to ask for
 
-    func testItGrowsForALargerScreenAndNeverShrinks() {
+    func testItIsAskedAboutForAScreenThatWantsMore() {
         let small = Self.display(3024, 1964)
-        XCTAssertEqual(CanvasGrowth.size(for: small, screens: [CGSize(width: 3840, height: 2160)]),
-                       CGSize(width: 3840, height: 2160))
+        let large = CGSize(width: 3840, height: 2160)
+        XCTAssertEqual(CanvasGrowth.size(for: small, screens: [large]), large)
         XCTAssertNil(CanvasGrowth.size(for: small, screens: [CGSize(width: 1920, height: 1080)]))
         XCTAssertNil(CanvasGrowth.size(for: small, screens: [CGSize(width: 3024, height: 1964)]))
         XCTAssertNil(CanvasGrowth.size(for: small, screens: []), "every window is in the Dock")
-        // Wider but shorter: no less high than it is, for the windows there.
-        XCTAssertEqual(CanvasGrowth.size(for: small, screens: [CGSize(width: 3440, height: 1440)]),
-                       CGSize(width: 3440, height: 1964))
         // Windows on two screens: enough for both.
         XCTAssertEqual(CanvasGrowth.size(for: small, screens: [CGSize(width: 3440, height: 1440),
                                                                CGSize(width: 1600, height: 2560)]),
                        CGSize(width: 3440, height: 2560))
-        XCTAssertNil(CanvasGrowth.size(for: Self.display(1920, 1080, adapter: "NVIDIA"),
-                                       screens: [CGSize(width: 3840, height: 2160)]),
+        XCTAssertNil(CanvasGrowth.size(for: Self.display(1920, 1080, adapter: "NVIDIA"), screens: [large]),
                      "somebody's monitor")
+    }
+
+    func testWhatIsWorthAMomentWithoutAPicture() {
+        let four = CGSize(width: 3840, height: 2160), book = CGSize(width: 3456, height: 2234)
+        let tile = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        func isWorth(_ offered: CGSize, from display: RemoteDisplay, _ screen: CGSize,
+                     had: [CGSize] = [], tile: CGRect = tile) -> Bool {
+            CanvasGrowth.isWorth(offered, for: display, screens: [screen], had: had, tiles: [tile])
+        }
+        XCTAssertTrue(isWorth(four, from: Self.display(3024, 1964), four))
+        // Wider and shorter than it is, as the sizes on offer are.
+        XCTAssertTrue(isWorth(four, from: Self.display(3600, 2338), four))
+        XCTAssertFalse(isWorth(four, from: Self.display(3600, 2338), four, had: [four]), "to and fro")
+        XCTAssertFalse(isWorth(CGSize(width: 3600, height: 2338), from: Self.display(3600, 2338), four))
+        XCTAssertFalse(isWorth(CGSize(width: 3600, height: 2338), from: Self.display(3840, 2160), book),
+                       "a thirtieth of the height")
+        XCTAssertFalse(isWorth(CGSize(width: 2560, height: 1600), from: Self.display(3024, 1964), four))
+        XCTAssertFalse(isWorth(four, from: Self.display(3600, 2338), four,
+                               tile: CGRect(x: 0, y: 2100, width: 1200, height: 238)),
+                       "a window would be off the display")
     }
 
     // MARK: - What to go on with
@@ -72,51 +88,86 @@ final class CanvasGrowthTests: XCTestCase {
 
     // MARK: - The whole of it
 
-    /// What a PC with a display of one size was asked while a window went to
-    /// a screen that wants another.
-    private struct Outcome {
-        var canvases: [[String: Any]] = []
-        var opens: [[String: Any]] = []
-        var display: RemoteDisplay?
-        var config: StreamConfig?
-        var ended = false
+    /// A PC with a virtual display, and what it was asked.
+    private final class PC {
+        private let gate = NSLock()
+        private var seen: [String] = []
+        private var shown: CGSize
+        /// What its display would become for a size asked for; nil from a host
+        /// from before it could be asked.
+        var offers: (CGSize) -> CGSize? = { $0 }
+        var isFullScreen = false
+        var delay: TimeInterval = 0
+        /// Whether it says that it changed its display.
+        var answers = true
+
+        init(_ size: CGSize) { shown = size }
+
+        private func locked<T>(_ body: () -> T) -> T {
+            gate.lock()
+            defer { gate.unlock() }
+            return body()
+        }
+        var log: [String] { locked { seen } }
+        var size: CGSize {
+            get { locked { shown } }
+            set { locked { shown = newValue } }
+        }
+
+        func answer(_ request: [String: Any]) -> String {
+            func said(_ what: String, _ size: CGSize) { locked { seen.append("\(what) \(Self.text(size))") } }
+            func size(_ width: String, _ height: String) -> CGSize {
+                CGSize(width: request[width] as? Int ?? 0, height: request[height] as? Int ?? 0)
+            }
+            let command = request["cmd"] as? String ?? ""
+            switch command {
+            case "displays":
+                let now = self.size
+                return #"{"type":"displays","displays":[{"name":"D","adapter":"Virtual Display Driver","x":0,"y":0,"#
+                    + #""w":\#(Int(now.width)),"h":\#(Int(now.height)),"primary":true,"captured":true}]}"#
+            case "canvasLook":
+                let wanted = size("w", "h")
+                said("look", wanted)
+                Thread.sleep(forTimeInterval: delay)
+                guard let offered = offers(wanted) else { return #"{"type":"error","message":"unknown cmd"}"# }
+                return #"{"type":"canvasLook","ok":true,"w":\#(Int(offered.width)),"h":\#(Int(offered.height)),"#
+                    + #""fullScreen":\#(isFullScreen)}"#
+            case "canvas":
+                let wanted = size("w", "h")
+                said("canvas", wanted)
+                Thread.sleep(forTimeInterval: delay)
+                self.size = offers(wanted) ?? wanted
+                return #"{"type":"canvas","ok":\#(answers),"w":\#(Int(wanted.width)),"h":\#(Int(wanted.height))}"#
+            case "media":
+                if request["op"] as? String == "open" { said("open", size("width", "height")) }
+                return #"{"type":"media","ok":false}"#
+            default:
+                return #"{"type":"\#(command)","ok":true}"#
+            }
+        }
+
+        static func text(_ size: CGSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
     }
 
-    /// - Parameter answer: what the PC does with the n-th request: its display's
-    ///   size after it, and whether it says so.
-    private func outcome(wanting wanted: CGSize, moves: Int = 1, waiting seconds: TimeInterval = 1.5,
-                         answer: @escaping (Int) -> (size: CGSize, answers: Bool)) throws -> Outcome {
+    private static let book = CGSize(width: 3024, height: 1964)
+    private static let monitor = CGSize(width: 3840, height: 2160)
+
+    private static func spin(_ seconds: TimeInterval, until ready: () -> Bool = { false }) {
+        let end = Date().addingTimeInterval(seconds)
+        while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    }
+
+    /// A stream from `pc`, with its picture up and a window on a screen that
+    /// wants `wanted`.
+    private func streaming(from pc: PC, wanting wanted: CGSize = monitor,
+                           _ body: (AppDelegate, AgentConnection) throws -> Void) throws {
         _ = NSApplication.shared
-        let gate = NSLock()
-        var seen = Outcome()
-        var size = CGSize(width: 3600, height: 2338)
-        func displays() -> String {
-            #"{"type":"displays","displays":[{"name":"D","adapter":"Virtual Display Driver","x":0,"y":0,"#
-                + #""w":\#(Int(size.width)),"h":\#(Int(size.height)),"primary":true,"captured":true}]}"#
-        }
         let host = ScriptedHost { _, connection in
             guard let channel = connection.greetAndAuthenticate(token: Self.token)?.channel else { return }
-            func send(_ line: String) { connection.sendRecord(line, sealedBy: channel) }
             while let record = connection.readRecord(timeout: 10),
                   let plain = try? channel.openAsHost(record),
                   let request = ScriptedHost.json(String(decoding: plain, as: UTF8.self)) {
-                let command = request["cmd"] as? String ?? ""
-                gate.lock()
-                defer { gate.unlock() }
-                switch command {
-                case "displays":
-                    send(displays())
-                case "canvas":
-                    let (now, answers) = answer(seen.canvases.count)
-                    seen.canvases.append(request)
-                    size = now
-                    send(#"{"type":"canvas","ok":\#(answers),"w":\#(Int(now.width)),"h":\#(Int(now.height))}"#)
-                case "media":
-                    if request["op"] as? String == "open" { seen.opens.append(request) }
-                    send(#"{"type":"media","ok":false}"#)
-                default:
-                    send(#"{"type":"\#(command)","ok":true}"#)
-                }
+                connection.sendRecord(pc.answer(request), sealedBy: channel)
             }
         }
         let port = try host.start()
@@ -125,82 +176,139 @@ final class CanvasGrowthTests: XCTestCase {
         let agent = AgentConnection(host: "::1", port: port, token: Self.token)
         defer { agent.disconnect() }
         agent.connect()
-        func spin(_ seconds: TimeInterval, until ready: () -> Bool = { false }) {
-            let end = Date().addingTimeInterval(seconds)
-            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-        }
-        spin(5) { agent.isConnected }
+        Self.spin(5) { agent.isConnected }
         XCTAssertTrue(agent.isConnected)
+        var listed = false
+        agent.refreshDisplays { _ in DispatchQueue.main.async { listed = true } }
+        Self.spin(5) { listed }
+        let size = pc.size
         app.agent = agent
         app.mediaRequest = .init()
+        app.mediaRequest?.width = Int(size.width)
+        app.mediaRequest?.height = Int(size.height)
         app.streamConfig = StreamConfig(audio: false)
-        app.streamDisplay = Self.display(3600, 2338)
+        app.streamDisplay = Self.display(Int(size.width), Int(size.height))
         app.streamHost = "::1"
         app.appWindows = [AppWindow.unshown(agent: agent)]
         app.canvasesWanted = { _, _ in [wanted] }
         app.pictureLive = true
-        for _ in 0..<moves {
-            app.screensChanged(after: 0.01)
-            spin(seconds / Double(moves))
-        }
-        gate.lock()
-        defer { gate.unlock() }
-        seen.display = app.streamDisplay
-        seen.config = app.streamConfig
-        seen.ended = app.streamEnded
+        try body(app, agent)
         app.leaveHost()
-        return seen
     }
 
     func testTheStreamIsOpenedAgainAtTheLargerSize() throws {
-        let larger = CGSize(width: 3840, height: 2400)
-        let seen = try outcome(wanting: larger) { _ in (larger, true) }
-        XCTAssertEqual(seen.canvases.count, 1)
-        XCTAssertEqual(seen.canvases.first?["w"] as? Int, 3840)
-        XCTAssertEqual(seen.canvases.first?["h"] as? Int, 2400)
-        XCTAssertEqual(seen.canvases.first?["grow"] as? Int, 1)
-        XCTAssertEqual(seen.display, Self.display(3840, 2400))
-        XCTAssertEqual(seen.config?.width, 3840)
-        XCTAssertEqual(seen.config?.height, 2400)
-        XCTAssertGreaterThan(seen.opens.count, 0)
-        XCTAssertEqual(seen.opens.first?["width"] as? Int, 3840)
-        XCTAssertFalse(seen.ended)
+        let pc = PC(Self.book)
+        try streaming(from: pc) { app, _ in
+            Self.spin(3) { pc.log.count >= 3 }
+            XCTAssertEqual(pc.log, ["look 3840x2160", "canvas 3840x2160", "open 3840x2160"])
+            XCTAssertEqual(app.streamDisplay, Self.display(3840, 2160))
+            XCTAssertEqual(app.streamConfig?.width, 3840)
+            XCTAssertEqual(app.streamConfig?.height, 2160)
+            XCTAssertFalse(app.streamEnded)
+        }
     }
 
-    /// Changed without a word of it: Windows took longer than the answer is
-    /// waited for.
-    func testASizeThePCDidNotOwnUpToIsFollowed() throws {
-        let larger = CGSize(width: 3840, height: 2400)
-        let seen = try outcome(wanting: larger) { _ in (larger, false) }
-        XCTAssertEqual(seen.canvases.count, 1)
-        XCTAssertEqual(seen.display, Self.display(3840, 2400))
-        XCTAssertGreaterThan(seen.opens.count, 0)
-        XCTAssertFalse(seen.ended)
-    }
-
-    /// One that says no is not asked at every move either.
-    func testARefusalLeavesTheStreamAlone() throws {
-        let same = CGSize(width: 3600, height: 2338)
-        let seen = try outcome(wanting: CGSize(width: 3840, height: 2400), moves: 4) { _ in (same, false) }
-        XCTAssertEqual(seen.canvases.count, 1)
-        XCTAssertEqual(seen.opens.count, 0)
-        XCTAssertFalse(seen.ended)
+    /// Changed without a word of it, or not changed at all: the stream is
+    /// opened at the size the display has.
+    func testAChangeThePCDoesNotOwnUpToIsFollowed() throws {
+        let pc = PC(Self.book)
+        pc.answers = false
+        try streaming(from: pc) { app, _ in
+            Self.spin(3) { pc.log.count >= 3 }
+            XCTAssertEqual(pc.log.last, "open 3840x2160")
+            XCTAssertEqual(app.streamDisplay, Self.display(3840, 2160))
+        }
     }
 
     /// Nothing happens to the picture, and it is asked once however often the
     /// window is moved about.
     func testADisplayThatGetsNoLargerIsLeftAlone() throws {
-        let same = CGSize(width: 3600, height: 2338)
-        let seen = try outcome(wanting: CGSize(width: 3840, height: 2400), moves: 4) { _ in (same, true) }
-        XCTAssertEqual(seen.canvases.count, 1)
-        XCTAssertEqual(seen.display, Self.display(3600, 2338))
-        XCTAssertEqual(seen.opens.count, 0)
-        XCTAssertFalse(seen.ended)
+        let pc = PC(Self.book)
+        pc.offers = { _ in Self.book }
+        try streaming(from: pc) { app, _ in
+            for _ in 0..<4 {
+                app.screensChanged(after: 0.01)
+                Self.spin(0.3)
+            }
+            XCTAssertEqual(pc.log, ["look 3840x2160"])
+            XCTAssertTrue(app.pictureLive)
+        }
+    }
+
+    /// It would have changed the display, to one narrower if need be.
+    func testAnOlderHostIsNotAskedToChangeAnything() throws {
+        let pc = PC(Self.monitor)
+        pc.offers = { _ in nil }
+        try streaming(from: pc, wanting: CGSize(width: 3456, height: 2234)) { app, _ in
+            Self.spin(1.2)
+            XCTAssertEqual(pc.log, ["look 3456x2234"])
+            XCTAssertTrue(app.pictureLive)
+        }
     }
 
     func testASmallerScreenAsksForNothing() throws {
-        let seen = try outcome(wanting: CGSize(width: 1920, height: 1080)) { _ in (.zero, true) }
-        XCTAssertEqual(seen.canvases.count, 0)
+        let pc = PC(Self.book)
+        try streaming(from: pc, wanting: CGSize(width: 1920, height: 1080)) { _, _ in
+            Self.spin(1)
+            XCTAssertEqual(pc.log, [])
+        }
+    }
+
+    /// A film, or a game: left alone, and looked at again after another move.
+    func testAnAppInFullScreenIsNotThrownOutOfIt() throws {
+        let pc = PC(Self.book)
+        pc.isFullScreen = true
+        try streaming(from: pc) { app, _ in
+            Self.spin(1)
+            XCTAssertEqual(pc.log, ["look 3840x2160"])
+            XCTAssertTrue(app.pictureLive)
+            pc.isFullScreen = false
+            app.screensChanged(after: 0.01)
+            Self.spin(3) { pc.log.count >= 4 }
+            XCTAssertEqual(pc.log.last, "open 3840x2160")
+        }
+    }
+
+    /// Set on the PC, it is what somebody there wants.
+    func testASizeSetOnThePCIsNotOverridden() throws {
+        let pc = PC(Self.monitor)
+        try streaming(from: pc) { app, agent in
+            pc.size = CGSize(width: 1920, height: 1080)
+            agent.refreshDisplays()
+            Self.spin(0.3)
+            app.recoverMedia(host: "::1", agent: agent)   // as `checkDisplay` does
+            Self.spin(2) { pc.log.contains("open 1920x1080") }
+            app.pictureLive = true
+            Self.spin(1.2)
+            XCTAssertEqual(app.streamDisplay, Self.display(1920, 1080))
+            XCTAssertFalse(pc.log.contains { $0.hasPrefix("canvas") }, "\(pc.log)")
+        }
+    }
+
+    func testAMoveWhileThePCIsAskedIsNotForgotten() throws {
+        let pc = PC(Self.book)
+        pc.delay = 0.5
+        pc.offers = { $0 == Self.monitor ? $0 : Self.book }
+        try streaming(from: pc, wanting: CGSize(width: 4096, height: 1600)) { app, _ in
+            Self.spin(3) { app.growingCanvas }
+            app.canvasesWanted = { _, _ in [Self.monitor] }
+            app.screensChanged(after: 0.01)
+            Self.spin(4) { pc.log.last == "open 3840x2160" }
+            XCTAssertEqual(pc.log, ["look 4096x1600", "look 3840x2160", "canvas 3840x2160", "open 3840x2160"])
+        }
+    }
+
+    /// Settings changed as the display was: not a stream at the old size on
+    /// the new display, with another restart after it.
+    func testARestartMeanwhileWaitsForTheNewSize() throws {
+        let pc = PC(Self.book)
+        pc.delay = 0.4
+        try streaming(from: pc) { app, agent in
+            Self.spin(3) { pc.log.contains { $0.hasPrefix("canvas") } }
+            app.recoverMedia(host: "::1", agent: agent)
+            Self.spin(4) { pc.log.contains { $0.hasPrefix("open") } }
+            XCTAssertEqual(pc.log, ["look 3840x2160", "canvas 3840x2160", "open 3840x2160"])
+        }
     }
 }
 

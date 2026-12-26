@@ -599,17 +599,10 @@ void RechooseCaptureDisplayIfStale(const std::vector<Display>& displays) {
 /// Then, at that size, the rate ChooseRefresh picks (display_mode.h).
 /// `applied` says whether a mode was put on the display, rather than found
 /// there already.
-/// With `grow`, for a display with a stream on it: no narrower or shorter than
-/// it is, and nothing done for its rate alone.
-bool SetDisplayMode(const std::wstring& device, int want_w, int want_h, bool grow,
+/// With `only_look` nothing is: the answer is what would be.
+bool SetDisplayMode(const std::wstring& device, int want_w, int want_h, bool only_look,
                     int& out_w, int& out_h, int& out_hz, bool& applied) {
     applied = false;
-    DEVMODEW current{};
-    current.dmSize = sizeof(current);
-    const bool known = EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &current) != FALSE;
-    if (grow && !known) {
-        return false;
-    }
     // The size first, and the rate apart from it. Ranking on area alone left
     // the winner as whichever rate the driver happened to enumerate first, and
     // the virtual display offers every resolution at several rates, so that
@@ -629,9 +622,7 @@ bool SetDisplayMode(const std::wstring& device, int want_w, int want_h, bool gro
         }
     }
     const solstream::DisplaySize chosen = solstream::ChooseSize(
-        sizes, {(unsigned) want_w, (unsigned) want_h},
-        grow ? solstream::DisplaySize{current.dmPelsWidth, current.dmPelsHeight}
-             : solstream::DisplaySize{});
+        sizes, {(unsigned) want_w, (unsigned) want_h});
     const DWORD best_w = chosen.width, best_h = chosen.height;
     if (best_w == 0) {
         return false;
@@ -664,13 +655,22 @@ bool SetDisplayMode(const std::wstring& device, int want_w, int want_h, bool gro
         best.dmDisplayFrequency = best_hz;
     }
 
-    if (known && current.dmPelsWidth == best.dmPelsWidth
+    if (only_look) {
+        out_w = (int) best_w;
+        out_h = (int) best_h;
+        out_hz = (int) best.dmDisplayFrequency;
+        return true;
+    }
+    DEVMODEW current{};
+    current.dmSize = sizeof(current);
+    if (EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &current)
+        && current.dmPelsWidth == best.dmPelsWidth
         && current.dmPelsHeight == best.dmPelsHeight
         // The rate counts as "already there" too, and only the rate chosen: a
         // display left at another by an earlier run -- 30 Hz, or the 120 Hz this
         // used to choose -- is otherwise never corrected, since the resolution
         // matches and nothing would ever be applied again.
-        && (grow || best_hz == 0 || current.dmDisplayFrequency == best_hz)) {
+        && (best_hz == 0 || current.dmDisplayFrequency == best_hz)) {
         out_w = (int) current.dmPelsWidth;
         out_h = (int) current.dmPelsHeight;
         out_hz = (int) current.dmDisplayFrequency;
@@ -4503,6 +4503,32 @@ void RetryOwedRestoresIfDue();
 constexpr ULONGLONG kFullScreenHoldMs = 3000;
 
 /// Tell the Mac when the window in slot `i` goes full screen or comes out of it.
+/// Whether one of the streamed windows looks like an app in full screen now,
+/// however it came to: also one that started out that way, or went before the
+/// Mac connected, which WatchFullScreen has nothing to say about. An app drawn
+/// without a caption counts while it fills the display, for want of a way to
+/// tell. A change of the display's size would throw a game out of it.
+bool StreamedAppIsFullScreen() {
+    HWND windows[kMaxLocks] = {};
+    EnterCriticalSection(&g_lock_cs);
+    for (int i = 0; i < kMaxLocks; ++i) {
+        windows[i] = g_locks[i].active ? g_locks[i].window : nullptr;
+    }
+    LeaveCriticalSection(&g_lock_cs);
+    for (HWND window : windows) {
+        RECT bounds{};
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        if (window && !IsIconic(window) && GetWindowRect(window, &bounds)
+            && GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor)
+            && solstream::LooksFullScreen(GetWindowLongPtrW(window, GWL_STYLE), bounds,
+                                          monitor.rcMonitor)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// True while the window is to be left where the app put it, for the Mac to
 /// follow. Nothing here messages the window, so a hung application cannot hold
 /// the watcher.
@@ -6363,7 +6389,12 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         return IconJson(path, large, true);
     }
 
-    if (command == "canvas") {
+    // `canvasLook` changes nothing: a Mac whose window has moved to a larger
+    // screen asks what the display would become before it takes the picture
+    // down for it. A command of its own, since an older host would read any
+    // field it does not know past and change the display.
+    if (command == "canvas" || command == "canvasLook") {
+        const bool only_look = command == "canvasLook";
         std::string device;
         long long want_w = 0, want_h = 0;
         if (!FieldString(line, "display", device)
@@ -6373,9 +6404,6 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         if (want_w < 640 || want_h < 480 || want_w > 8192 || want_h > 8192) {
             return "{\"type\":\"error\",\"message\":\"canvas size out of range\"}";
         }
-        // From a Mac whose window has moved to a larger screen mid-stream.
-        long long grow = 0;
-        FieldNumber(line, "grow", grow);
         // Only the virtual display this host is capturing. SetDisplayMode writes
         // with CDS_UPDATEREGISTRY, so a name the Mac got wrong — or a host with
         // no virtual display, capturing the primary — would permanently change
@@ -6402,9 +6430,14 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         int got_w = 0, got_h = 0;
         int got_hz = 0;
         bool applied = false;
-        if (!SetDisplayMode(wanted, (int) want_w, (int) want_h, grow != 0,
+        if (!SetDisplayMode(wanted, (int) want_w, (int) want_h, only_look,
                             got_w, got_h, got_hz, applied)) {
             return "{\"type\":\"canvas\",\"ok\":false,\"message\":\"could not set a display mode\"}";
+        }
+        if (only_look) {
+            return "{\"type\":\"canvasLook\",\"ok\":true,\"w\":" + std::to_string(got_w)
+                 + ",\"h\":" + std::to_string(got_h)
+                 + ",\"fullScreen\":" + (StreamedAppIsFullScreen() ? "true" : "false") + "}";
         }
         // Windows keeps a display's scaling relative to what it recommends for
         // its size, so a new size can leave a 200% display at 150%, and the

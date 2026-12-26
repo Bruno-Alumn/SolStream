@@ -1,29 +1,48 @@
 import CoreGraphics
 import AgentChannel
 
-/// When the PC's virtual display is made larger under a stream.
+/// When the PC's virtual display is given another size under a stream.
 ///
 /// It is given the size of this Mac's screen as an app is opened, and kept it:
 /// opened on a MacBook and moved to the monitor beside it, an app could not be
 /// made larger than the MacBook's screen, and in full screen was that picture
 /// enlarged, until it was closed and opened again.
 ///
-/// Only ever larger. Smaller saves nothing worth the moment without a picture
-/// that a change costs, and going back and forth between two screens would
-/// cost one each time.
+/// Each change costs a moment without a picture. So only for a screen that is
+/// noticeably short of pixels, and never back to a size the display has had in
+/// this stream: a window carried to and fro costs one, not one each time.
 enum CanvasGrowth {
-    /// The size to ask for, or nil when the display is large enough for every
-    /// screen its windows are on. Never less than it has on either side: other
-    /// windows have their places there.
+    /// The size to ask about, or nil when the display is large enough for
+    /// every screen its windows are on.
     /// - Parameter screens: what each of those screens wants; see
     ///   `AppDelegate.desiredCanvas`.
     static func size(for display: RemoteDisplay, screens: [CGSize]) -> CGSize? {
-        guard display.isVirtual else { return nil }
-        let now = CGSize(width: display.width, height: display.height)
-        let wanted = screens.reduce(now) {
+        guard display.isVirtual, covered(screens, by: size(of: display)) < 1 else { return nil }
+        return screens.reduce(.zero) {
             CGSize(width: max($0.width, $1.width), height: max($0.height, $1.height))
         }
-        return wanted == now ? nil : wanted
+    }
+
+    static func size(of display: RemoteDisplay) -> CGSize {
+        CGSize(width: display.width, height: display.height)
+    }
+
+    /// How much of the screen that is worst off `size` has the pixels for, 1
+    /// being all of it.
+    private static func covered(_ screens: [CGSize], by size: CGSize) -> CGFloat {
+        screens.filter { $0.width > 0 && $0.height > 0 }
+            .map { min(1, size.width / $0.width, size.height / $0.height) }.min() ?? 1
+    }
+
+    /// Whether `offered`, which is what the display would become, is worth
+    /// the change, with all of `tiles` still on it.
+    /// - Parameter had: the sizes it has had in this stream.
+    static func isWorth(_ offered: CGSize, for display: RemoteDisplay, screens: [CGSize],
+                        had: [CGSize], tiles: [CGRect]) -> Bool {
+        !had.contains(offered)
+            && covered(screens, by: offered) >= covered(screens, by: size(of: display)) * 1.05
+            && resized(display, in: [display.resized(width: Int(offered.width), height: Int(offered.height))],
+                       tiles: tiles) != nil
     }
 
     /// The smallest part of a window worth going on with.

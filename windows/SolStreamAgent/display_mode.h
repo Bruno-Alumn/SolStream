@@ -65,19 +65,15 @@ struct DisplaySize {
 
 /// The size to put a display at, out of those it offers, for a Mac that wants
 /// `want`: the smallest that covers it, so that nothing is enlarged there, and
-/// failing any of those the largest there is. None past the encoder's limit,
-/// and none narrower or shorter than `floor`: a display made larger under a
-/// stream has windows on it, and one put at a size of more pixels but less
-/// width would lose the last of them. 0 by 0 when that leaves none.
-inline DisplaySize ChooseSize(const std::vector<DisplaySize>& offered, DisplaySize want,
-                              DisplaySize floor = {}) {
+/// failing any of those the largest there is. None past the encoder's limit;
+/// 0 by 0 when that leaves none.
+inline DisplaySize ChooseSize(const std::vector<DisplaySize>& offered, DisplaySize want) {
     const auto area = [](const DisplaySize& size) {
         return static_cast<unsigned long long>(size.width) * size.height;
     };
     DisplaySize covering, largest;
     for (const DisplaySize& size : offered) {
-        if (size.width > kLargestCanvas || size.height > kLargestCanvas
-            || size.width < floor.width || size.height < floor.height) {
+        if (size.width > kLargestCanvas || size.height > kLargestCanvas) {
             continue;
         }
         if (area(size) > area(largest)) {
