@@ -12,11 +12,11 @@ namespace solstream {
 
 /// What the clipboard held as it was last looked at, and under which numbers.
 ///
-/// A program that copied something owns the clipboard until another does. Its
-/// number moves once more, or a few times, as that program is closed: what it
-/// had not drawn yet is, and it gives the clipboard up. The Mac took that for a
-/// copy made just then, and a password or files copied there since were lost
-/// under words copied on the PC long before.
+/// A program that copied something owns the clipboard until another does. One
+/// that makes its copies as they are asked for, as all do that go through OLE,
+/// puts what it copied there for good as it is closed, and the number moves
+/// again. The Mac took that for a copy made just then, and a password or files
+/// copied there since were lost under words copied on the PC long before.
 class ClipboardLook {
 public:
     /// Whether what is there now is what was there at `since`, whose owner has

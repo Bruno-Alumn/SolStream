@@ -822,7 +822,7 @@ def closed_or_hung(control):
 
     words = f"copied by a program {time.time()}"
     with Copier() as program:
-        program.tell(f"copy {words}")
+        program.tell(f"promise {words}")
         first = settled()
         check(first.get("text") == words and "left" not in first, "what a program copies is a copy")
         program.tell("close")
@@ -835,13 +835,13 @@ def closed_or_hung(control):
         program.tell(f"copy {words}")
         again = look(gone["seq"])
         check(again.get("text") == words and "left" not in again, "the same words copied again are one")
-        program.tell(f"copy {words} and more")
+        program.tell(f"promise {words} and more")
         program.tell("close")
         check("left" not in look(again["seq"]), "and so are others, whose program was closed at once")
 
     with Copier() as program:
         before = settled()
-        program.tell("promise")
+        program.tell("promise never seen")
         program.tell("hang")
         started = time.monotonic()
         answer = look(before["seq"])
