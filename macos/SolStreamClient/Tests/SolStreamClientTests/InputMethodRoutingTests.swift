@@ -172,6 +172,7 @@ final class InputMethodRoutingTests: XCTestCase {
                                 (NSEvent.ModifierFlags.option.rawValue | 0x20, "a4")] {
             let rig = Rig()
             rig.compose()
+            rig.takes = false
             let flags = NSEvent.ModifierFlags(rawValue: flag)
             rig.key(.keyDown, returnKey, "\r", flags)
             XCTAssertFalse(rig.composing)
@@ -204,21 +205,67 @@ final class InputMethodRoutingTests: XCTestCase {
         XCTAssertFalse(rig.composing)
     }
 
-    func testAKoreanSyllableIsTypedWhenTheKeyboardLeaves() {
+    func testAKoreanSyllableIsTypedWhenTheAppIsLeft() {
         let rig = Rig()
         rig.compose()
         defer { rig.capture.disableCapture() }
         rig.capture.modifierFlagsNow = { [] }
-        rig.capture.keyboardIsLeaving()
+        rig.capture.appIsLeaving()
         XCTAssertEqual(rig.sent, ["text"])
     }
 
-    /// Half a Japanese or Chinese word is no word.
-    func testAnotherLanguagesHalfWordIsNotTypedWhenTheKeyboardLeaves() {
+    /// ⌃K while composing Japanese makes katakana: the input method's, and the
+    /// PC sees no Ctrl+K.
+    func testAnInputMethodsOwnShortcutIsItsOwn() {
         let rig = Rig()
         rig.compose(korean: false)
         defer { rig.capture.disableCapture() }
-        rig.capture.keyboardIsLeaving()
+        let control = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.control.rawValue | 0x1)
+        rig.key(.keyDown, kKey, "k", control)
+        rig.key(.keyUp, kKey, "k", control)
+        let option = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | 0x20)
+        rig.key(.keyDown, returnKey, "\r", option)
+        XCTAssertEqual(rig.toInputMethod, [kKey, returnKey])
+        XCTAssertEqual(rig.sent, [])
+        XCTAssertTrue(rig.composing)
+        // ⌥F is a menu on the PC, and ⌘ is never the input method's.
+        rig.key(.keyDown, 0x03, "ƒ", option)
+        XCTAssertEqual(rig.toInputMethod, [kKey, returnKey])
+        rig.composing = false
+        rig.key(.keyDown, kKey, "k", control)
+        XCTAssertEqual(rig.toInputMethod, [kKey, returnKey], "nothing composed: Ctrl+K")
+    }
+
+    /// Ctrl let go of for the word with Shift held is no Ctrl+Shift alone,
+    /// which switches the PC's keyboard layout.
+    func testLiftingCtrlUnderShiftIsNotATap() {
+        let rig = Rig()
+        defer { rig.capture.disableCapture() }
+        let flags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags([.command, .shift]).rawValue
+                                          | 0x8 | 0x2)
+        rig.click(flags)
+        let before = rig.sent.count
+        rig.compose()
+        rig.key(.keyDown, 0x06, "z", flags)
+        XCTAssertEqual(Array(rig.sent[before...]), ["+e8", "-e8", "-a2", "text", "+a2", "+5a"])
+    }
+
+    /// Edit › Paste chosen with the mouse, and a swipe back.
+    func testTheEditMenuComesAfterTheWordBeingComposed() {
+        let rig = Rig()
+        rig.compose()
+        defer { rig.capture.disableCapture() }
+        rig.capture.modifierFlagsNow = { [] }
+        rig.capture.send(.paste)
+        XCTAssertEqual(rig.sent, ["text", "+a2", "+56", "-56", "-a2"])
+    }
+
+    /// Half a Japanese or Chinese word is no word.
+    func testAnotherLanguagesHalfWordIsNotTypedWhenTheAppIsLeft() {
+        let rig = Rig()
+        rig.compose(korean: false)
+        defer { rig.capture.disableCapture() }
+        rig.capture.appIsLeaving()
         XCTAssertEqual(rig.sent, [])
     }
 }

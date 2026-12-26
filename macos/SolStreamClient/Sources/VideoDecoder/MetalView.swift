@@ -88,12 +88,23 @@ public final class MetalView: NSView {
     /// same. A window is whole points, two pixels each on a Retina display, so
     /// a picture 1601 pixels wide is in one of 1602: centred in it, it was half
     /// a pixel off, and every pixel of its text blended with the next. Three,
-    /// for the point of slack besides in `AppWindow.matchWindow`.
+    /// for the point of slack besides in `AppWindow.matchWindow`. Not in a
+    /// smaller view, which would show less of it.
     static func drawnSize(_ picture: CGSize, in view: CGSize) -> CGSize {
         let view = CGSize(width: view.width.rounded(), height: view.height.rounded())
-        guard view.width >= 1, view.height >= 1, abs(view.width - picture.width) <= 3,
-              abs(view.height - picture.height) <= 3 else { return picture }
+        guard picture.width >= 1, picture.height >= 1,
+              (0...3).contains(view.width - picture.width),
+              (0...3).contains(view.height - picture.height) else { return picture }
         return view
+    }
+
+    /// This view's size in pixels when a picture of this size is drawn in it
+    /// pixel for pixel, from the top left; nil when it is scaled to fit. What
+    /// the pointer is mapped by, too.
+    public func sizeDrawingUnscaled(_ picture: CGSize) -> CGSize? {
+        let view = convertToBacking(bounds).size
+        let drawn = Self.drawnSize(picture, in: view)
+        return drawn == CGSize(width: view.width.rounded(), height: view.height.rounded()) ? drawn : nil
     }
 
     public override init(frame frameRect: NSRect) {
@@ -284,6 +295,10 @@ public final class MetalView: NSView {
 
     /// Set while a key is with the input method, when it passes the key on.
     private var passedOn = false
+    /// Set while the input method is told to forget its word.
+    private var isDiscarding = false
+    /// Tells it so; the tests' answers.
+    lazy var forgetsMarkedText: () -> Void = { [weak self] in self?.inputContext?.discardMarkedText() }
 
     // MARK: - The Edit menu
 
@@ -850,11 +865,16 @@ extension MetalView: NSTextInputClient {
     /// would hold every key there when it comes back.
     public func dropComposition() {
         guard !markedText.isEmpty else { return }
-        inputContext?.discardMarkedText()
+        // An input method that answers by typing the word is not heard: it is
+        // dropped, or typed once already by `settleComposition`.
+        isDiscarding = true
+        forgetsMarkedText()
+        isDiscarding = false
         setMarked("")
     }
 
     public func insertText(_ string: Any, replacementRange: NSRange) {
+        guard !isDiscarding else { return }
         let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
         setMarked("")
         guard !text.isEmpty else { return }

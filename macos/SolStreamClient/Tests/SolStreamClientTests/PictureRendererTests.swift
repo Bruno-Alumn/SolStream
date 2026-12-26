@@ -66,6 +66,20 @@ final class PictureRendererTests: XCTestCase {
         XCTAssertLessThan(meanApart, 0.8, what, line: line)
     }
 
+    /// The shaders not built once are built for the next view, and only once.
+    func testWhatFailedToBeMadeIsMadeAgain() {
+        var tries = 0
+        let thing = UntilMade { () -> Int? in
+            tries += 1
+            return tries < 3 ? nil : tries
+        }
+        XCTAssertNil(thing.value)
+        XCTAssertNil(thing.value)
+        XCTAssertEqual(thing.value, 3)
+        XCTAssertEqual(thing.value, 3)
+        XCTAssertEqual(tries, 3)
+    }
+
     func testBlackWhiteAndGreysAreNeutral() throws {
         for (format, black, white) in [(video, 16, 235), (full, 0, 255)] {
             for luma in [black, (black + white) / 2, white] {
@@ -126,8 +140,11 @@ final class PictureRendererTests: XCTestCase {
         let whole = try draw(picture)
         for (x, y, width, height) in [(0, 0, 20, 10), (1, 0, 21, 11), (7, 13, 9, 5), (43, 27, 21, 21)] {
             let part = try draw(picture, x: x, y: y, width: width, height: height)
-            for row in 0..<height {
-                for column in 0..<width where part.at(column, row) != whole.at(x + column, y + row) {
+            // But for a last column or row whose colour is half from beside it.
+            let columns = (x + width) % 2 == 0 && x + width < 64 ? width - 1 : width
+            let rows = (y + height) % 2 == 0 && y + height < 48 ? height - 1 : height
+            for row in 0..<rows {
+                for column in 0..<columns where part.at(column, row) != whole.at(x + column, y + row) {
                     return XCTFail("\(column),\(row) of the part at \(x),\(y)")
                 }
             }
@@ -148,6 +165,18 @@ final class PictureRendererTests: XCTestCase {
                     return XCTFail("\(x),\(y)")
                 }
             }
+        }
+    }
+
+    /// A white window beside a red one takes none of its red, at any edge its
+    /// own pixels end on.
+    func testAPartTakesNoColourFromBesideIt() throws {
+        let picture = try planar(64, 48, video) { x, y in
+            x < 20 && y < 20 ? (235, 128, 128) : (63, 102, 240)
+        }
+        let part = try draw(picture, x: 0, y: 0, width: 20, height: 20, beyond: 2)
+        for at in [(19, 0), (0, 19), (21, 21)] {
+            XCTAssertEqual(part.at(at.0, at.1), Pixel(b: 255, g: 255, r: 255, a: 255), "\(at)")
         }
     }
 

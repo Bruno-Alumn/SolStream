@@ -109,6 +109,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         view.takesEditCommands = { [weak capture] in capture?.takesEditCommands ?? false }
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
+        capture.sizeDrawingUnscaled = { [weak view] in view?.sizeDrawingUnscaled($0) }
         capture.settlesComposition = { [weak view] in view?.settleComposition() }
         view.addSubview(compositionNote)
         NSLayoutConstraint.activate([
@@ -300,8 +301,11 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         onKeyboardChange?()
     }
 
+    func appIsLeaving() {
+        inputCapture?.appIsLeaving()
+    }
+
     func windowDidResignKey(_ notification: Notification) {
-        inputCapture?.keyboardIsLeaving()
         metalView?.dropComposition()
         inputCapture?.disableCapture()
         onKeyboardChange?()

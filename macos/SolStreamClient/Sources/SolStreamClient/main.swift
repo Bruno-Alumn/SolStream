@@ -541,6 +541,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillResignActive(_ notification: Notification) {
+        appWindows.forEach { $0.appIsLeaving() }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -778,7 +782,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let minimised = picker.window.isMiniaturized
         // An open under way goes on over the same connection, and says on the
         // new list how it went; no second one beside it meanwhile.
-        let opening = picker.openingText
+        let opening = picker.openingText, opened = picker.busyKey
         // And knows what is installed before the new list does, or it takes
         // Paint 3D's window for Paint; see `LaunchMatch`.
         let apps = pickerApps
@@ -788,7 +792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showPicker(host: address, reusing: agent, quietly: !inUse)
         pickerApps = apps
         self.picker?.searchText = typed
-        if let opening { self.picker?.showBusy(opening) }
+        if let opening { self.picker?.showBusy(opening, key: opened) }
         if minimised { self.picker?.window.miniaturize(nil) }
         pendingWindow = clicked?.at(address)
         leftOpen = left.map { $0.at(address) }
@@ -2883,6 +2887,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Self.hasMoved(display, in: agent.displays) {
             Log.info("[app] \(display.name) changed while the stream was down; "
                      + "returning to the picker")
+            // A stream that was only silent would take the card down again.
+            stopSession()
+            agent.closeMediaSession()
             showDisplayChanged(host: host)
             return
         }
@@ -2905,7 +2912,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A Mac that cannot decode what it asked for would only ask for it
         // again, until it gave up.
         if countsTowardLimit, let session,
-           Self.fallsBackToH264(codec: session.videoCodec, received: session.mediaCounters.frames,
+           Self.fallsBackToH264(codec: session.videoCodec, keyframes: session.keyframesTried,
                                 decoded: session.framesDecoded) {
             Log.error("[app] this Mac showed nothing of the \(session.videoCodec.title) picture; "
                       + "asking for H.264")
@@ -2991,9 +2998,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Whether a stream that was lost is asked for in H.264 next, which every
-    /// Mac decodes: pictures came in another codec, and not one came out.
-    static func fallsBackToH264(codec: VideoCodec, received: UInt64, decoded: UInt64) -> Bool {
-        codec != .h264 && received > 0 && decoded == 0
+    /// Mac decodes: the decoder was given keyframes in another codec -- two,
+    /// as a decoder can lose one to its session -- and no picture came out.
+    /// Not when none reached it, which is the network's doing.
+    static func fallsBackToH264(codec: VideoCodec, keyframes: UInt64, decoded: UInt64) -> Bool {
+        codec != .h264 && keyframes >= 2 && decoded == 0
     }
 
     // MARK: - Settings
@@ -3195,7 +3204,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var updated = request
         updated.fps = fresh.frameRate
         updated.bitrate = fresh.bitrateKbps * 1000
-        updated.videoCodecs = fresh.videoCodecs
+        // Only for a change of that setting: the stream may have gone to H.264
+        // because this Mac could not show the other; see `fallsBackToH264`.
+        if fresh.videoCodecs != config.videoCodecs { updated.videoCodecs = fresh.videoCodecs }
         updated.audio = fresh.audio
         updated.audioEncoding = fresh.audioEncoding
         updated.audioSource = fresh.audioSource

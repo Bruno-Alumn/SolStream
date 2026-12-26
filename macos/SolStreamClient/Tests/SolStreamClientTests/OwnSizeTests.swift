@@ -60,10 +60,11 @@ final class OwnSizeTests: XCTestCase {
         XCTAssertGreaterThan(window.window?.contentMaxSize.height ?? 0, 100_000)
     }
 
-    /// A Korean syllable still being composed is typed as a window or a
-    /// dialog of it loses the keyboard; half a word of another language is
-    /// dropped.
-    func testASyllableIsTypedAsTheWindowLosesTheKeyboard() throws {
+    /// A Korean syllable still being composed is typed as another app comes
+    /// forward, from a window or a dialog of it; half a word of another
+    /// language is dropped. So is the syllable when the keyboard only goes to
+    /// another window here: a dialog that opened on the PC would get it.
+    func testASyllableIsTypedAsAnotherAppTakesTheKeyboard() throws {
         let parent = AppWindow.unshown()
         let dialog = OwnedWindow(
             session: AppWindow.unshownSession(), agent: AgentConnection(host: "::1", port: 9),
@@ -83,14 +84,15 @@ final class OwnSizeTests: XCTestCase {
             capture.onInput = { if $0.first == SMTInput.Kind.text.rawValue { texts.append($0) } }
             capture.modifierFlagsNow = { [] }
             capture.inputMethodIsSelected = { true }
-            for korean in [true, false] {
+            for (korean, leaving) in [(true, true), (true, false), (false, true)] {
                 capture.inputMethodIsKorean = { korean }
                 capture.enableCapture()
                 view.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0),
                                    replacementRange: NSRange(location: NSNotFound, length: 0))
+                if leaving { parent.appIsLeaving(); dialog.appIsLeaving() }
                 resign()
                 XCTAssertFalse(view.hasMarkedText())
-                XCTAssertEqual(texts, SMTInput.text("한"), "korean: \(korean)")
+                XCTAssertEqual(texts, SMTInput.text("한"), "korean: \(korean), leaving: \(leaving)")
             }
         }
     }

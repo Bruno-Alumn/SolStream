@@ -192,6 +192,8 @@ final class KeyCharacterTests: XCTestCase {
             windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
             isARepeat: false, keyCode: 0x3A)!)
         capture.handleKeyEvent(key(.keyDown, 0x21, "^[", ignoring: "[", flags: option))
+        // Its release, too, leaves Alt up: it would come up with no key under it.
+        capture.handleKeyEvent(key(.keyUp, 0x21, "[", flags: option))
         XCTAssertEqual(sent, ["+38", "-38", "text"])
     }
 

@@ -222,6 +222,14 @@ final class StreamSession {
         return framesDelivered
     }
 
+    /// Keyframes given to the decoder. Not what has arrived: pictures after a
+    /// lost keyframe are whole, and never reach it.
+    var keyframesTried: UInt64 {
+        pendingLock.lock()
+        defer { pendingLock.unlock() }
+        return keyframesTaken
+    }
+
     var videoCodec: VideoCodec { media.videoCodec }
 
     var mediaCounters: MediaCounters {
@@ -412,6 +420,7 @@ final class StreamSession {
     private let pendingLock = NSLock()
     private var pending = PendingFrames()   // guarded by pendingLock
     private var draining = false            // guarded by pendingLock
+    private var keyframesTaken: UInt64 = 0  // guarded by pendingLock
 
     /// From the receive thread: queued, and the queue woken if it is idle.
     private func enqueueVideo(_ annexB: Data, isIdr: Bool) {
@@ -437,6 +446,7 @@ final class StreamSession {
             pendingLock.lock()
             let frame = pending.takeNext()
             if frame == nil { draining = false }
+            if frame?.isIdr == true { keyframesTaken &+= 1 }
             pendingLock.unlock()
             guard let frame else { return }
             decoder?.decode(frame.data, isIDR: frame.isIdr)

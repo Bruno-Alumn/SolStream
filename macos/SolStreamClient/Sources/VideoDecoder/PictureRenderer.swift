@@ -22,7 +22,11 @@ final class PictureRenderer {
     private let planar: MTLRenderPipelineState
     private let packed: MTLRenderPipelineState
 
-    static let shared: PictureRenderer? = {
+    static var shared: PictureRenderer? { built.value }
+
+    /// Tried again by the next view when it fails: kept, one bad moment of the
+    /// compiler's while the list was up ended the app at the first stream.
+    private static let built = UntilMade { () -> PictureRenderer? in
         guard let device = MTLCreateSystemDefaultDevice() else {
             Log.error("[video] this Mac has no Metal device")
             return nil
@@ -36,7 +40,7 @@ final class PictureRenderer {
             }
         }
         return nil
-    }()
+    }
 
     init(device: MTLDevice) throws {
         self.device = device
@@ -158,7 +162,8 @@ final class PictureRenderer {
         constexpr sampler between(coord::pixel, address::clamp_to_edge, filter::linear);
         uint2 pixel = min(uint2(at.xy) + u.first, u.last);
         float y = luma.read(pixel).r;
-        float2 c = chroma.sample(between, float2(pixel) / 2 + 0.5).rg;
+        // Nor the colour of what is beside the part, in its last pixels.
+        float2 c = chroma.sample(between, min(float2(pixel) / 2, float2(u.last / 2)) + 0.5).rg;
         return float4(saturate(u.toRGB * (float3(y, c) - u.zero)), 1);
     }
 
@@ -212,5 +217,23 @@ struct YCbCr: Equatable {
         self.init(red: weights.0, blue: weights.1,
                   fullRange: CVPixelBufferGetPixelFormatType(picture)
                       == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+    }
+}
+
+/// Something made once and kept, on whichever thread first asks for it, with
+/// the others waiting -- as a `static let` is, but for one that can fail: it
+/// is made anew until it works.
+final class UntilMade<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var made: Value?
+    private let make: () -> Value?
+
+    init(_ make: @escaping () -> Value?) { self.make = make }
+
+    var value: Value? {
+        lock.withLock {
+            if made == nil { made = make() }
+            return made
+        }
     }
 }

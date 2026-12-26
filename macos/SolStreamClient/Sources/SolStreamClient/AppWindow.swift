@@ -1104,6 +1104,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // composes here, and only what it settles on goes to the PC.
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
+        capture.sizeDrawingUnscaled = { [weak view] in view?.sizeDrawingUnscaled($0) }
         capture.settlesComposition = { [weak view] in view?.settleComposition() }
         view.onMarkedText = { [weak self] text in self?.showComposition(text) }
         window.initialFirstResponder = view
@@ -1724,8 +1725,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
         ownedWindows.forEach { $0.rebind(to: fresh) }
     }
 
+    /// Another app is coming forward; before this window gives up the keyboard.
+    func appIsLeaving() {
+        inputCapture?.appIsLeaving()
+        ownedWindows.forEach { $0.appIsLeaving() }
+    }
+
     func windowDidResignKey(_ notification: Notification) {
-        inputCapture?.keyboardIsLeaving()
         metalView?.dropComposition()
         inputCapture?.disableCapture()
         keyboardChanged()

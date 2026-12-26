@@ -57,7 +57,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// the marker to another application -- or, matching nothing, lifted the
     /// one-open-at-a-time guard with it.
     private var isBusy = false
-    private var busyKey: String?
+    private(set) var busyKey: String?
     private var iconCache: [String: CGImage] = [:]
     private var requestedIcons: Set<String> = []
     /// Set by the owner so rows can ask the host for their icon.
@@ -332,10 +332,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         //
         // A launch already under way owns the list — the row is showing its
         // progress and the window it is waiting for is about to appear, which
-        // would rebuild the list out from under it. A list that has shown
-        // nothing yet is filled all the same: it took over an open from the one
-        // before it, and was empty until that ended.
-        guard !isBusy || !hasPresented else { return }
+        // would rebuild the list out from under it. A list with nothing in
+        // it is filled all the same: it took over an open from the one before
+        // it, and was empty until that ended.
+        guard !isBusy || allRows.isEmpty else { return }
         // And nobody asked for this refresh, so it must not move the selection.
         // applyFilter drops it back to the first row, which is right when the
         // person is typing and wrong when something opened Notepad on the PC
@@ -383,6 +383,15 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if let keepKey, let again = rows.firstIndex(where: { $0.key == keepKey }) {
             tableView.selectRowIndexes(IndexSet(integer: again), byExtendingSelection: false)
             if sawSelection { tableView.scrollRowToVisible(again) }
+        }
+        if isBusy {
+            // The row being opened, not the first: that one looked like it,
+            // and was what Return opened once this had failed. Nothing, when
+            // it is not here.
+            let opened = rows.firstIndex { $0.key == busyKey }
+            tableView.selectRowIndexes(opened.map { IndexSet(integer: $0) } ?? [],
+                                       byExtendingSelection: false)
+            if let opened { tableView.scrollRowToVisible(opened) }
         }
         if !sawSelection, let clip, let origin {
             tableView.tile()    // to the height of the new list, or its end is not known
@@ -493,7 +502,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// A launch is slow — a cold start is many seconds — so the row grows a
     /// progress line in place rather than a modal taking the window over. The
     /// list stays interactive; nothing about it moves.
-    func showBusy(_ message: String) {
+    /// - Parameter key: the row, for a list that takes the open over from the
+    ///   one before it and has no rows yet; the selected one otherwise.
+    func showBusy(_ message: String, key: String? = nil) {
         showsFailure = false
         note = nil
         setSpinning(true)
@@ -506,7 +517,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // selection may have moved in between: the row is the first one's.
         if !isBusy {
             let selected = tableView.selectedRow
-            busyKey = selected >= 0 && selected < rows.count ? rows[selected].key : nil
+            busyKey = key ?? (selected >= 0 && selected < rows.count ? rows[selected].key : nil)
         }
         isBusy = true
         reloadRows(withKey: busyKey)

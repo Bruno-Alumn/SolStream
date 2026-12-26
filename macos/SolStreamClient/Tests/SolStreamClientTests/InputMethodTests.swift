@@ -50,6 +50,27 @@ final class InputMethodTests: XCTestCase {
         XCTAssertEqual(shown, ["か", "かな", nil])
     }
 
+    /// Told to forget its word, an input method may answer by typing it.
+    func testAWordSettledHereIsTypedOnce() {
+        let view = MetalView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        view.forgetsMarkedText = { [unowned view] in
+            view.insertText("한", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        var typed: [String] = []
+        view.onInsertText = { typed.append($0) }
+        func compose() {
+            view.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        compose()
+        view.settleComposition()
+        XCTAssertEqual(typed, ["한"])
+        compose()
+        view.dropComposition()
+        XCTAssertEqual(typed, ["한"], "a dropped word was typed")
+        XCTAssertFalse(view.hasMarkedText())
+    }
+
     /// Dropping the word -- Escape in the input method -- types nothing.
     func testADroppedWordTypesNothing() {
         let view = MetalView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))

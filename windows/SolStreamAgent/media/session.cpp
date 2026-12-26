@@ -127,7 +127,8 @@ constexpr int kSilenceTimeoutMs = 15000;
 /// nothing when they are let go of, and believes them held. So this must be
 /// longer than the 5 s after which it gives a silent host up itself and opens
 /// a new session, which presses what the hand still holds: at 3 s, a gap in
-/// the Wi-Fi of between the two stopped a game walking with W still held.
+/// the Wi-Fi of between the two stopped a game walking with W still held. A gap
+/// only on the way here is still not covered: the Mac hears this PC all along.
 constexpr double kHeldThroughSilenceMs = 6000.0;
 
 LARGE_INTEGER g_frequency{};

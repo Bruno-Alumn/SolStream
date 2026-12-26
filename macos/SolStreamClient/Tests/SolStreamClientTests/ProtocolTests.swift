@@ -104,6 +104,29 @@ final class PointerMappingTests: XCTestCase {
         InputCapture.unitPoint(viewPoint: point, viewSize: view, source: source, isFlipped: true)
     }
 
+    /// A picture a pixel smaller than its window is drawn from the top left,
+    /// pixel for pixel, with its last pixels repeated: so is the pointer.
+    func testAPictureDrawnUnscaledIsMappedPixelForPixel() throws {
+        let source = CGRect(x: 100, y: 50, width: 1601, height: 999)
+        let view = CGSize(width: 801, height: 500), pixels = CGSize(width: 1602, height: 1000)
+        func unit(_ x: CGFloat, _ y: CGFloat, clamped: Bool = false) -> CGPoint? {
+            let point = CGPoint(x: x, y: y)
+            return clamped
+                ? InputCapture.clampedUnitPoint(viewPoint: point, viewSize: view, source: source,
+                                                isFlipped: true, unscaled: pixels)
+                : InputCapture.unitPoint(viewPoint: point, viewSize: view, source: source,
+                                         isFlipped: true, unscaled: pixels)
+        }
+        XCTAssertEqual(unit(0, 0), .zero, "the first pixel took no click")
+        let inside = try XCTUnwrap(unit(800, 400))
+        XCTAssertEqual(inside.x * 1601, 1600, accuracy: 0.001)
+        XCTAssertEqual(inside.y * 999, 800, accuracy: 0.001)
+        XCTAssertEqual(unit(801, 500), CGPoint(x: 1, y: 1))
+        XCTAssertNil(unit(-1, 10))
+        XCTAssertNil(unit(802, 10))
+        XCTAssertEqual(unit(900, -5, clamped: true), CGPoint(x: 1, y: 0))
+    }
+
     /// Shapes match, so the picture fills the view and the mapping is linear.
     func testMatchingAspectMapsLinearly() {
         let view = CGSize(width: 800, height: 500)

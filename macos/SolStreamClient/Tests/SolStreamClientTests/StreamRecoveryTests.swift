@@ -110,11 +110,12 @@ final class StreamRecoveryTests: XCTestCase {
 
     /// HEVC chosen on a Mac that cannot decode it: asked for again as it was,
     /// each restart failed as the last had. Not for one that showed a picture,
-    /// or that nothing reached.
+    /// or whose keyframes the network lost.
     func testAStreamThisMacCannotDecodeIsAskedForInH264() {
-        XCTAssertTrue(AppDelegate.fallsBackToH264(codec: .hevc, received: 300, decoded: 0))
-        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, received: 300, decoded: 1))
-        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, received: 0, decoded: 0))
-        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .h264, received: 300, decoded: 0))
+        XCTAssertTrue(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 2, decoded: 0))
+        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 2, decoded: 1))
+        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 1, decoded: 0))
+        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .hevc, keyframes: 0, decoded: 0))
+        XCTAssertFalse(AppDelegate.fallsBackToH264(codec: .h264, keyframes: 2, decoded: 0))
     }
 }

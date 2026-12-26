@@ -305,9 +305,50 @@ final class AppListMoveTests: XCTestCase {
         XCTAssertEqual(table(in: list)?.numberOfRows, 1)
         XCTAssertEqual(list.statusText, "Opening Notepad on TEST-PC…")
         XCTAssertTrue(list.isOpening)
+        func views(in view: NSView?) -> [NSView] { (view?.subviews ?? []).flatMap { [$0] + views(in: $0) } }
+        let all = views(in: list.window.contentView)
+        XCTAssertEqual(all.compactMap { $0 as? NSProgressIndicator }.map(\.isHidden), [false])
+        XCTAssertEqual(all.compactMap { $0 as? NSButton }.filter { $0.title == "Open" }.map(\.isEnabled),
+                       [false])
         // From then on it is left alone, as any list with an open under way is.
         list.present(windows: [], apps: [])
         XCTAssertEqual(table(in: list)?.numberOfRows, 1)
+    }
+
+    /// The row being opened is the one marked on the new list, whichever comes
+    /// first there: its window cannot be quit under the open, and Return after
+    /// a failure tries it again.
+    func testTheRowBeingOpenedIsTheSameOneOnTheNewList() throws {
+        let calculator = RemoteWindow(
+            id: 3, pid: 30, title: "Calculator", className: "Calculator", x: 0, y: 0, width: 80,
+            height: 60, isOccluded: false, occludedBy: nil, captionInset: 0)
+        try moveWhileProving(during: { [app] in
+            let list = try XCTUnwrap(app?.picker)
+            list.present(windows: [Self.window], apps: [])
+            try self.pressReturn(in: list)
+        })
+        let list = try XCTUnwrap(app.picker)
+        // An empty answer first does not keep the next from filling it.
+        list.present(windows: [], apps: [])
+        list.present(windows: [calculator, Self.window], apps: [])
+        let table = try XCTUnwrap(table(in: list))
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(table.selectedRow, 1, "Calculator was marked as opening")
+        XCTAssertEqual(list.busyKey, AppPicker.key(of: .running(Self.window)))
+        list.clearBusy()
+        list.present(windows: [calculator, Self.window], apps: [])
+        XCTAssertEqual(table.selectedRow, 1, "Return would open Calculator")
+    }
+
+    /// An open that failed before the list moved is over on the new one too.
+    func testAnOpenThatEndedIsNotTakenAlong() throws {
+        try moveWhileProving(during: { [app] in
+            let list = try XCTUnwrap(app?.picker)
+            list.present(windows: [Self.window], apps: [])
+            list.showBusy("Opening Notepad on TEST-PC…")
+            list.clearBusy()
+        })
+        XCTAssertEqual(app.picker?.isOpening, false, "nothing would ever end it")
     }
 
     // MARK: - A refusal for good
