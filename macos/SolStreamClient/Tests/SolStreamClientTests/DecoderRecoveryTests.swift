@@ -11,6 +11,8 @@ final class DecoderRecoveryTests: XCTestCase {
         XCTAssertTrue(SessionRecovery.dropsSession(kVTInvalidSessionErr))
         XCTAssertTrue(SessionRecovery.dropsSession(kVTVideoDecoderMalfunctionErr))
         XCTAssertTrue(SessionRecovery.dropsSession(kVTVideoDecoderBadDataErr))
+        XCTAssertTrue(SessionRecovery.dropsSession(kVTVideoDecoderRemovedErr))
+        XCTAssertTrue(SessionRecovery.dropsSession(kVTSessionMalfunctionErr))
         XCTAssertFalse(SessionRecovery.dropsSession(noErr))
         XCTAssertFalse(SessionRecovery.dropsSession(kVTVideoDecoderNotAvailableNowErr))
     }
@@ -102,6 +104,23 @@ final class DecoderRecoveryTests: XCTestCase {
         _ = recovery.admit(isIdr: true)
         _ = recovery.sessionDropped(beforeIdr: false)
         XCTAssertEqual(recovery.keyframeWait(0.5), 0)
+    }
+
+    /// A failure that says nothing of the session, going on through the IDRs
+    /// sent to mend it: the session is given up all the same.
+    func testASessionThatFailsOnIdrsIsGivenUpWhateverItSays() {
+        var recovery = SessionRecovery()
+        let status = kVTVideoDecoderNotAvailableNowErr
+        XCTAssertTrue(recovery.admit(isIdr: true))
+        recovery.pictureDecoded()
+        XCTAssertFalse(recovery.costsSession(status), "one lost frame")
+        XCTAssertTrue(recovery.admit(isIdr: true))
+        XCTAssertFalse(recovery.costsSession(status), "it may be of a frame before the IDR")
+        XCTAssertTrue(recovery.admit(isIdr: true))
+        XCTAssertTrue(recovery.costsSession(status))
+        XCTAssertFalse(recovery.costsSession(noErr))
+        recovery.pictureDecoded()
+        XCTAssertFalse(recovery.costsSession(status), "it works again")
     }
 
     /// A healthy stream's IDRs, each followed by pictures, never back off.

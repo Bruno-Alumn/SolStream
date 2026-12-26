@@ -355,7 +355,7 @@ public final class VideoDecoder {
             lastDecodeErrorLog = now
         }
 
-        guard SessionRecovery.dropsSession(status) else {
+        guard recovery.costsSession(status) else {
             // Not one that costs the session, but the frame is still lost --
             // and with it the picture the next ones are built on. Without a
             // new IDR they decode against something that never existed, and
@@ -588,11 +588,23 @@ struct SessionRecovery {
     /// A failure dropped the session, and only an IDR can start the next one.
     private(set) var awaitingIdr = false
 
-    /// The statuses Apple documents as recoverable only by a new session.
+    /// The statuses that say the session itself is no use any more: those
+    /// Apple documents as recoverable only by a new one, and a decoder or
+    /// session that has gone.
     static func dropsSession(_ status: OSStatus) -> Bool {
         status == kVTInvalidSessionErr
             || status == kVTVideoDecoderMalfunctionErr
             || status == kVTVideoDecoderBadDataErr
+            || status == kVTVideoDecoderRemovedErr
+            || status == kVTSessionMalfunctionErr
+    }
+
+    /// Whether a failure costs the session: by what it says, or because two
+    /// IDRs have gone into it since it last gave a picture. Whatever is wrong,
+    /// the next one is better off in a new session than in that one. Two, as
+    /// the failure may be of a frame from before the first.
+    func costsSession(_ status: OSStatus) -> Bool {
+        Self.dropsSession(status) || (status != noErr && failedKeyframes >= 2)
     }
 
     /// IDRs let through since a picture last came out of the session. One

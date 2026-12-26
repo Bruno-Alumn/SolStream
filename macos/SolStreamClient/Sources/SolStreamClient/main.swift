@@ -2871,7 +2871,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // moved.
         let host = streamHost ?? host
         guard !recoveringMedia, !appWindows.isEmpty,
-              let request = mediaRequest, let config = streamConfig else { return }
+              var request = mediaRequest, let config = streamConfig else { return }
         followDisplay(in: agent.displays, place: true)
         guard let display = streamDisplay else { return }
 
@@ -2900,6 +2900,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               + "that no other Mac is connecting to it, then choose Try Again.")
                 return
             }
+        }
+
+        // A Mac that cannot decode what it asked for would only ask for it
+        // again, until it gave up.
+        if countsTowardLimit, let session,
+           Self.fallsBackToH264(codec: session.videoCodec, received: session.mediaCounters.frames,
+                                decoded: session.framesDecoded) {
+            Log.error("[app] this Mac showed nothing of the \(session.videoCodec.title) picture; "
+                      + "asking for H.264")
+            request.videoCodecs = [.h264]
+            mediaRequest = request
         }
 
         recoveringMedia = true
@@ -2970,6 +2981,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.appWindows.forEach { $0.inputBecameLive() }
             Log.info("[app] stream restarted")
         }
+    }
+
+    /// Whether a stream that was lost is asked for in H.264 next, which every
+    /// Mac decodes: pictures came in another codec, and not one came out.
+    static func fallsBackToH264(codec: VideoCodec, received: UInt64, decoded: UInt64) -> Bool {
+        codec != .h264 && received > 0 && decoded == 0
     }
 
     // MARK: - Settings

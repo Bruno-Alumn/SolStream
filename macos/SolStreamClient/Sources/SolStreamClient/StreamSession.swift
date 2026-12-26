@@ -222,6 +222,8 @@ final class StreamSession {
         return framesDelivered
     }
 
+    var videoCodec: VideoCodec { media.videoCodec }
+
     var mediaCounters: MediaCounters {
         counterLock.lock()
         defer { counterLock.unlock() }
