@@ -119,6 +119,28 @@ def administrators_window(stream):
         window.destroy()
 
 
+def button_is_down():
+    return bool(user.GetAsyncKeyState(1) & 0x8000)
+
+
+def wait(stream, seconds, shown=None):
+    until = time.monotonic() + seconds
+    stream.run(lambda: (shown and shown.update()) or time.monotonic() > until, seconds + 5, "")
+
+
+def in_front(window):
+    return user.GetForegroundWindow() == user.GetParent(window.winfo_id())
+
+
+def pointer_over(window):
+    return window.winfo_rootx() + 150, window.winfo_rooty() + 100
+
+
+def move_to(stream, display, x, y):
+    stream.move(round((x - display["x"]) * 65535 / display["w"]),
+                round((y - display["y"]) * 65535 / display["h"]))
+
+
 def test(token):
     control = Control("127.0.0.1", token)
     check(control.authenticate().get("ok"), "pairs")
@@ -142,23 +164,45 @@ def test(token):
         stream.run(ctrl_is_down, 5, "Ctrl never went down")
         with administrators_window(stream) as shown:
             ctrl(0)
-            until = time.monotonic() + 1.5
-            stream.run(lambda: shown.update() or time.monotonic() > until, 5, "")
+            wait(stream, 1.5, shown)
             check(ctrl_is_down(), "Windows drops the release there, and Ctrl stays down")
+            # Pressed again in vain, as anybody would.
+            ctrl(1)
+            ctrl(0)
         stream.run(lambda: not ctrl_is_down(), 5, "Ctrl stayed down")
         check(True, "the host lets go of it once that window is gone")
         # Pressed and let go of over it, Ctrl never went down: down afterwards,
         # it is held by a hand at the PC.
-        with administrators_window(stream):
+        with administrators_window(stream) as shown:
             ctrl(1)
             check(not ctrl_is_down(), "nor does Windows let it go down there")
             ctrl(0)
+            wait(stream, 1.5, shown)
         user.keybd_event(0x11, CTRL_SCAN, 0, 0)
-        until = time.monotonic() + 1.5
-        stream.run(lambda: time.monotonic() > until, 5, "")
+        wait(stream, 1.5)
         check(ctrl_is_down(), "one held at the PC itself stays down")
+        user.keybd_event(0x11, CTRL_SCAN, 2, 0)
+        # Such a window under the pointer, with another in front.
+        with administrators_window(stream) as shown:
+            inside = pointer_over(shown)
+            user.SetForegroundWindow(int(window["id"]))
+            wait(stream, 0.5, shown)
+            check(not in_front(shown), "the streamed window is in front again")
+            move_to(stream, display, 200, 200)
+            stream.button(1)
+            stream.settle("the button was never acknowledged")
+            check(button_is_down(), "the button goes down in the streamed window")
+            move_to(stream, display, *inside)
+            stream.button(0)
+            stream.settle("the button's release was never acknowledged")
+            wait(stream, 0.3, shown)
+            print(f"  the button is {'down' if button_is_down() else 'up'} after a release over it",
+                  flush=True)
+        stream.run(lambda: not button_is_down(), 5, "the button stayed down")
+        check(True, "and it is up once that window is gone")
     finally:
         user.keybd_event(0x11, CTRL_SCAN, 2, 0)
+        user.mouse_event(4, 0, 0, 0, 0)
 
 
 def main():

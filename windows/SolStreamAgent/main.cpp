@@ -3584,7 +3584,7 @@ solstream::HdrWatch g_hdr_watch;
 /// Look at the displays once, and answer the questions they settle: whether
 /// the capture display has to be chosen again, whether the Mac has to be told
 /// they changed, and whether the display chosen is one nobody can see. And
-/// keep HDR off on the virtual display while a Mac streams from it. Watcher
+/// keep HDR off on the virtual display while a Mac is connected. Watcher
 /// thread only, which runs in every host, headless and session 0 included.
 void LookAtDisplays() {
     const std::vector<Display> displays = EnumerateDisplays();
@@ -7799,6 +7799,9 @@ void ServeClient(SOCKET client) {
                 FieldString(line, "pushes", pushes);
                 InterlockedExchange(&g_push_features, solstream::PushFeaturesFrom(pushes));
                 InterlockedExchange(&g_push_authorised, 1);
+                // HDR may have been turned on while no Mac was here.
+                g_displays_said_changed = true;
+                if (g_watcher_wake) { SetEvent(g_watcher_wake); }
                 if (!SendLine(client, DisplaysJson(EnumerateDisplays()))) {
                     return;
                 }

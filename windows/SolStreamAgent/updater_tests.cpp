@@ -7210,7 +7210,7 @@ void TestReleaseDoubts() {
     ReleaseDoubts doubts;
     const auto sent = [&](const INPUT& input, bool before, bool after) {
         CHECK(doubts.Sending(&input, 1));
-        doubts.Sent(&input, 1, before, after);
+        doubts.Sent(&input, 1, 1, before, after);
     };
     const INPUT moved = mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 0);
     CHECK(!doubts.Sending(&moved, 1));
@@ -7262,18 +7262,55 @@ void TestReleaseDoubts() {
 
     // Refused, and so owed elsewhere: only what was sent is in doubt.
     CHECK(doubts.Sending(&release, 1));
-    doubts.Sent(&release, 0, true, true);
+    doubts.Sent(&release, 1, 0, true, true);
     CHECK(!doubts.Any());
     // A key pressed and let go of over and over is one doubt, and one that
     // ends pressed is none.
     const INPUT chord[] = {press, release, press, release};
     CHECK(doubts.Sending(chord, 4));
-    doubts.Sent(chord, 4, false, true);
+    doubts.Sent(chord, 4, 4, false, true);
     drops = false;
     sends = 0;
     CHECK(doubts.Look(is_down, send) == 1 && sends == 1);
-    doubts.Sent(chord, 3, false, true);
+    doubts.Sent(chord, 3, 3, false, true);
     CHECK(!doubts.Any());
+
+    // Down, let go of in vain, and then pressed in vain as well: still down.
+    const auto stuck = [&] {
+        sent(press, false, false);
+        sent(release, true, true);
+        down = {VK_LCONTROL};
+        drops = false;
+        sends = 0;
+    };
+    const auto comes_up = [&] {
+        CHECK(doubts.Look(is_down, send) == 1 && sends == 1 && down.empty());
+        doubts.Look(is_down, send);
+        doubts.Look(is_down, send);
+        CHECK(!doubts.Any());
+    };
+    stuck();
+    sent(press, true, true);
+    CHECK(!doubts.Any() && doubts.Look(is_down, send) == 0);
+    sent(release, true, true);
+    comes_up();
+    // Let go of once the window has gone: that one arrived.
+    stuck();
+    sent(press, true, true);
+    sent(release, false, false);
+    CHECK(!doubts.Any());
+    // A press that the lock screen refused.
+    stuck();
+    CHECK(doubts.Sending(&press, 1));
+    doubts.Sent(&press, 1, 0, false, false);
+    comes_up();
+    // A key held down goes on being pressed.
+    sent(press, false, false);
+    for (int i = 0; i < 3; ++i) { sent(press, true, true); }
+    sent(release, true, true);
+    down = {VK_LCONTROL};
+    sends = 0;
+    comes_up();
 }
 
 /// A window that takes the keyboard is said once it has kept it, taken back at

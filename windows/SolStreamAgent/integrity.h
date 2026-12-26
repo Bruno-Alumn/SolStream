@@ -53,7 +53,9 @@ inline bool FrontIsOutOfReach() {
     window = nullptr;
     const DWORD own = IntegrityOf(GetCurrentProcess());
     const HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    const DWORD theirs = handle ? IntegrityOf(handle) : 0;
+    // Refused, as the UAC prompt's on a desktop that is not dimmed may be: above.
+    const DWORD theirs = handle ? IntegrityOf(handle)
+                       : GetLastError() == ERROR_ACCESS_DENIED ? MAXDWORD : 0;
     if (handle) {
         CloseHandle(handle);
     }

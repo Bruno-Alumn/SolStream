@@ -9,8 +9,8 @@
 //
 // So what was let go of with such a window in front is looked at once input
 // reaches the PC again, and let go of again if it is down after all. Nothing
-// else is: a key that is down then is held by a hand at the PC. Nor is one that
-// was pressed over such a window too, which never went down.
+// else is: a key that is down then is held by a hand at the PC. Nor is one whose
+// every press was over such a window too, which never went down.
 //
 // Apart from input.cpp, which builds only with MSVC, so that updater_tests.cpp
 // can check it. Used from the threads that send input and from the watcher.
@@ -24,8 +24,8 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <mutex>
-#include <vector>
 
 namespace solstream::media {
 
@@ -77,37 +77,49 @@ public:
         bool any = false;
         for (UINT i = 0; i < count; ++i) {
             bool up = false;
-            const int key = VirtualKeyOf(inputs[i], &up);
-            any = any || key != 0;
-            if (key != 0 && !up) { Forget(key); }
+            Key* key = Find(inputs[i], &up);
+            any = any || key;
+            if (key && !up) { key->pressed_again = true; }
         }
         return any;
     }
 
-    /// The first `count` of them were sent, or so Windows says, with a window
-    /// in front that is out of reach `before` that, and `after`. One pressed
-    /// again further on, as in a chord sent whole, is held.
-    void Sent(const INPUT* inputs, UINT count, bool before, bool after) {
+    /// The first `sent` of them were sent, or so Windows says, with a window
+    /// in front that is out of reach `before` that, and `after`.
+    ///
+    /// A press dropped there leaves the key as it was, which may be down from
+    /// before: only one that arrived settles a doubt.
+    void Sent(const INPUT* inputs, UINT count, UINT sent, bool before, bool after) {
         std::lock_guard<std::mutex> guard(lock_);
-        for (UINT i = 0; i < count; ++i) {
-            bool up = false;
-            const int key = VirtualKeyOf(inputs[i], &up);
-            if (key == 0) { continue; }
-            Forget(key);
-            const auto never = std::find(never_down_.begin(), never_down_.end(), key);
-            const bool was_down = never == never_down_.end();
-            if (!was_down) { never_down_.erase(never); }
+        bool up = false;
+        // Refused, as on the lock screen, and so not held after all.
+        for (UINT i = sent; i < count; ++i) {
+            Key* key = Find(inputs[i], &up);
+            if (key && !up) { key->pressed_again = false; }
+        }
+        for (UINT i = 0; i < sent; ++i) {
+            Key* key = Find(inputs[i], &up);
+            if (!key) { continue; }
             if (!up) {
-                if (before && after) { never_down_.push_back(key); }
-            } else if (was_down && (before || after)) {
-                doubts_.push_back({key, inputs[i], 0, 0});
+                if (before && after) {
+                    key->pressed_again = true;
+                } else {
+                    *key = Key{};
+                    key->went_down = true;
+                }
+            } else if (!before && !after) {
+                *key = Key{};
+            } else if (key->went_down) {
+                *key = Key{};
+                key->went_down = key->in_doubt = true;
+                key->up = inputs[i];
             }
         }
     }
 
     bool Any() const {
         std::lock_guard<std::mutex> guard(lock_);
-        return !doubts_.empty();
+        return std::any_of(keys_.begin(), keys_.end(), [](const Key& key) { return key.Due(); });
     }
 
     /// With input reaching the PC: let go of what is down after all, by
@@ -116,42 +128,48 @@ public:
     int Look(IsDown is_down, Send send) {
         std::lock_guard<std::mutex> guard(lock_);
         int sent = 0;
-        for (Doubt& doubt : doubts_) {
-            if (!is_down(doubt.key)) {
-                ++doubt.seen_up;
+        for (size_t i = 0; i < keys_.size(); ++i) {
+            Key& key = keys_[i];
+            if (!key.Due()) { continue; }
+            if (!is_down((int) i)) {
+                if (++key.seen_up >= kSeenUp) { key = Key{}; }
                 continue;
             }
-            doubt.seen_up = 0;
-            if (++doubt.tries <= kTries) {
-                send(doubt.up);
-                ++sent;
+            key.seen_up = 0;
+            if (++key.tries > kTries) {
+                key = Key{};
+                continue;
             }
+            send(key.up);
+            ++sent;
         }
-        doubts_.erase(std::remove_if(doubts_.begin(), doubts_.end(),
-                                     [](const Doubt& doubt) {
-                                         return doubt.seen_up >= kSeenUp || doubt.tries > kTries;
-                                     }),
-                      doubts_.end());
         return sent;
     }
 
 private:
-    struct Doubt {
-        int key;
-        INPUT up;
-        int seen_up;
-        int tries;
+    struct Key {
+        /// A press of it arrived, and no release since is sure to have.
+        bool went_down = false;
+        /// Its last release may have been dropped.
+        bool in_doubt = false;
+        /// Pressed since, which was dropped or is on its way: left alone until
+        /// it is let go of.
+        bool pressed_again = false;
+        int seen_up = 0;
+        int tries = 0;
+        INPUT up{};
+
+        bool Due() const { return in_doubt && !pressed_again; }
     };
 
-    void Forget(int key) {
-        doubts_.erase(std::remove_if(doubts_.begin(), doubts_.end(),
-                                     [key](const Doubt& doubt) { return doubt.key == key; }),
-                      doubts_.end());
+    /// The key or button of an input, if it is one.
+    Key* Find(const INPUT& input, bool* up) {
+        const int key = VirtualKeyOf(input, up);
+        return key > 0 && key < (int) keys_.size() ? &keys_[(size_t) key] : nullptr;
     }
 
     mutable std::mutex lock_;
-    std::vector<Doubt> doubts_;     // one a key at most
-    std::vector<int> never_down_;   // pressed over a window out of reach
+    std::array<Key, 256> keys_{};  // by virtual key
 };
 
 }  // namespace solstream::media

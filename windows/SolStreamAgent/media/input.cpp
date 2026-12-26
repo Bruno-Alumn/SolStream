@@ -37,7 +37,7 @@ UINT SendTagged(UINT count, INPUT* inputs, int size) {
     }
     const bool before = FrontIsOutOfReach();
     const UINT sent = SendInput(count, inputs, size);
-    g_doubts.Sent(inputs, sent, before, FrontIsOutOfReach());
+    g_doubts.Sent(inputs, count, sent, before, FrontIsOutOfReach());
     return sent;
 }
 
