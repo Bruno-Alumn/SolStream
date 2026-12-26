@@ -38,15 +38,19 @@ extension AppWindow {
 final class SlowToAnswerTests: XCTestCase {
     private var delays: [TimeInterval] = []
 
-    override func setUp() {
-        super.setUp()
+    /// The PC here asks for no token, which a Mac that has one for its
+    /// address does not take.
+    private var store: TemporaryPairings?
+
+    override func setUpWithError() throws {
+        store = try TemporaryPairings()
         delays = AppWindow.placementRetryDelays
         AppWindow.placementRetryDelays = [0.05, 0.05, 0.05, 0.05]
     }
 
     override func tearDown() {
         AppWindow.placementRetryDelays = delays
-        super.tearDown()
+        store = nil
     }
 
     /// What the PC was asked, in order, by a window placed on one that

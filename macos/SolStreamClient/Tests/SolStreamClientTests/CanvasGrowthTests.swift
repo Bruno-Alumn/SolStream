@@ -13,6 +13,11 @@ final class CanvasGrowthTests: XCTestCase {
                       isPrimary: true, isCaptured: true)
     }
 
+    // The pairing made here is not left for the tests after it.
+    private var store: TemporaryPairings?
+    override func setUpWithError() throws { store = try TemporaryPairings() }
+    override func tearDown() { store = nil }
+
     private static let token = "00112233445566778899aabbccddeeff"
 
     // MARK: - What to ask for
@@ -196,5 +201,25 @@ final class CanvasGrowthTests: XCTestCase {
     func testASmallerScreenAsksForNothing() throws {
         let seen = try outcome(wanting: CGSize(width: 1920, height: 1080)) { _ in (.zero, true) }
         XCTAssertEqual(seen.canvases.count, 0)
+    }
+}
+
+/// A token store of a test's own, until it lets go of it.
+final class TemporaryPairings {
+    private let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("solstream-pairings-\(UUID().uuidString)", isDirectory: true)
+    private let namesBefore = TokenStore.namesDefaults
+
+    init() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        TokenStore.directoryOverride = folder
+        TokenStore.namesDefaults = try XCTUnwrap(
+            UserDefaults(suiteName: folder.appendingPathComponent("names").path))
+    }
+
+    deinit {
+        TokenStore.directoryOverride = nil
+        TokenStore.namesDefaults = namesBefore
+        try? FileManager.default.removeItem(at: folder)
     }
 }
