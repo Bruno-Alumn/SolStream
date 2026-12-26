@@ -225,6 +225,9 @@ final class ClipboardBridge {
     /// The PC's clipboard number whose picture was asked for its mark in vain,
     /// how often, and when it may be asked for again.
     private var markless: (sequence: Int, tries: Int, until: Date)?
+    /// The PC's clipboard number whose picture was there before this bridge
+    /// looked, and is not brought over.
+    private var pictureAtBaseline: Int?
     /// `held` is a picture of this Mac's that the PC took, and has not said
     /// is the Mac's.
     private var heldWasSent = false { didSet { remember() } }
@@ -806,7 +809,12 @@ final class ClipboardBridge {
                 if self.adoptsRemoteBaseline
                     || (isFirst && self.untakenChangeCount == self.pasteboard.changeCount) {
                     self.adoptsRemoteBaseline = false
-                    if !remote.isUnchanged { self.held = Held(remote) }
+                    guard !remote.isUnchanged else { return }
+                    self.held = Held(remote)
+                    if self.held == .picture(mark: nil), remote.isOurs != true {
+                        self.pictureAtBaseline = remote.sequence
+                        handedOff = self.learnItsPicture(sequence: remote.sequence)
+                    }
                     return
                 }
                 guard !remote.isUnchanged else {
@@ -918,9 +926,10 @@ final class ClipboardBridge {
     }
 
     /// Whether the PC's clipboard has what it had when it was last looked at,
-    /// and that is older than what is here. Only while a copy is kept: at any
-    /// other time the same words copied again there are to come, and cannot be
-    /// told from a number that moved by itself.
+    /// and that is older than what is here. Only while a copy is kept, or when
+    /// the host says that whoever copied it is gone: at any other time the same
+    /// words copied again there are to come, and cannot be told from a number
+    /// that moved by itself.
     /// - Parameter hadPicture: what `askHost` said of it.
     /// - Parameter pushed: `pushedPicture`, if this is the first answer since;
     ///   `pushedText` likewise.
@@ -943,7 +952,7 @@ final class ClipboardBridge {
         }
         // Also with something newer copied here while it was asked.
         if hadPicture { return true }
-        guard keepsUntaken else { return false }
+        guard keepsUntaken || remote.isLeft else { return false }
         guard let now = Held(remote) else { return false }
         if case .picture = now {
             guard remote.isOurs == nil, pushed != nil else { return false }
@@ -963,18 +972,20 @@ final class ClipboardBridge {
     }
 
     /// Read the PC's clipboard, and say with it whether a picture there is the
-    /// one there before, under another number. Only while a copy is kept, as in
-    /// `isWhatItHad`, and only of a picture whose mark is known: any other is
-    /// taken for a new one. No answer when its mark cannot be had just now: taken
-    /// for new, it would go over the kept copy for good.
+    /// one there before, under another number. Only as in `isWhatItHad`, and
+    /// only of a picture whose mark is known: any other is taken for a new one,
+    /// unless the host says it is not. No answer when its mark cannot be had just
+    /// now: taken for new, it would go over the kept copy for good.
     private func askHost(_ done: @escaping (AgentConnection.RemoteClipboard?, _ hadPicture: Bool) -> Void) {
-        var mark: String?
-        if keepsUntaken, case .picture(let known) = held { mark = known }
+        var hadOne = false, mark: String?
+        if case .picture(let known) = held { (hadOne, mark) = (true, known) }
+        let keepsUntaken = keepsUntaken
         // Not read below, which runs on the connection's queue.
         let markless = markless
         host.read(lastRemoteSequence) { [weak self, host] remote in
-            guard let mark, let remote, !remote.isUnchanged, remote.hasImage, remote.text.isEmpty,
-                  remote.isOurs != true else { return done(remote, false) }
+            guard hadOne, let remote, keepsUntaken || remote.isLeft, !remote.isUnchanged, remote.hasImage,
+                  remote.text.isEmpty, remote.isOurs != true else { return done(remote, false) }
+            guard let mark else { return done(remote, remote.isLeft) }
             if let markless, markless.sequence == remote.sequence, Date() < markless.until {
                 return done(nil, false)
             }
@@ -996,11 +1007,14 @@ final class ClipboardBridge {
     /// The PC's clipboard has not moved, and what it holds is a picture this
     /// bridge has not seen: its mark is learned now, while a copy is kept that
     /// the picture is older than. Or one it sent, to a host that does not say
-    /// whose it is: that at once, as the next copy may be made with the
-    /// connection gone. Fetched at any other time it would be for nothing.
-    /// True when that is under way, and settles by itself.
+    /// whose it is, or one that was there before the bridge: those at once, as
+    /// the next copy may be made with the connection gone, or be refused by a
+    /// clipboard that cannot be read then either. Fetched at any other time it
+    /// would be for nothing. True when that is under way, and settles by itself.
     private func learnItsPicture(sequence: Int) -> Bool {
-        guard keepsUntaken || heldWasSent, !syncAgain, held == .picture(mark: nil),
+        let wasThere = pictureAtBaseline == sequence
+            && (markless?.sequence == sequence ? markless!.tries : 0) < Self.markTries
+        guard keepsUntaken || heldWasSent || wasThere, !syncAgain, held == .picture(mark: nil),
               markless?.sequence != sequence || Date() >= markless!.until else { return false }
         host.imageMark(sequence) { [weak self] mark in
             DispatchQueue.main.async {

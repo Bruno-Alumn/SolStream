@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cstring>
 #include <cwchar>
+#include <functional>
 #include <initializer_list>
+#include <mutex>
 
+#include "clipboard_look.h"
 #include "transfer.h"
 #include "util.h"
 
@@ -334,10 +337,38 @@ DWORD ClipboardSequence() {
     return GetClipboardSequenceNumber();
 }
 
-std::string ClipboardGetJson() {
+bool ClipboardOwnerAnswers() {
+    HWND owner = GetClipboardOwner();
+    if (!owner) {
+        return true;
+    }
+    DWORD_PTR result = 0;
+    return !IsHungAppWindow(owner)
+        && SendMessageTimeoutW(owner, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 250, &result) != 0;
+}
+
+namespace {
+std::mutex g_look_mutex;
+ClipboardLook g_look;
+
+/// `"left"` when the copy the Mac has already seen is still there, and only the
+/// program that made it is gone. The caller must have the clipboard open.
+std::string ClipboardLeftField(long long since, const std::string& body) {
+    std::lock_guard<std::mutex> guard(g_look_mutex);
+    return g_look.Left(ClipboardSequence(), since, GetClipboardOwner() != nullptr,
+                       std::hash<std::string>{}(body))
+        ? ",\"left\":true" : "";
+}
+}  // namespace
+
+std::string ClipboardGetJson(long long since) {
+    constexpr char kBusy[] = "{\"type\":\"clipboard\",\"ok\":false,\"message\":\"clipboard busy\"}";
+    if (!ClipboardOwnerAnswers()) {
+        return kBusy;
+    }
     ClipboardLock lock;
     if (!lock.held()) {
-        return "{\"type\":\"clipboard\",\"ok\":false,\"message\":\"clipboard busy\"}";
+        return kBusy;
     }
     // A password manager marks what it copies as not for clipboard tools, and
     // this sync is one. On the Mac a password would go on into clipboard
@@ -346,6 +377,10 @@ std::string ClipboardGetJson() {
     // text, which every Mac already leaves alone, with "private" for one that
     // wants to say why.
     if (ClipboardIsPrivate(ReadClipboardMarkers())) {
+        {
+            std::lock_guard<std::mutex> guard(g_look_mutex);
+            g_look.Forget();
+        }
         return "{\"type\":\"clipboard\",\"ok\":true,\"private\":true,\"text\":\"\",\"seq\":"
              + std::to_string(ClipboardSequence()) + "}";
     }
@@ -354,11 +389,12 @@ std::string ClipboardGetJson() {
         // Not an error: the clipboard may hold an image, or nothing. Which, a
         // Mac that fetches pictures is told; one that does not reads no text,
         // as it always has.
-        return "{\"type\":\"clipboard\",\"ok\":true,\"text\":\"\",\"image\":"
-             + std::string(ClipboardHoldsImage() ? "true" : "false")
+        const std::string body = std::string(ClipboardHoldsImage() ? "true" : "false")
              // Files, say: nothing that travels, but somebody copied it.
              + ",\"empty\":" + (CountClipboardFormats() == 0 ? "true" : "false")
-             + ClipboardMarkField() + ",\"seq\":" + std::to_string(ClipboardSequence()) + "}";
+             + ClipboardMarkField();
+        return "{\"type\":\"clipboard\",\"ok\":true,\"text\":\"\",\"image\":" + body
+             + ClipboardLeftField(since, body) + ",\"seq\":" + std::to_string(ClipboardSequence()) + "}";
     }
     auto* wide = static_cast<const wchar_t*>(GlobalLock(handle));
     if (!wide) {
@@ -419,9 +455,10 @@ std::string ClipboardGetJson() {
             }
         }
     }
+    const std::string body = ClipboardMarkField() + ",\"truncated\":" + (truncated ? "true" : "false")
+         + ",\"text\":\"" + JsonEscape(text) + "\"" + rich;
     return "{\"type\":\"clipboard\",\"ok\":true,\"seq\":" + std::to_string(ClipboardSequence())
-         + ClipboardMarkField() + ",\"truncated\":" + (truncated ? "true" : "false")
-         + ",\"text\":\"" + JsonEscape(text) + "\"" + rich + "}";
+         + ClipboardLeftField(since, body) + body + "}";
 }
 
 std::string ClipboardSetJson(const std::string& text, const std::string& html,

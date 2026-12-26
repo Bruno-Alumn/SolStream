@@ -45,6 +45,7 @@
 #include "app_icons.h"
 #include "capture_display.h"
 #include "clipboard.h"
+#include "clipboard_look.h"
 #include "display_mode.h"
 #include "display_setup.h"
 #include "transfer.h"
@@ -7162,6 +7163,34 @@ void TestLeftDown() {
 
 /// A key let go of over a window that Windows keeps input from is let go of
 /// again once it is found down, and one that is held is not.
+void TestClipboardLook() {
+    ClipboardLook look;
+    CHECK(!look.Left(10, -1, true, 1));   // a program copied it
+    CHECK(!look.Left(10, 10, true, 1));
+    CHECK(look.Left(11, 10, false, 1));   // and was closed
+    CHECK(look.Left(11, 10, false, 1));   // asked again, or by another Mac
+    CHECK(!look.Left(11, -1, false, 1));  // by one that has nothing
+    CHECK(look.Left(13, 11, false, 1));   // it moves in steps
+    CHECK(look.Left(13, 10, false, 1));
+    CHECK(!look.Left(13, 9, false, 1));   // something else was there then
+    CHECK(!look.Left(15, 13, true, 1));   // the same words, copied again
+    CHECK(!look.Left(17, 15, false, 2));  // others, by a program that owns nothing
+    CHECK(!look.Left(19, 17, false, 2));  // which copies them again
+    look.Left(21, 19, true, 3);
+    look.Forget();                        // a password in between
+    CHECK(!look.Left(24, 21, false, 3));
+    // An owner that was not there yet as it was first looked at.
+    ClipboardLook late;
+    late.Left(5, -1, false, 1);
+    late.Left(5, 5, true, 1);
+    CHECK(late.Left(6, 5, false, 1));
+    // The numbers start again.
+    ClipboardLook round;
+    round.Left(0xFFFFFFFF, -1, true, 1);
+    CHECK(round.Left(1, 0xFFFFFFFFLL, false, 1));
+    CHECK(!round.Left(1, 0xFFFFFFFELL, false, 1));
+}
+
 void TestReleaseDoubts() {
     using media::ReleaseDoubts;
     using media::VirtualKeyOf;
@@ -7827,6 +7856,7 @@ int wmain(int argc, wchar_t** argv) {
     TestKeyboardHolder();
     TestHeldPlace();
     TestLeftDown();
+    TestClipboardLook();
     TestReleaseDoubts();
     TestResampler();
     TestAudioTree();

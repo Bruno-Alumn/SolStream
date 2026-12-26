@@ -2397,6 +2397,10 @@ public final class AgentConnection {
         /// Whether there is nothing at all, rather than something that does
         /// not cross, as files. Nil from a host that does not say.
         public var isEmpty: Bool?
+        /// It is what was there before, and its number moved only as the
+        /// program that copied it was closed. A host from before it could tell
+        /// never says so.
+        public var isLeft = false
     }
 
     /// Sent with everything put on a host's clipboard, kept there beside it,
@@ -2460,7 +2464,8 @@ public final class AgentConnection {
                                                       rtf: message["rtf"] as? String).travelling(),
                                        isOurs: (message["mark"] as? String)
                                            .map { $0 == Self.clipboardMark },
-                                       isEmpty: message["empty"] as? Bool))
+                                       isEmpty: message["empty"] as? Bool,
+                                       isLeft: message["left"] as? Bool ?? false))
         }
     }
 

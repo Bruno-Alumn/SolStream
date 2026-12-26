@@ -101,6 +101,14 @@ void MarkClipboardPrivate();
 /// for "has it changed" without transferring the contents every time.
 DWORD ClipboardSequence();
 
+/// Whether the program that owns the clipboard answers, if one does. Asked
+/// before anything on it is read: what a program has copied but not yet made --
+/// all that goes through OLE -- Windows asks it for then, and waits 30 seconds
+/// for one that hangs. The Mac gave the connection up after ten, and the next
+/// one was held up in the same place. The clipboard is not to be open: other
+/// programs would be kept from it meanwhile.
+bool ClipboardOwnerAnswers();
+
 /// The HTML in Windows' "HTML Format": a header of byte offsets, then the
 /// document. The document from StartHTML to EndHTML, or the fragment wrapped
 /// in one when only that is marked; empty when the offsets don't hold up.
@@ -120,7 +128,8 @@ bool RichTextTravels(const std::string& text, bool ascii_only);
 /// The reply to a `clipboard` that asks what is there: its text in the Mac's
 /// line endings, cut to kMaxClipboardBytes, or none when it is private; and
 /// beside it, when the copy has them and they travel, its HTML and RTF.
-std::string ClipboardGetJson();
+/// `since` is the sequence number the Mac has, or -1; see ClipboardLook.
+std::string ClipboardGetJson(long long since = -1);
 
 /// The reply to a `clipboard` that carries text, having put it on Windows'
 /// clipboard in Windows' line endings, with its HTML and RTF when given.

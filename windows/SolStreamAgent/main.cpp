@@ -6321,7 +6321,7 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
             && static_cast<DWORD>(since) == solstream::ClipboardSequence()) {
             return solstream::ClipboardUnchangedJson();
         }
-        return solstream::ClipboardGetJson();
+        return solstream::ClipboardGetJson(since);
     }
 
     // Pictures and files in chunks; see transfer.h.

@@ -457,6 +457,9 @@ std::string ClipboardImageGetJson(long long seq, long long offset) {
         return Error("clipboardImage", "the clipboard has changed");
     }
     if (!g_outgoing.made || g_outgoing.sequence != current) {
+        if (!ClipboardOwnerAnswers()) {
+            return Error("clipboardImage", "clipboard busy");
+        }
         g_outgoing = OutgoingImage{};
         g_outgoing.sequence = current;
         g_outgoing.made = true;

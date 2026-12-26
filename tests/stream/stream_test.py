@@ -787,6 +787,71 @@ def copy_here(text, kind=13):
     assert copied, "Windows did not take the copy"
 
 
+class Copier:
+    """Another program that copies, and is closed or hangs; see copier.py."""
+
+    def __enter__(self):
+        self.program = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).with_name("copier.py"))],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        return self
+
+    def tell(self, step):
+        print(step, file=self.program.stdin, flush=True)
+        assert self.program.stdout.readline().strip() == "ok", f"the copying program failed at {step!r}"
+
+    def __exit__(self, *_):
+        self.program.kill()
+        self.program.wait()
+
+
+def closed_or_hung(control):
+    """The program that copied something is closed, or does not answer."""
+    def look(since=None):
+        ask = {"cmd": "clipboard"} if since is None else {"cmd": "clipboard", "seq": since}
+        return control.ask(ask, "clipboard")
+
+    def settled():
+        """Once the number of the clipboard has stopped moving."""
+        now = look()
+        for _ in range(20):
+            time.sleep(0.1)
+            before, now = now, look()
+            if now["seq"] == before["seq"]:
+                break
+        return now
+
+    words = f"copied by a program {time.time()}"
+    with Copier() as program:
+        program.tell(f"copy {words}")
+        first = settled()
+        check(first.get("text") == words and "left" not in first, "what a program copies is a copy")
+        program.tell("close")
+        gone = look(first["seq"])
+        check(gone["seq"] != first["seq"] and gone.get("text") == words,
+              "closing it moves the clipboard's number and nothing else")
+        check(gone.get("left") is True, "and the Mac is told that this is no copy")
+        check(look(first["seq"]).get("left") is True, "as often as it asks")
+    with Copier() as program:
+        program.tell(f"copy {words}")
+        again = look(gone["seq"])
+        check(again.get("text") == words and "left" not in again, "the same words copied again are one")
+        program.tell(f"copy {words} and more")
+        program.tell("close")
+        check("left" not in look(again["seq"]), "and so are others, whose program was closed at once")
+
+    with Copier() as program:
+        before = settled()
+        program.tell("promise")
+        program.tell("hang")
+        started = time.monotonic()
+        answer = look(before["seq"])
+        took = time.monotonic() - started
+        check(took < 3, f"a program that hangs with its copy does not hold the Mac up ({took:.1f} s)")
+        check(answer.get("ok") is False, "which is told to ask again")
+        program.tell("copy after all")
+        check(settled().get("text") == "after all", "and gets what is copied once it answers")
+
+
 class DevMode(ctypes.Structure):
     _fields_ = [("device", ctypes.c_wchar * 32), ("versions", ctypes.c_ushort * 2),
                 ("size", ctypes.c_ushort), ("extra", ctypes.c_ushort), ("fields", ctypes.c_ulong),
@@ -1245,6 +1310,7 @@ def test(host_exe, address, token, artifacts, target):
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(back.get("text") == text and back.get("mark") == "",
               "the same words copied on the PC are not the Mac's")
+        closed_or_hung(control)
         data = os.urandom(5000)
         sent = control.ask({"cmd": "upload", "name": "SolStream cafe\u0301 \u1112\u1161\u11ab.bin", "offset": 0,
                             "total": len(data), "data": base64.b64encode(data).decode()},
