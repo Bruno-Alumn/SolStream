@@ -976,14 +976,17 @@ public final class InputCapture {
                     maskAltTap()
                 }
                 swallowedDeadKeys.insert(event.keyCode)
-                // One that typed nothing left its accent, whatever the layout
-                // says: that may have been switched since.
-                accentWaits = (event.characters ?? "").isEmpty || left?.accentWaits ?? true
+                // One that typed nothing left its accent, also where the layout,
+                // switched since, has it type something.
+                accentWaits = left.map {
+                    $0.accentWaits || ((event.characters ?? "").isEmpty && !$0.types.isEmpty)
+                } ?? true
                 accentState = left?.state ?? 0
                 followsDeadKey = false
                 return true
             }
-            let fromProgram = followsDeadKey && isTypedByProgram(event)
+            let isOther = followsDeadKey && isNotOfItsKey(event)
+            let fromProgram = isOther && !Self.mayBeComposed(event.characters)
             // Delete takes the waiting accent back. The PC never had it, and
             // would delete what was typed before.
             let accentWaited = accentWaits
@@ -1018,7 +1021,7 @@ public final class InputCapture {
             // A dead key that went to the PC left no accent here, though macOS
             // puts one on the next key all the same: on a US Mac ⌥N, P is
             // Alt+N, P, not "˜p".
-            var characters = afterDeadKey ? withoutAccent(event) : event.characters
+            var characters = afterDeadKey && !isOther ? withoutAccent(event) : event.characters
             var isAccentAlone = false
             if event.modifierFlags.contains(.option), characters?.count == 2,
                characters?.last == "\u{A0}" {
@@ -1200,15 +1203,16 @@ public final class InputCapture {
         return pressAlone(event)?.isDead ?? false
     }
 
-    /// Whether a program typed what comes after a dead key: not what the key
-    /// types, with the accent on it or without. A single letter that is not
-    /// ASCII may be one the layout, switched since, does not compose any more.
-    private func isTypedByProgram(_ event: NSEvent) -> Bool {
-        switch keyOrigin(of: event) {
-        case .key: return false
-        case .text(let text) where text.count == 1 && !text.utf8.allSatisfy({ $0 < 0x80 }): return false
-        case .standIn, .text: return pressAfter(event, accentState)?.types != event.characters
-        }
+    /// Whether what comes after a dead key is not what its key types, with the
+    /// accent on it or without: a program's, most often.
+    private func isNotOfItsKey(_ event: NSEvent) -> Bool {
+        keyOrigin(of: event) != .key && pressAfter(event, accentState)?.types != event.characters
+    }
+
+    /// Or a letter that the layout, switched since, does not compose any more.
+    /// It goes with its key either way.
+    private static func mayBeComposed(_ characters: String?) -> Bool {
+        characters?.count == 1 && characters?.utf8.allSatisfy { $0 < 0x80 } == false
     }
 
     /// What a key types with no dead key before it.

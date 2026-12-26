@@ -206,7 +206,8 @@ final class InputBetweenKeysTests: XCTestCase {
 
     /// A program types after an ⌥ dead key: that has no accent on it.
     func testTextFromAProgramAfterAnOptionDeadKeyIsWhole() throws {
-        for (program, expected) in [("Hi", "Hi"), ("\r", "<1C>"), ("\t", "<0F>"), (" ", " ")] {
+        for (program, expected) in [("Hi", "Hi"), ("\r", "<1C>"), ("\t", "<0F>"), (" ", " "),
+                                    ("é", "é"), ("日", "日"), ("€", "€")] {
             let (capture, packets) = rig()
             defer { capture.disableCapture() }
             try use("US", in: capture)
@@ -226,6 +227,18 @@ final class InputBetweenKeysTests: XCTestCase {
         let shift = NSEvent.ModifierFlags(rawValue: shiftBits)
         try type([(0x16, shift), (0x16, shift), (0x33, [])], on: "Brazilian-ABNT2", in: capture)
         XCTAssertEqual(typed(packets()), "^<0E>")
+    }
+
+    /// A Tibetan Mac has a key that looks dead and leaves no accent.
+    func testDeleteAfterAKeyThatTypesNothingGoesToThePC() throws {
+        let mac = try XCTUnwrap(MacLayout.installed("com.apple.keylayout.Tibetan-Wylie", keyboardType: 41))
+        let code = try XCTUnwrap((UInt16(0)...0x32).first {
+            mac.press($0, 0).isDead && !mac.press($0, 0, after: 0).accentWaits
+        })
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        try type([(code, []), (0x33, [])], on: "Tibetan-Wylie", in: capture)
+        XCTAssertTrue(typed(packets()).hasSuffix("<0E>"), "\(code) \(packets())")
     }
 
     /// Text typed with a key held under ⌥, and that key let go of.
