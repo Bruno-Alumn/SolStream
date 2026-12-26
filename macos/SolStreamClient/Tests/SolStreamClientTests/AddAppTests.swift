@@ -267,6 +267,13 @@ final class AddAppTests: XCTestCase {
         XCTAssertEqual(picker.statusText, "1 window open · 0 apps")
         picker.tell("Saved notes.txt")
         XCTAssertEqual(picker.statusText, "Saved notes.txt\n1 window open · 0 apps")
+        // After why the list is showing at all, and not over what it waits for.
+        picker.note("The app closed.")
+        picker.tell("Saved more.txt")
+        XCTAssertEqual(picker.statusText, "The app closed. Saved more.txt\n1 window open · 0 apps")
+        picker.showWaiting("Waiting for pc")
+        picker.tell("Saved again.txt")
+        XCTAssertEqual(picker.statusText, "Waiting for pc")
         picker.showFailure("Notepad isn't there")
         XCTAssertEqual(picker.failureShown, .open)
         picker.tell("Saved more.txt")

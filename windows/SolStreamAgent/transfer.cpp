@@ -562,12 +562,12 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     }
     // Something was copied here while the picture came, seconds of it over a
     // slow link: the newer copy stays. Taken all the same, for the Mac not to
-    // send it again, and with the number from before, so that it asks for the
-    // newer one.
-    if (GetClipboardSequenceNumber() != g_incoming_over) {
+    // send it again, and with 0, which no clipboard here has for its number,
+    // so that it asks for the newer one and knows it for that. A clipboard
+    // only emptied, as a password manager does, holds nothing newer.
+    if (GetClipboardSequenceNumber() != g_incoming_over && CountClipboardFormats() > 0) {
         Log("[transfer] something newer was copied here; not putting the Mac's picture over it");
-        return "{\"type\":\"clipboardImage\",\"ok\":true,\"done\":true,\"seq\":"
-             + std::to_string(g_incoming_over) + "}";
+        return "{\"type\":\"clipboardImage\",\"ok\":true,\"done\":true,\"seq\":0}";
     }
     EmptyClipboard();
     // Both: PNG for what reads it and keeps transparency, the DIB for

@@ -2256,6 +2256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.promptForToken(host: host, rejected: rejected, over: parent,
                                         agent: agent) { reason in
                         self.showEnded("Can't reconnect", detail: reason)
+                        self.addPicker?.showFailure(reason, isConnection: true)
                     }
                 }
             case .failed(let message) where agent?.willReconnect == false:

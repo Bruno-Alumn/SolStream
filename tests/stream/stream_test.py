@@ -1128,7 +1128,8 @@ def test(host_exe, address, token, artifacts, target):
         newer = f"copied while the picture came {time.time()}"
         answer = send_picture(meanwhile=newer)
         check(answer.get("done"), "a picture arrives after something newer was copied")
-        back = control.ask({"cmd": "clipboard", "seq": answer.get("seq", 0)}, "clipboard")
+        check(answer.get("seq") == 0, "and the Mac is told it is not there")
+        back = control.ask({"cmd": "clipboard", "seq": 0}, "clipboard")
         check(back.get("text") == newer, "which stays, and is given to the Mac")
         answer = send_picture()
         back = control.ask({"cmd": "clipboard"}, "clipboard")

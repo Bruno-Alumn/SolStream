@@ -161,6 +161,15 @@ final class OwnSizeTests: XCTestCase {
             // Out again, or never in: held to its room as before.
             window.windowDidFailToEnterFullScreen(mac)
             XCTAssertLessThan(mac.contentMaxSize.width, 1300)
+            // Its app now of one size, it is held to that and not to its room:
+            // let go of to follow the app into full screen, it stays so.
+            let fixed = AgentConnection.Placement(frame: shown, minimumSize: .zero, maximumSize: .zero,
+                                                  isResizable: false, resizeBorder: 0, missed: 0)
+            window.lastPlacement = fixed
+            window.applySizeLimits(fixed, achieved: shown, scale: 1)
+            AppWindow.liftPin(on: mac)
+            window.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+            XCTAssertTrue(mac.styleMask.contains(.resizable))
             window.close()
         }
     }

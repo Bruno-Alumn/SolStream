@@ -408,7 +408,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     private func sayCounts() {
         let windows = allRows.filter(\.isRunning).count, apps = allRows.count - windows
-        statusLabel.stringValue = (note.map { $0 + "\n" } ?? "")
+        let said = [note, told].compactMap { $0 }.joined(separator: " ")
+        statusLabel.stringValue = (said.isEmpty ? "" : said + "\n")
             + "\(windows) window\(windows == 1 ? "" : "s") open"
             + " · \(apps) app\(apps == 1 ? "" : "s")"
         statusLabel.textColor = DS.textMuted
@@ -456,6 +457,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// opened from it: a stream whose app had gone on the PC -- crashed,
     /// started itself again, lost to a restart -- went back here without a word.
     private var note: String?
+    /// The last thing `tell` said, after it.
+    private var told: String?
 
     func note(_ text: String) {
         note = text
@@ -476,8 +479,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// Something said over the counts at once, not at the next refresh of
     /// the list, which can be a long time coming.
     func tell(_ text: String) {
-        note(text)
-        guard hasPresented, !showsFailure, !isBusy else { return }
+        told = text
+        MainActor.assumeIsolated { _ = statusVoice.say(text) }
+        // Nor over what is being waited for; the counts that follow say it.
+        guard hasPresented, !showsFailure, !isBusy, spinner.isHidden else { return }
         sayCounts()
     }
 
@@ -533,6 +538,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     func showBusy(_ message: String, key: String? = nil) {
         showsFailure = false
         note = nil
+        told = nil
         setSpinning(true)
         openingText = message
         statusLabel.textColor = DS.textMuted

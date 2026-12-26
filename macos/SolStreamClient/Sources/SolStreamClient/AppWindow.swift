@@ -1536,6 +1536,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
         if !placement.isResizable {
             guard achieved.width >= 1, achieved.height >= 1 else { return }
+            heldToRoom = false
             // As `matchWindow` sizes it, or the window is held at another size
             // than the one it is given.
             let fixed = Self.points(for: achieved.size,
