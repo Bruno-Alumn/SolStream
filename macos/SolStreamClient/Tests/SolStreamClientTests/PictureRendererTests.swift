@@ -14,22 +14,21 @@ final class PictureRendererTests: XCTestCase {
 
     // MARK: - Colour
 
-    /// Smooth and sharp, every colour there is: against VideoToolbox's own
-    /// conversion, for what a stream can say of itself.
+    /// Smooth and sharp, every colour there is, for what a stream can say of
+    /// itself: against the standards' formula, and VideoToolbox's conversion.
     func testItMakesTheRGBVideoToolboxMakes() throws {
-        for (format, matrix) in [(video, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
-                                 (video, kCVImageBufferYCbCrMatrix_ITU_R_601_4),
-                                 (video, kCVImageBufferYCbCrMatrix_ITU_R_2020),
-                                 (full, kCVImageBufferYCbCrMatrix_ITU_R_709_2)] {
+        for (format, matrix, red, blue) in [
+            (video, kCVImageBufferYCbCrMatrix_ITU_R_709_2, 0.2126, 0.0722),
+            (video, kCVImageBufferYCbCrMatrix_ITU_R_601_4, 0.299, 0.114),
+            (video, kCVImageBufferYCbCrMatrix_ITU_R_2020, 0.2627, 0.0593),
+            (full, kCVImageBufferYCbCrMatrix_ITU_R_709_2, 0.2126, 0.0722),
+        ] {
             let picture = try planar(192, 128, format, matrix: matrix) { x, y in
                 // Colour that varies slowly, with an edge down the middle.
                 let edge = x >= 96 ? 60 : 0
                 return (40 + (x + y) % 160, 60 + y / 2 + edge, 190 - y / 2 - edge)
             }
-            let reference = try videoToolboxRGB(picture)
-            let (worst, mean) = difference(try draw(picture), reference)
-            XCTAssertLessThanOrEqual(worst, 3, "\(format) \(matrix)")
-            XCTAssertLessThan(mean, 0.8, "\(format) \(matrix)")
+            try check(picture, red: red, blue: blue, "\(format) \(matrix)")
         }
     }
 
@@ -43,10 +42,28 @@ final class PictureRendererTests: XCTestCase {
                 let picture = try planar(96, 96, video, site: site) { x, y in
                     (120, 128, (down ? y : x) / 6 % 2 == 0 ? 90 : 170)
                 }
-                let (worst, _) = difference(try draw(picture), try videoToolboxRGB(picture))
-                XCTAssertLessThanOrEqual(worst, 3, "\(site as Any), \(down ? "down" : "across")")
+                try check(picture, red: 0.2126, blue: 0.0722,
+                          "\(site as Any), \(down ? "down" : "across")")
             }
         }
+    }
+
+    /// Drawn as the formula has it, and as VideoToolbox does -- where that
+    /// blends the colour between its samples. On a virtual Mac, as GitHub's
+    /// are, it repeats each one over its four pixels, and only that is let off.
+    private func check(_ picture: CVPixelBuffer, red: Double, blue: Double, _ what: String,
+                       line: UInt = #line) throws {
+        let drawn = try draw(picture)
+        let (worst, mean) = difference(drawn, formula(picture, red: red, blue: blue, blended: true))
+        XCTAssertLessThanOrEqual(worst, 2, what, line: line)
+        XCTAssertLessThan(mean, 0.8, what, line: line)
+        let theirs = try videoToolboxRGB(picture)
+        if difference(theirs, formula(picture, red: red, blue: blue, blended: false)).worst <= 3 {
+            return print("VideoToolbox does not blend colour on this Mac; not compared: \(what)")
+        }
+        let (apart, meanApart) = difference(drawn, theirs)
+        XCTAssertLessThanOrEqual(apart, 3, what, line: line)
+        XCTAssertLessThan(meanApart, 0.8, what, line: line)
     }
 
     func testBlackWhiteAndGreysAreNeutral() throws {
@@ -282,6 +299,47 @@ final class PictureRendererTests: XCTestCase {
         let pixels = read.contents().bindMemory(to: Pixel.self, capacity: width * height)
         return Pixels(width: width, height: height,
                       all: Array(UnsafeBufferPointer(start: pixels, count: width * height)))
+    }
+
+    /// The standards' conversion of `picture`, in full precision: each colour
+    /// sample at the top left of its four pixels, and `blended` between them
+    /// or repeated.
+    private func formula(_ picture: CVPixelBuffer, red: Double, blue: Double,
+                         blended: Bool) -> Pixels {
+        CVPixelBufferLockBaseAddress(picture, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(picture, .readOnly) }
+        let (width, height) = (CVPixelBufferGetWidth(picture), CVPixelBufferGetHeight(picture))
+        let luma = CVPixelBufferGetBaseAddressOfPlane(picture, 0)!.assumingMemoryBound(to: UInt8.self)
+        let chroma = CVPixelBufferGetBaseAddressOfPlane(picture, 1)!.assumingMemoryBound(to: UInt8.self)
+        let strides = (CVPixelBufferGetBytesPerRowOfPlane(picture, 0),
+                       CVPixelBufferGetBytesPerRowOfPlane(picture, 1))
+        let isFull = CVPixelBufferGetPixelFormatType(picture) == full
+        /// The samples either side of a pixel, the same one twice at the end.
+        func around(_ at: Int, _ size: Int) -> (Int, Int) {
+            (at / 2, blended ? min((at + 1) / 2, (size + 1) / 2 - 1) : at / 2)
+        }
+        func byte(_ value: Double) -> UInt8 { UInt8(max(0, min(255, (value * 255).rounded()))) }
+        var all: [Pixel] = []
+        for y in 0..<height {
+            let (above, below) = around(y, height)
+            for x in 0..<width {
+                let (left, right) = around(x, width)
+                func colour(_ which: Int) -> Double {
+                    var sum = 0.0
+                    for row in [above, below] {
+                        for column in [left, right] {
+                            sum += Double(chroma[row * strides.1 + column * 2 + which])
+                        }
+                    }
+                    return (sum / 4 - 128) / (isFull ? 255 : 224)
+                }
+                let l = (Double(luma[y * strides.0 + x]) - (isFull ? 0 : 16)) / (isFull ? 255 : 219)
+                let r = l + 2 * (1 - red) * colour(1), b = l + 2 * (1 - blue) * colour(0)
+                let g = (l - red * r - blue * b) / (1 - red - blue)
+                all.append(Pixel(b: byte(b), g: byte(g), r: byte(r), a: 255))
+            }
+        }
+        return Pixels(width: width, height: height, all: all)
     }
 
     private func videoToolboxRGB(_ picture: CVPixelBuffer) throws -> Pixels {
