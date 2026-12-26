@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var receivingWindow: AppWindow?
     private var session: StreamSession?
     private var appWindows: [AppWindow] = []
-    private var picker: AppPicker?
+    private(set) var picker: AppPicker?
     private var clipboard: ClipboardBridge?
 
     /// What the running stream was opened with, so a lost one can be opened
@@ -57,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mediaRequest: AgentConnection.MediaRequest?
     private var streamConfig: StreamConfig?
     private var streamDisplay: RemoteDisplay?
-    private var streamHost: String?
+    private(set) var streamHost: String?
     private var recoveringMedia = false
     private var mediaRecoveryAttempts = 0
     /// When the stream was last restarted to recover it, newest last. The
@@ -90,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// An application asked for from outside the picker -- by a launcher,
     /// or as the one reopened at launch -- waiting for the picker's lists to
     /// be found in. See `open(link:)`.
-    private var pendingOpen: AppLink? {
+    var pendingOpen: AppLink? {
         // Whatever asks for an open asks afresh: only Try Again names a window.
         didSet {
             pendingWindow = nil
@@ -100,13 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The PC window Try Again asks for again, set just after `pendingOpen`:
     /// the window itself, while it is still there, rather than the app by
     /// name, which found another of its windows or launched a second copy.
-    private var pendingWindow: LeftOpen?
+    var pendingWindow: LeftOpen?
     /// The other windows Try Again was streaming, to come back beside it; set
     /// just after `pendingOpen`. Handed to `comingBack` once the picker opens
     /// what that asks for, and to `bringBackNext` once the stream has begun.
-    private var leftOpen: [LeftOpen] = []
-    private var comingBack: [LeftOpen] = []
-    private var bringingBack: [LeftOpen] = []
+    var leftOpen: [LeftOpen] = []
+    var comingBack: [LeftOpen] = []
+    private(set) var bringingBack: [LeftOpen] = []
     /// One of them is on its way.
     private var isBringingBack = false
     /// How often in a row the PC gave no list to find it in.
@@ -147,26 +147,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The search for the PC of a stream that lost it; see `lookForStreamPC`.
     private var streamPCSearch: MovedPC?
     /// It answered at its old address again, and was left to come back there.
-    private var preferredOldAddress = false
+    private(set) var preferredOldAddress = false
     /// Handed over before launching had finished, and opened once it has.
     private var queuedLink: AppLink?
     private var didFinishLaunching = false
     private var receivedLink = false
     /// Which PC the picker is showing, what it can launch, and how to have
     /// it list them again.
-    private var pickerHost: String?
-    private var pickerApps: [RemoteApp] = []
+    private(set) var pickerHost: String?
+    var pickerApps: [RemoteApp] = []
     private var refillPicker: (() -> Void)?
     /// What is being opened, then what the stream on screen is: kept at quit
     /// for next time, and what Add to Dock adds.
     private var openingLink: AppLink?
-    private var streamLink: AppLink?
-    private var lastStreamed: AppLink?
+    private(set) var streamLink: AppLink?
+    private(set) var lastStreamed: AppLink?
     /// Asking whether to leave one PC's stream for a launcher's (see `open`).
     private var askingToOpen = false
     /// Started with `--host`: a test, or someone at a terminal. Nothing they
     /// open is kept for next time.
     private var commandLineSession = false
+
+    /// How the app list is put on screen, whether it is the window in use, and
+    /// how a PC is looked for on the network and knocked at. A test's own
+    /// there: no list comes up over the person's work, and nothing is sent.
+    var showList: (_ list: AppPicker, _ quietly: Bool) -> Void = { $0.show(quietly: $1) }
+    var isInUse: (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }
+    var discover: MovedPC.Discover = MovedPC.onTheNetwork
+    var reach: (_ address: String, _ timeoutMs: Int32) -> Bool = {
+        ConnectWindow.canReach(host: $0, port: StreamPorts.agent, timeoutMs: $1) == .open
+    }
 
     private var settingsWindow: SettingsWindow?
     private var settingsObservers: [NSObjectProtocol] = []
@@ -732,8 +742,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let others = TokenStore.addresses(pairedLike: link.host, named: nil)
             .filter { !AppLink.sameHost($0, link.host) }
         guard name != nil || !others.isEmpty else { return }
-        movedPC = MovedPC(host: link.host, name: name, others: others,
-                          isNamesake: { TokenStore.isNamesake($0, of: link.host) }) {
+        movedPC = MovedPC(host: link.host, name: name, others: others, discover: discover,
+                          isNamesake: { TokenStore.isNamesake($0, of: link.host) },
+                          reach: { [reach] in reach($0, 3000) }) {
             [weak self, weak picker, weak agent] address in
             guard let self, let picker, let agent, self.picker === picker, self.agent === agent,
                   !agent.isSessionUp || agent.answeredByAnotherPC, let waiting = self.pendingOpen,
@@ -753,14 +764,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The picker's PC is at `address`: its list from there, and what was to
+    /// be opened in it. Everything the picker does names the PC by the address
+    /// it was opened with, so it is opened again, over the connection that is
+    /// there already -- without coming forward, if it was not in use: the PC
+    /// may be found long after the person turned to something else.
+    private func movePicker(to address: String, over agent: AgentConnection) {
+        guard let picker, !AppLink.sameHost(pickerHost, address) else { return }
+        var link = pendingOpen
+        link?.host = address
+        let clicked = pendingWindow, left = leftOpen, typed = picker.searchText
+        let inUse = isInUse(picker.window)
+        let minimised = picker.window.isMiniaturized
+        // An open under way goes on over the same connection, and says on the
+        // new list how it went; no second one beside it meanwhile.
+        let opening = picker.openingText
+        // And knows what is installed before the new list does, or it takes
+        // Paint 3D's window for Paint; see `LaunchMatch`.
+        let apps = pickerApps
+        picker.close()
+        forgetPicker()
+        pendingOpen = link
+        showPicker(host: address, reusing: agent, quietly: !inUse)
+        pickerApps = apps
+        self.picker?.searchText = typed
+        if let opening { self.picker?.showBusy(opening) }
+        if minimised { self.picker?.window.miniaturize(nil) }
+        pendingWindow = clicked?.at(address)
+        leftOpen = left.map { $0.at(address) }
+        comingBack = comingBack.map { $0.at(address) }
+    }
+
     /// The PC being streamed has not answered for a while: look for it at
     /// another address, as a launcher does. It may have come back from a
     /// restart with a new one, or the Mac has left its network and the PC's
     /// Tailscale address is the one that works. The stream goes on from there,
     /// in the windows it has; see `AgentConnection.look`.
     private func lookForStreamPC(_ agent: AgentConnection) {
+        guard let host = streamHost else { return }
+        lookForLostPC(agent, at: host) { [weak self] in self?.appWindows.isEmpty == false }
+    }
+
+    /// The same for whatever still waits for the PC `agent` lost at `host`.
+    private func lookForLostPC(_ agent: AgentConnection, at host: String,
+                               isWanted: @escaping () -> Bool) {
         guard agentHostOverride == nil, streamPCSearch?.isRunning != true,
-              let host = streamHost, !agent.isSessionUp else { return }
+              !agent.isSessionUp else { return }
         let name = TokenStore.name(for: host)
         // Not where it has been looked for: the first to answer is told, and
         // the one that is not it may answer first every time.
@@ -771,11 +820,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard name != nil || !others.isEmpty else { return agent.tryInUseAgain() }
         // No head start: the address it had has had its tries.
         let search = MovedPC(host: host, name: name, others: others, headStart: 0,
-                             isNamesake: { isRuledOut($0) || TokenStore.isNamesake($0, of: host) }) {
+                             discover: discover,
+                             isNamesake: { isRuledOut($0) || TokenStore.isNamesake($0, of: host) },
+                             reach: { [reach] in reach($0, 3000) }) {
             [weak self, weak agent] address in
             let look = {
-                guard let self, let agent, self.agent === agent, !self.appWindows.isEmpty
-                else { return }
+                guard let self, let agent, self.agent === agent, isWanted() else { return }
                 agent.look(at: address)
             }
             // A PC that has only restarted answers at all its addresses at
@@ -783,9 +833,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Once per loss: something else may answer at the old one.
             guard let self, let agent, !self.preferredOldAddress, !agent.answeredByAnotherPC
             else { return look() }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let isBack = ConnectWindow.canReach(host: host, port: StreamPorts.agent,
-                                                    timeoutMs: 1000) == .open
+            DispatchQueue.global(qos: .userInitiated).async { [reach = self.reach] in
+                let isBack = reach(host, 1000)
                 DispatchQueue.main.async {
                     guard isBack else { return look() }
                     self.preferredOldAddress = true
@@ -803,6 +852,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.info("[app] the PC streamed from \(old) is at \(address) now")
         streamHost = address
         streamLink?.host = address
+        // Or the Dock menu offers to reopen the app that is on screen.
+        if let last = lastStreamed, AppLink.sameHost(last.host, old) { lastStreamed?.host = address }
         for window in appWindows where window.link != nil { window.link?.host = address }
         bringingBack = bringingBack.map { $0.at(address) }
         // Another way there can mean another quality: Automatic is not the
@@ -820,8 +871,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// looking or the PC has answered.
     private func lookAgain(for agent: AgentConnection?) {
         guard let agent, self.agent === agent, !agent.isSessionUp, movedPC?.isRunning != true,
-              let link = pendingOpen, AppLink.sameHost(link.host, pickerHost) else { return }
-        lookForMovedPC(link)
+              let host = pickerHost else { return }
+        if let link = pendingOpen {
+            if AppLink.sameHost(link.host, host) { lookForMovedPC(link) }
+            return
+        }
+        // No app asked for: a stream was lost and left for the list, which is
+        // where its PC is. A PC chosen by its address is tried at that one.
+        // Over the connection it has, as for a stream: what answers elsewhere
+        // has to prove it is the PC before the list goes there, and the old
+        // address is gone back to if it does not. `onMoved` moves the list.
+        guard agent.isReconnecting, appWindows.isEmpty else { return }
+        lookForLostPC(agent, at: host) { [weak self, weak picker] in
+            picker != nil && self?.picker === picker
+        }
     }
 
     /// Wake the PC a launcher asked for, when it does not answer and this Mac
@@ -1041,13 +1104,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   than replacing. Closing a streamed window is not leaving the host, and
     ///   building a second connection to the same agent is what produced the
     ///   spurious "already streaming to another Mac".
-    private func showPicker(host: String, reusing existing: AgentConnection? = nil) {
+    /// - Parameter quietly: see `AppPicker.show`.
+    func showPicker(host: String, reusing existing: AgentConnection? = nil,
+                    quietly: Bool = false) {
         let agentHost = agentHostOverride ?? host
         let agent = existing ?? AgentConnection(host: agentHost)
         // The stream's callbacks must not survive into the picker: they are
         // stored on the connection and it goes on receiving the host's pushes.
         agent.resetCallbacks()
         self.agent = agent
+        // Found at another address by the stream it was, as the list came up.
+        agent.onMoved = { [weak self, weak agent] address in
+            guard let self, let agent, self.agent === agent else { return }
+            self.movePicker(to: address, over: agent)
+        }
 
         // Off the PC: the session a stream left the picker in is over.
         // - quitting: the app quits next, and an update waiting for the
@@ -1097,7 +1167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The name the Window menu and VoiceOver call the picker by, as the
         // stream's cards call the PC.
         picker.window.title = pcLabel(host)
-        picker.show()
+        showList(picker, quietly)
 
         // [weak agent] throughout: `agent` stores these closures, so a strong
         // capture makes it retain itself — and pins the picker and its icon
@@ -1170,6 +1240,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     movedPC.stop()
                 }
                 say()
+                // A stream's connection taken over by the picker is tried
+                // again too soon for the wait above ever to end, and its PC
+                // was left to be found by nobody at a new address.
+                if agent?.isReconnecting == true { self.lookAgain(for: agent) }
             case .connected:
                 failures = 0
                 self?.launchWake?.stop()
@@ -1286,6 +1360,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             fill(true)
+            self?.streamPCSearch?.stop()
+            self?.preferredOldAddress = false
             if let agent { WakeOnLAN.learn(from: agent, host: host) }
             if let agent { self?.takeOverFiles(with: agent) }
         }
@@ -1323,8 +1399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // is coming, so do not leave the spinner up.
             picker.showFailure(Self.openFailedOffline(host: pcLabel(host), reconnecting: false,
                                                       lastFailure: agent.lastFailureMessage))
+        } else {
+            lookAgain(for: agent)
         }
-        // Otherwise the connection is in its reconnect backoff: the spinner
+        // That last is a connection in its reconnect backoff: the spinner
         // stays, the reconnect's own greeting fills the list, and `onState`
         // puts a real failure on screen. Asking now would get empty lists,
         // which the picker would draw as a confident "0 windows open".
@@ -1883,8 +1961,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // What the Settings window chose, under whatever the command line set.
-        var config = StreamSettings.shared.apply(to: baseConfig, host: route(host),
+        // What the Settings window chose, under whatever the command line set,
+        // for the way to the PC there is now: the list may have moved with it.
+        var config = StreamSettings.shared.apply(to: baseConfig, host: route(pickerHost ?? host),
                                                  overrides: QualityPill.commandLineOverrides)
         Log.info("[stream] \(Self.describe(config))")
         // The encode canvas matches the capture display, which makes the scale
@@ -1958,15 +2037,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func presentApps(host: String, agent: AgentConnection, targets: [RemoteWindow],
-                             display: RemoteDisplay, config: StreamConfig,
-                             media: AgentConnection.MediaSession) {
+    /// The list gives way to the stream of what was being opened in it.
+    /// - Parameter asked: where the PC was when the app was clicked.
+    /// - Returns: where it is by now, which is where it is streamed from: the
+    ///   list may have moved with it since. See `movePicker`.
+    func leaveListForStream(from asked: String) -> String {
+        let host = pickerHost ?? asked
+        openingLink?.host = host
         // The host has agreed to stream and windows are about to be shown, so
         // the picker has done its job. It was kept open all the way through the
         // negotiation so that a refusal had somewhere to be said; see `attach`.
         picker?.close()
         // With it, a launcher's request still waiting: this open beat it.
         forgetPicker()
+        streamHost = host
         streamLink = openingLink
         bringingBack = comingBack
         comingBack = []
@@ -1979,6 +2063,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // streams is worth reopening.
         forgotPairings = false
         openingLink = nil
+        return host
+    }
+
+    private func presentApps(host: String, agent: AgentConnection, targets: [RemoteWindow],
+                             display: RemoteDisplay, config: StreamConfig,
+                             media: AgentConnection.MediaSession) {
+        let host = leaveListForStream(from: host)
         // The picker's refresh goes with it. Left installed, every window the
         // host opened or closed during the stream — and every reconnect's
         // greeting — re-enumerated windows and the Start Menu for a picker
@@ -2029,7 +2120,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stayAwake.hold()
         streamConfig = config
         streamDisplay = display
-        streamHost = host
         mediaRecoveryAttempts = 0
         mediaRestarts = []
         streamEnded = false
@@ -2189,6 +2279,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             self.reconnectTrouble.cameBack()
+            // At an address it moved to, how to wake it there is not known.
+            if let there = self.streamHost, WakeOnLAN.targets(for: there).isEmpty {
+                WakeOnLAN.learn(from: agent, host: there)
+            }
             self.clipboard?.hostCameBack()
             let lost = self.session
             // The windows are placed again once it is known that they are still
@@ -2850,7 +2944,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if case .restart = notice {
                     let delay = Double(1 << attempt)
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak agent] in
-                        guard let self, let agent, self.session == nil else { return }
+                        // Nor over the reason it ended for good meanwhile.
+                        guard let self, let agent, self.session == nil,
+                              !self.connectionLostShown else { return }
                         self.recoverMedia(host: host, agent: agent)
                     }
                 } else {
@@ -4210,6 +4306,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func forgetPicker() {
         movedPC?.stop()
         movedPC = nil
+        streamPCSearch?.stop()
+        streamPCSearch = nil
         pendingOpen = nil
         launchWake?.stop()
         launchWake = nil

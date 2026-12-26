@@ -42,7 +42,8 @@ final class AnnouncerTests: XCTestCase {
         let voice = DS.Announcer { text, _ in said.append(text) }
         voice.sayWhenSettled("The first connection asks for the token.", after: 0.1)
         voice.sayWhenSettled("Reachable and paired.", after: 0.1)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let end = Date().addingTimeInterval(10)
+        while said.isEmpty, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertEqual(said, ["Reachable and paired."])
         voice.sayWhenSettled("Not answering.", after: 0.1)
         voice.hush()

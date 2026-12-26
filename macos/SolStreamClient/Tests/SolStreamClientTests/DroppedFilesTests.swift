@@ -69,6 +69,14 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertEqual(outcome([.failed(nil)]).outcome?.canBePasted, false)
     }
 
+    /// Sent again while each try gets further, and a few times when none does.
+    func testAFileIsNotSentAgainForEver() {
+        var losses = AppWindow.Losses()
+        for crossed in 1...20 { XCTAssertTrue(losses.mayGoAgain(after: Int64(crossed))) }
+        for _ in 1...4 { XCTAssertTrue(losses.mayGoAgain(after: 20)) }
+        XCTAssertFalse(losses.mayGoAgain(after: 20))
+    }
+
     func testALostConnectionEndsTheDrop() {
         for reason in [AgentConnection.connectionLostMidUpload, AgentConnection.pcStoppedAnswering] {
             let (end, tried) = outcome([.across("a"), .failed(reason), .across("c"), .across("d")])

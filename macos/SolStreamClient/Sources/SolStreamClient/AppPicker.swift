@@ -282,7 +282,22 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         window.contentView = content
     }
 
-    func show() {
+    /// What is typed in the search field, for the list that takes this one's
+    /// place.
+    var searchText: String {
+        get { searchField.stringValue }
+        set {
+            searchField.stringValue = newValue
+            // Being typed in, it is left all selected, and the next key would
+            // replace it.
+            searchField.currentEditor()?.selectedRange =
+                NSRange(location: (newValue as NSString).length, length: 0)
+        }
+    }
+
+    /// - Parameter quietly: nobody asked for it just now: the keyboard stays
+    ///   where it is, and SolStream behind the app being used.
+    func show(quietly: Bool = false) {
         // Centred the first time only: a Dock launcher for the PC already
         // shown called this on a picker someone had moved, and it jumped back.
         // And where the last list was put, when there was one: each return
@@ -292,8 +307,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             if !WindowPlace.restore(window, as: place) { window.center() }
             hasBeenShown = true
         }
-        window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(searchField)
+        guard !quietly else { return window.orderFront(nil) }
+        window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -316,8 +332,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         //
         // A launch already under way owns the list — the row is showing its
         // progress and the window it is waiting for is about to appear, which
-        // would rebuild the list out from under it.
-        guard !isBusy else { return }
+        // would rebuild the list out from under it. A list that has shown
+        // nothing yet is filled all the same: it took over an open from the one
+        // before it, and was empty until that ended.
+        guard !isBusy || !hasPresented else { return }
         // And nobody asked for this refresh, so it must not move the selection.
         // applyFilter drops it back to the first row, which is right when the
         // person is typing and wrong when something opened Notepad on the PC
@@ -344,20 +362,33 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // A row gone is a quit done; its marker goes with it.
         quittingKeys.formIntersection(built.map(\.key))
         hasPresented = true
-        setSpinning(false)
+        if !isBusy { setSpinning(false) }
         // A failure stays said until somebody does something: a refresh of
         // the lists -- which follows a failed open -- would otherwise put the
         // counts over the reason a moment after it appeared.
-        if !showsFailure {
+        if !showsFailure, !isBusy {
             statusLabel.stringValue = (note.map { $0 + "\n" } ?? "")
                 + "\(windows.count) window\(windows.count == 1 ? "" : "s") open"
                 + " · \(apps.count) app\(apps.count == 1 ? "" : "s")"
             statusLabel.textColor = DS.textMuted
         }
+        // Where somebody had scrolled to, they still are: the PC's windows
+        // coming, going and changing their titles refresh the list every few
+        // seconds, and it jumped back to the selected row each time.
+        let clip = tableView.enclosingScrollView?.contentView
+        let origin = clip?.bounds.origin
+        let sawSelection = tableView.selectedRow < 0
+            || tableView.visibleRect.contains(tableView.rect(ofRow: tableView.selectedRow))
         applyFilter()
         if let keepKey, let again = rows.firstIndex(where: { $0.key == keepKey }) {
             tableView.selectRowIndexes(IndexSet(integer: again), byExtendingSelection: false)
-            tableView.scrollRowToVisible(again)
+            if sawSelection { tableView.scrollRowToVisible(again) }
+        }
+        if !sawSelection, let clip, let origin {
+            tableView.tile()    // to the height of the new list, or its end is not known
+            clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: origin, size: clip.bounds.size)).origin)
+            tableView.enclosingScrollView?.reflectScrolledClipView(clip)
+            refreshHover()
         }
     }
 
@@ -391,6 +422,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     /// An open under way from this picker, which owns the list until it ends.
     var isOpening: Bool { isBusy }
+
+    /// What was last said of that open, which a connection's failure may have
+    /// taken the place of on the status line.
+    private(set) var openingText: String?
 
     /// What the status line says.
     var statusText: String { statusLabel.stringValue }
@@ -462,6 +497,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         showsFailure = false
         note = nil
         setSpinning(true)
+        openingText = message
         statusLabel.textColor = DS.textMuted
         statusLabel.stringValue = message
         if window.isKeyWindow { MainActor.assumeIsolated { _ = statusVoice.say(message) } }
@@ -480,6 +516,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         setSpinning(false)
         let previous = busyKey
         isBusy = false
+        openingText = nil
         busyKey = nil
         reloadRows(withKey: previous)
         openButton.isEnabled = tableView.selectedRow >= 0
@@ -834,9 +871,14 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                 fetch = { connection?.icon(path: app.path, completion: $0) }
             }
             fetch { [weak self] image in
-                guard let image else { return }
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    guard let image else {
+                        // No icon is an answer; a connection that went is not,
+                        // and the row asks again the next time it is drawn.
+                        if connection?.isSessionUp != true { self.requestedIcons.remove(key) }
+                        return
+                    }
                     self.iconCache[key] = image
                     // Only the rows currently showing this key need redrawing.
                     for (index, row) in self.rows.enumerated() where row.key == key {

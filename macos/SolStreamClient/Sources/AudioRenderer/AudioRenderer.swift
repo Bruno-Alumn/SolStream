@@ -259,8 +259,7 @@ public final class AudioRenderer {
               !rest.withLock({ $0.isResting }) else { return }
         let cap = Int(sampleRate) * Int(channelCount) * 60 / 1000
         let count = min(packets * lastPacketSamples, cap)
-        let silence = [Int16](repeating: 0, count: count - count % 2)
-        silence.withUnsafeBufferPointer { ringBuffer.write($0) }
+        ringBuffer.writeSilence(count - count % 2)
     }
 
     /// When packets started arriving with nothing asked for, in uptime
@@ -950,11 +949,30 @@ final class AudioRingBuffer {
         write(samples, now: mach_absolute_time())
     }
 
-    /// `now` is mach time; the tests' to give.
-    func write(_ samples: UnsafeBufferPointer<Int16>, now: UInt64) {
-        guard let source = samples.baseAddress, !samples.isEmpty else { return }
+    /// Silence for sound that was lost -- unless the device has run out
+    /// already and is waiting for the cushion again. The hole has been heard
+    /// by then, as the silence the device played meanwhile; writing it in as
+    /// well only put everything after it that much later. After 100 ms lost
+    /// the sound was 60 ms behind instead of 20, and 40 half a minute on.
+    func writeSilence(_ count: Int, now: UInt64 = mach_absolute_time()) {
+        guard count > 0 else { return }
+        let silence = [Int16](repeating: 0, count: count)
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
+        if priming, filled == 0 { return }
+        silence.withUnsafeBufferPointer { writeLocked($0, now: now) }
+    }
+
+    /// `now` is mach time; the tests' to give.
+    func write(_ samples: UnsafeBufferPointer<Int16>, now: UInt64) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        writeLocked(samples, now: now)
+    }
+
+    /// Call with the lock held.
+    private func writeLocked(_ samples: UnsafeBufferPointer<Int16>, now: UInt64) {
+        guard let source = samples.baseAddress, !samples.isEmpty else { return }
         lastWritten = now
 
         // A packet bigger than the whole ring can only be partly kept; keep its
@@ -1010,13 +1028,13 @@ final class AudioRingBuffer {
         if filled > ceiling { trimming = true }
         if trimming {
             if filled > 2 * ceiling, !startingOver {
-                discardOldest(filled - target)
+                discardOldest(filled - target, blending: true)
             } else if filled > target {
                 // Two fifths of what came, while a slow start is caught up
                 // with: two milliseconds of each long packet left the sound
                 // behind the picture for up to twenty seconds.
                 let step = startingOver ? max(trimStep, count * 2 / 5) : trimStep
-                discardOldest(min(filled - target, step))
+                discardOldest(min(filled - target, step), blending: true)
             }
             if filled <= target { trimming = false }
         }
@@ -1133,14 +1151,35 @@ final class AudioRingBuffer {
 
     /// Drop the oldest audio, always in whole frames so the L,R interleave keeps
     /// its parity. Call with the lock held.
-    private func discardOldest(_ samples: Int) {
+    /// - Parameter blending: fade from what is dropped into what is kept. Cut
+    ///   out as it was, two milliseconds left a step in the wave where the
+    ///   ends met: a click, with every packet until the backlog was gone.
+    private func discardOldest(_ samples: Int, blending: Bool = false) {
         var amount = samples
         if amount % 2 != 0 { amount += 1 }   // round up to a whole frame
         amount = min(amount, filled)
         amount -= amount % 2                  // and stay on the frame boundary
         guard amount > 0 else { return }
+        if blending { blendDropped(amount) }
         tail = (tail + amount) % capacity
         filled -= amount
         framesDropped &+= UInt64(amount / 2)
+    }
+
+    /// Fade the start of what is kept in from the start of the `dropped`
+    /// samples before it. The first frame kept is then the first one dropped,
+    /// which is what comes next after the last one played -- so a second trim
+    /// before the device has read joins up as well. Call with the lock held.
+    private func blendDropped(_ dropped: Int) {
+        let frames = min(trimStep, dropped, filled - dropped) / 2
+        guard frames > 1 else { return }
+        for frame in 0..<frames {
+            for channel in 0..<2 {
+                let from = (tail + frame * 2 + channel) % capacity
+                let to = (from + dropped) % capacity
+                storage[to] = Int16((Int(storage[from]) * (frames - frame)
+                                     + Int(storage[to]) * frame) / frames)
+            }
+        }
     }
 }

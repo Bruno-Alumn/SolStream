@@ -294,7 +294,7 @@ names none of them and receives none. The ones there are:
 
 | `pushes` name | Push |
 |:--|:--|
-| `title` | `{"type":"title","id":N,"title":"…"}`: a streamed window was renamed, at most once a second |
+| `title` | `{"type":"title","id":N,"title":"…"}`: what a streamed window is called, once as it is first held and again when it is renamed, at most once a second |
 | `attention` | `{"type":"attention","id":N}`: its taskbar button flashed, at most once every few seconds for each window |
 | `openURL` | `{"type":"openURL","url":"…"}`: a web or mail link clicked on the PC, with SolStream as its browser there |
 | `fileOffer` | `{"type":"fileOffer","id":N,"name":"…","size":S}`: a file sent with Send to Mac, fetched with `download` |

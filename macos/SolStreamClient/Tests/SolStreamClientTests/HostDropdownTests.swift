@@ -58,6 +58,28 @@ final class HostDropdownTests: XCTestCase {
                          charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
     }
 
+    /// A second click on the control closes its list. The list's own watch on
+    /// clicks closed it first, and the click then opened it again.
+    func testASecondClickClosesTheList() throws {
+        let (dropdown, window) = makeDropdown()
+        func click(at point: CGPoint) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1))
+            // The watch first, then where it was made, as AppKit has it.
+            dropdown.clicked(event)
+            if dropdown.frame.contains(point) { dropdown.mouseDown(with: event) }
+        }
+        dropdown.openForTesting()
+        XCTAssertNotNil(dropdown.listWindow)
+        try click(at: CGPoint(x: 100, y: 30))
+        XCTAssertNil(dropdown.listWindow, "opened again")
+        dropdown.openForTesting()
+        try click(at: CGPoint(x: 5, y: 5))
+        XCTAssertNil(dropdown.listWindow, "a click beside it closes it as well")
+    }
+
     /// The host on show changes under the open list while its rows stay the
     /// same -- the window giving up on one address for another -- and the
     /// list follows without a rebuild: Enter chooses the new host, not the

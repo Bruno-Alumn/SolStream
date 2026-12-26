@@ -6119,6 +6119,22 @@ void TestLeftBehind() {
     FinishRestore(list, restoring, 3, 12, RestoreOutcome::Retry);
     CHECK(list.size() == 1 && restoring.empty());
 
+    // The rescue of stranded windows leaves one alone while it is about to be
+    // put back, and takes one nobody will try again.
+    CHECK(RestoreToCome(list, restoring, 3, true));
+    CHECK(!RestoreToCome(list, restoring, 3, false));
+    CHECK(!RestoreToCome(list, restoring, 4, true));
+    CHECK(BeginRestore(list, restoring, 3, 12));
+    CHECK(RestoreToCome(list, restoring, 3, false));
+    FinishRestore(list, restoring, 3, 12, RestoreOutcome::Restored);
+    CHECK(!RestoreToCome(list, restoring, 3, true));
+    // Nor for ever: a window can hang while it is put back, and the pass with it.
+    CHECK(PassUnderWay(true, 5000, 5000));
+    CHECK(PassUnderWay(true, 5000, 5000 + kRestorePassPatienceMs - 1));
+    CHECK(!PassUnderWay(true, 5000, 5000 + kRestorePassPatienceMs));
+    CHECK(PassUnderWay(true, 5000, 4999));
+    CHECK(!PassUnderWay(false, 5000, 5000));
+
     // What is still owed is tried again a few times, further apart each time,
     // and then left until the window is streamed again.
     uint64_t waited = 0;

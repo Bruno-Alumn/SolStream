@@ -53,6 +53,48 @@ final class AppPickerTests: XCTestCase {
         XCTAssertTrue(taken === event || taken?.keyCode == event.keyCode)
     }
 
+    // MARK: - A refresh while browsing
+
+    /// Scrolled away from the selected row, the list stays where it is as the
+    /// PC's windows change; with that row in view, it stays in view.
+    func testARefreshLeavesTheListWhereItWasScrolled() throws {
+        let picker = makePicker()
+        let apps = (10..<90).map { RemoteApp(name: "App \($0)", path: "C:\\\($0).lnk") }
+        picker.present(windows: [], apps: apps)
+        let window = try XCTUnwrap(picker.window)
+        window.layoutIfNeeded()
+        let table = try XCTUnwrap(find(NSTableView.self, in: window.contentView))
+        let clip = try XCTUnwrap(table.enclosingScrollView?.contentView)
+        XCTAssertEqual(table.selectedRow, 0)
+        clip.scroll(to: CGPoint(x: clip.bounds.minX, y: 900))
+        picker.present(windows: [], apps: apps + [RemoteApp(name: "Zoom", path: "C:\\z.lnk")])
+        XCTAssertEqual(clip.bounds.minY, 900, accuracy: 1)
+        XCTAssertEqual(table.selectedRow, 0)
+        // And with the selected row half out of sight.
+        for y in [CGFloat(12), 900] {
+            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: y))
+            picker.present(windows: [], apps: apps)
+            XCTAssertEqual(clip.bounds.minY, y, accuracy: 1)
+        }
+        // A list grown short of where it was scrolled to shows its end.
+        picker.present(windows: [], apps: Array(apps.prefix(3)))
+        XCTAssertLessThanOrEqual(clip.bounds.minY, table.frame.height)
+        XCTAssertTrue(table.rows(in: table.visibleRect).contains(0))
+    }
+
+    /// A search carried over to the list that takes this one's place goes on
+    /// where it was: the next key adds to it.
+    func testASearchCarriedOverIsNotReplacedByTheNextKey() throws {
+        let picker = makePicker()
+        let window = try XCTUnwrap(picker.window)
+        window.layoutIfNeeded()
+        window.makeFirstResponder(try XCTUnwrap(find(DS.Field.self, in: window.contentView)))
+        picker.searchText = "cal"
+        let editor = try XCTUnwrap(window.firstResponder as? NSText)
+        editor.insertText("c")
+        XCTAssertEqual(picker.searchText, "calc")
+    }
+
     // MARK: - Back from an app that went away
 
     /// The reason stays over the counts as the list refreshes, until something

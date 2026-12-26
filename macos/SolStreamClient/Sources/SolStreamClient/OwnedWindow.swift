@@ -104,16 +104,36 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         view.onMouseDown = { [weak capture] event in capture?.handleViewPress(event) }
         view.onScroll = { [weak capture] event in capture?.handleViewScroll(event) }
         view.onInsertText = { [weak capture] text in capture?.sendText(text) }
+        view.onMarkedText = { [weak self] text in self?.showComposition(text) }
         view.onEditCommand = { [weak capture] command in capture?.send(command) }
         view.takesEditCommands = { [weak capture] in capture?.takesEditCommands ?? false }
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
+        view.addSubview(compositionNote)
+        NSLayoutConstraint.activate([
+            compositionNote.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            compositionNote.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor,
+                                                   constant: -2 * DS.Space.x4),
+            // Where the input method's candidates open; see `MetalView.firstRect`.
+            compositionNote.bottomAnchor.constraint(equalTo: view.bottomAnchor,
+                                                    constant: -DS.Space.x4 - 40),
+        ])
         window.initialFirstResponder = view
         window.makeFirstResponder(view)
 
         self.window = window
         session.attach(view)
         applyCrop()
+    }
+
+    /// What the Mac's input method is composing: a file name in a Save As
+    /// dialog showed nothing of itself until each word was settled.
+    let compositionNote = CaptureHint(text: "")
+
+    private func showComposition(_ text: String?) {
+        guard let text else { return compositionNote.dismiss() }
+        compositionNote.text = text
+        compositionNote.hold()
     }
 
     /// Put it over its parent and give it the keyboard, as the dialog has it

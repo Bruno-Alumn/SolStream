@@ -1,6 +1,7 @@
 import CryptoKit
 import Network
 import XCTest
+@testable import SolStreamClient
 @testable import AgentChannel
 @testable import MediaSession
 
@@ -895,6 +896,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(states.failures, [ScriptedHost.anotherMac])
         XCTAssertEqual(states.waits, [], "not a wait: waiting will not change it")
         XCTAssertFalse(agent.willReconnect)
+        XCTAssertFalse(agent.isReconnecting, "still looked for, though refused for good")
         Thread.sleep(forTimeInterval: 3)
         XCTAssertEqual(host.connections, 2, "no knock after the one that was refused")
     }
@@ -1081,6 +1083,160 @@ final class AgentReconnectLoopbackTests: XCTestCase {
     }
 
     // MARK: - Focus
+
+    /// With the backoff grown long, a network that comes back is tried at once
+    /// -- but one that was there all along calls no backoff off.
+    func testANetworkThatComesBackEndsTheBackoff() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 0.2)
+            connection.close()
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        let lock = NSLock()
+        var tell: ((Bool) -> Void)?, stopped = 0
+        agent.watchPath = { queue, told in
+            lock.withLock { tell = { up in queue.async { told(up) } } }
+            queue.async { told(true) }      // as it starts: what there is now
+            return { lock.withLock { stopped += 1 } }
+        }
+        connectAndWaitForGreeting(agent)
+        XCTAssertFalse(agent.isReconnecting)
+        // Closed after its greeting, and nothing there after that.
+        host.stop()
+        var tries = 0
+        agent.onState = { if case .connecting = $0 { tries += 1 } }
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        wait(5) { agent.isReconnecting && lock.withLock { tell != nil } }
+        XCTAssertTrue(agent.isReconnecting)
+        // Two seconds between tries, at the quickest: no try comes at once.
+        let quiet = tries
+        lock.withLock { tell }?(true)
+        wait(0.5) { tries > quiet + 1 }
+        XCTAssertLessThanOrEqual(tries, quiet + 1, "called off a backoff for a network never gone")
+        wait(5) { tries > quiet + 1 }
+        // That try has failed, and the next is two seconds off. More than once,
+        // for a machine that stands still a while itself: waiting the backoff
+        // out is never this quick.
+        var quickest = Double.infinity
+        for _ in 0..<4 where quickest >= 1.4 {
+            wait(0.3) { false }
+            let before = tries
+            lock.withLock { tell }?(false)
+            lock.withLock { tell }?(true)
+            let asked = Date()
+            wait(5) { tries > before }
+            quickest = min(quickest, Date().timeIntervalSince(asked))
+        }
+        XCTAssertLessThan(quickest, 1.4, "waited its backoff out")
+        agent.disconnect()
+        wait(5) { lock.withLock { stopped > 0 } }
+        XCTAssertGreaterThan(lock.withLock { stopped }, 0, "still watched after leaving")
+    }
+
+    /// The connection goes in the middle of a drop's second file: both are on
+    /// the PC once it is back, the first sent once, and on its clipboard.
+    @MainActor
+    func testADropGoesOnOnceTheConnectionIsBack() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("drop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = ["first.txt", "second.txt"].map { folder.appendingPathComponent($0) }
+        try Data("one".utf8).write(to: files[0])
+        let large = Data((0..<(AgentConnection.transferChunkBytes + 1000)).map { UInt8($0 & 255) })
+        try large.write(to: files[1])
+
+        let seen = Observations()
+        let host = ScriptedHost { index, connection in
+            connection.greetWithoutAuth()
+            var parts: [String: Data] = [:]
+            while let request = ScriptedHost.json(connection.readLine(timeout: 5)) {
+                switch request["cmd"] as? String {
+                case "upload":
+                    let name = request["name"] as? String ?? "?"
+                    let offset = request["offset"] as? Int ?? 0
+                    if index == 0, offset > 0 { return connection.close() }
+                    parts[name, default: Data()].append(
+                        Data(base64Encoded: request["data"] as? String ?? "") ?? Data())
+                    guard let part = parts[name], part.count == request["total"] as? Int else {
+                        connection.send(#"{"type":"upload","ok":true,"received":1}"#)
+                        continue
+                    }
+                    seen.set("\(index) \(name)", part)
+                    connection.send(#"{"type":"upload","ok":true,"done":true,"path":"\#(name)"}"#)
+                case "clipboardFiles":
+                    seen.set("clipboard", request["paths"])
+                    connection.send(#"{"type":"clipboardFiles","ok":true,"seq":7}"#)
+                default:
+                    connection.send(#"{"type":"pong"}"#)
+                }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+
+        let window = AppWindow.unshown(agent: agent)
+        var notes: Set<String> = []
+        XCTAssertTrue(window.filesDropped(files))
+        XCTAssertTrue(AppWindow.isSendingFiles)
+        let end = Date().addingTimeInterval(15)
+        while AppWindow.isSendingFiles, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            if let note = window.shownNote { notes.insert(note) }
+        }
+        XCTAssertFalse(AppWindow.isSendingFiles)
+        XCTAssertTrue(notes.contains(AppWindow.waitingToSendText("second.txt")), "\(notes)")
+        XCTAssertEqual(seen.get("0 first.txt") as? Data, Data("one".utf8))
+        XCTAssertNil(seen.get("1 first.txt"), "sent twice")
+        XCTAssertEqual(seen.get("1 second.txt") as? Data, large)
+        XCTAssertEqual(seen.get("clipboard") as? String, "first.txt\nsecond.txt")
+        XCTAssertEqual(window.shownNote, AppWindow.sentText(received: 2, onClipboard: true))
+        XCTAssertFalse(TransferHold.shared.isHeld)
+    }
+
+    /// Stopped while the connection is away: over, and nothing sent later.
+    @MainActor
+    func testADropWaitingForTheConnectionCanBeStopped() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("drop-\(UUID().uuidString).txt")
+        try Data("one".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 5)) {
+                if request["cmd"] as? String == "upload" { return connection.close() }
+                connection.send(#"{"type":"pong"}"#)
+            }
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        let window = AppWindow.unshown(agent: agent)
+        XCTAssertTrue(window.filesDropped([file]))
+        func wait(until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(10)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        let waiting = AppWindow.waitingToSendText(file.lastPathComponent)
+        wait { window.shownNote == waiting }
+        XCTAssertEqual(window.shownNote, waiting)
+        XCTAssertFalse(TransferHold.shared.isHeld, "the Mac kept awake for a PC that is away")
+        host.stop()
+        window.stopSendingFiles()
+        wait { !AppWindow.isSendingFiles }
+        XCTAssertFalse(AppWindow.isSendingFiles)
+        XCTAssertEqual(window.shownNote, AppWindow.stoppedText(received: 0))
+    }
 
     /// A focus is over when the host has answered it, and not before: the
     /// click that made the window key waits for exactly this.
@@ -1971,7 +2127,7 @@ private func ownNetworkAddress() -> String? {
 
 /// What a connection reported, in order. Its callbacks arrive on the main
 /// queue, where the test reads it.
-private final class StateRecord {
+final class StateRecord {
     private(set) var states: [AgentConnection.State] = []
     /// Called for the first failure only. A second is for the test to count in
     /// `failures`, not to fulfil an expectation twice.
@@ -1998,7 +2154,7 @@ private final class StateRecord {
 
 /// What a host's connections saw, written from their threads and read by the
 /// test once they are done.
-private final class Observations {
+final class Observations {
     private let lock = NSLock()
     private var values: [String: Any] = [:]
 
@@ -2023,7 +2179,7 @@ private final class Observations {
 
 /// A host that serves each connection with a script of its own, on a thread of
 /// its own, listening on IPv6 loopback only.
-private final class ScriptedHost {
+final class ScriptedHost {
     private let queue = DispatchQueue(label: "ScriptedHost")
     private let script: (Int, ScriptedConnection) -> Void
     private var listener: NWListener?
@@ -2132,7 +2288,7 @@ private final class ScriptedHost {
 }
 
 /// One connection to the scripted host, read a line or a record at a time.
-private final class ScriptedConnection {
+final class ScriptedConnection {
     private let connection: NWConnection
     private let condition = NSCondition()
     private var received = Data()
@@ -2225,8 +2381,12 @@ private final class ScriptedConnection {
     ///   between the Mac's proof and the reply to it.
     /// - Parameter refusingFirst: refuse the first proof, whatever it proves,
     ///   and take the next.
+    /// - Parameter displays: the display list.
+    /// - Parameter beforeAnswer: run with the Mac's proof in and not answered.
     @discardableResult
-    func greetAndAuthenticate(token: String, early: [String] = [], refusingFirst: Bool = false)
+    func greetAndAuthenticate(token: String, early: [String] = [], refusingFirst: Bool = false,
+                              displays: String = ScriptedHost.displays,
+                              beforeAnswer: () -> Void = {})
         -> (auth: [String: Any], channel: ChannelCrypto)? {
         let challenge = ScriptedHost.randomHex(32)
         early.forEach(send)
@@ -2237,6 +2397,7 @@ private final class ScriptedConnection {
             send(#"{"type":"auth","ok":false}"#)
         }
         let proofLine = readLine(timeout: 5)
+        beforeAnswer()
         early.forEach(send)
         guard let auth = ScriptedHost.json(proofLine),
               auth["cmd"] as? String == "auth",
@@ -2266,7 +2427,7 @@ private final class ScriptedConnection {
         send(#"{"type":"auth","ok":true,"channelCrypto":2,"#
              + #""hpub":"\#(hostKey.publicKey.x963Representation.smtHex)","#
              + #""hauth":"\#(channel.hostAuth)"}"#)
-        sendRecord(ScriptedHost.displays, sealedBy: channel)
+        sendRecord(displays, sealedBy: channel)
         return (auth, channel)
     }
 }

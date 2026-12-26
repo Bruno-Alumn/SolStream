@@ -68,7 +68,8 @@ final class DockTileAndNoteTests: XCTestCase {
         let note = CaptureHint(text: "first")
         note.hold()
         note.dismiss()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let end = Date().addingTimeInterval(10)
+        while !note.isHidden, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertTrue(note.isHidden)
     }
 }

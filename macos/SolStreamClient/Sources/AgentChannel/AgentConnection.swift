@@ -484,7 +484,8 @@ public final class AgentConnection {
     private var unviableSince: TimeInterval?
     /// Watches for a network to come back after a path was lost, so the
     /// reconnect does not sit out the rest of a backoff of up to 30 s.
-    private var pathWatch: NWPathMonitor?
+    private var stopPathWatch: (() -> Void)?
+    private var pathWatches = 0
     /// Bumped to call off a backoff already scheduled.
     private var reconnectGeneration = 0
     /// How long a path may be gone before the socket on it is given up: long
@@ -1024,6 +1025,7 @@ public final class AgentConnection {
     }
 
     deinit {
+        stopPathWatch?()
         connection?.cancel()
     }
 
@@ -1052,7 +1054,23 @@ public final class AgentConnection {
         return wantsConnectionMirror
     }
     private var heartbeat: DispatchSourceTimer?
-    private var reconnectAttempt = 0
+    private var reconnectAttempt = 0 {
+        didSet {
+            stateLock.lock()
+            reconnectingMirror = reconnectAttempt > 0
+            stateLock.unlock()
+        }
+    }
+    private var reconnectingMirror = false
+
+    /// Whether this connection has been lost and is being tried again, each
+    /// failure followed by another try -- not a first one, which waits, nor
+    /// one the host has refused for good.
+    public var isReconnecting: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return reconnectingMirror && wantsConnectionMirror
+    }
     private var reconnectPending = false
 
     /// The agent drops a client that has said nothing for 30 seconds — a peer
@@ -1305,7 +1323,7 @@ public final class AgentConnection {
             // With no path at all, the moment there is one again is known,
             // however long it takes; `openConnection`'s own watch over the
             // path went with the socket.
-            self.reconnectWhenThePathReturns()
+            self.reconnectWhenThePathReturns(lost: true)
             DispatchQueue.main.async { completion(true) }
         }
     }
@@ -1411,7 +1429,7 @@ public final class AgentConnection {
                 Log.error("[agent] the network path to \(self.host) has been gone for "
                           + "\(Int(Self.unviableGrace)) s; reconnecting")
                 self.dropConnection(AgentError.disconnected)
-                self.reconnectWhenThePathReturns()
+                self.reconnectWhenThePathReturns(lost: true)
             }
         }
 
@@ -1434,6 +1452,7 @@ public final class AgentConnection {
                 // another socket holds its slot unauthenticated -- was retried
                 // every two seconds for as long as that lasted.
                 self.socketWasReady = true
+                self.endPathWatch()
                 self.receive()
                 self.startHeartbeat()
                 if reconnected {
@@ -1553,6 +1572,48 @@ public final class AgentConnection {
         heartbeat = nil
     }
 
+    /// The moment a network is back, the backoff is called off and the host
+    /// tried at once: a router that took minutes to restart cost up to half a
+    /// minute more, the wait it had grown to by then. Watched for as long as
+    /// the host is wanted and away, and ended by a socket that is up.
+    ///
+    /// - Parameter lost: the path is known to have gone, so a network there
+    ///   now is one that came back. Otherwise it has to be seen to go first:
+    ///   a watch says what there is as it starts, and every failure of a PC
+    ///   that is merely off would call its own backoff off.
+    private func reconnectWhenThePathReturns(lost: Bool) {
+        if !lost, stopPathWatch != nil { return }
+        stopPathWatch?()
+        pathWatches += 1
+        let watch = pathWatches
+        var wasLost = lost
+        stopPathWatch = watchPath(queue) { [weak self] satisfied in
+            guard let self, self.stopPathWatch != nil, self.pathWatches == watch else { return }
+            guard satisfied else { return wasLost = true }
+            guard wasLost else { return }
+            wasLost = false
+            guard self.wantsConnection, self.connection == nil, self.reconnectPending else { return }
+            Log.info("[agent] the network is back; trying \(self.host) now")
+            self.reconnectGeneration += 1
+            self.reconnectPending = false
+            self.openConnection()
+        }
+    }
+
+    private func endPathWatch() {
+        stopPathWatch?()
+        stopPathWatch = nil
+    }
+
+    /// Tells, on the queue it is given, whether this Mac has a network: now,
+    /// and at every change. Returns how to stop. Replaceable for the tests.
+    var watchPath: (DispatchQueue, @escaping (Bool) -> Void) -> () -> Void = { queue, tell in
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { tell($0.status == .satisfied) }
+        monitor.start(queue: queue)
+        return { monitor.cancel() }
+    }
+
     /// Come back after a socket we did not close.
     ///
     /// Every two seconds for the first minute, when a network or a host that
@@ -1563,32 +1624,6 @@ public final class AgentConnection {
     /// - Parameter fixedDelay: when to try, in place of the backoff -- for a
     ///   host that is known to be about to let go, where doubling the wait
     ///   only delays the moment it has.
-    /// After a lost path: the moment a network is back, the backoff is called
-    /// off and the host tried at once. Given up after two minutes, or once a
-    /// socket is up again.
-    private func reconnectWhenThePathReturns() {
-        pathWatch?.cancel()
-        let monitor = NWPathMonitor()
-        pathWatch = monitor
-        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
-            guard let self, let monitor, self.pathWatch === monitor,
-                  path.status == .satisfied else { return }
-            monitor.cancel()
-            self.pathWatch = nil
-            guard self.wantsConnection, self.connection == nil, self.reconnectPending else { return }
-            Log.info("[agent] the network is back; trying \(self.host) now")
-            self.reconnectGeneration += 1
-            self.reconnectPending = false
-            self.openConnection()
-        }
-        monitor.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 120) { [weak self, weak monitor] in
-            guard let self, let monitor, self.pathWatch === monitor else { return }
-            monitor.cancel()
-            self.pathWatch = nil
-        }
-    }
-
     private func scheduleReconnect(after fixedDelay: TimeInterval? = nil) {
         // Two paths report the same death — the receive completion and the
         // connection's own state handler — and both call this. Without the
@@ -1605,6 +1640,7 @@ public final class AgentConnection {
         }
         reconnectPending = true
         reconnectAttempt += 1
+        reconnectWhenThePathReturns(lost: false)
         let delay = fixedDelay ?? Self.backoff(attempt: reconnectAttempt, lostLately: lostLately,
                                                answered: socketWasReady)
         Log.info("[agent] reconnecting to \(host) in \(Int(delay))s (attempt \(reconnectAttempt))")
@@ -1756,6 +1792,7 @@ public final class AgentConnection {
             self.lastFailureText = nil
             self.stateLock.unlock()
             self.stopHeartbeat()
+            self.endPathWatch()
             self.connection?.cancel()
             self.connection = nil
             self.failPending(AgentError.disconnected)

@@ -836,6 +836,79 @@ def own_size(address, token):
             time.sleep(1)
 
 
+TITLED = """
+import tkinter
+root = tkinter.Tk()
+root.title("Loading")
+root.geometry("300x200+200+200")
+root.mainloop()
+"""
+
+
+def titles(address, token):
+    """What a window is called now is told as the stream of it begins.
+
+    Not a rename while it is held: that is heard through the host's window
+    loop, and the host here has none.
+    """
+    print("A window renamed before it is streamed", flush=True)
+    process = subprocess.Popen([sys.executable, "-c", TITLED])
+    control = Control(address, token)
+    try:
+        check(control.authenticate(pushes="title").get("ok"), "pairs")
+        deadline, window = time.monotonic() + 15, None
+        while window is None and time.monotonic() < deadline:
+            window = next((w for w in control.ask({"cmd": "windows"}, "windows")["windows"]
+                           if w["title"] == "Loading"), None)
+            time.sleep(0.2)
+        check(window, "it is listed")
+
+        def rename(title):
+            check(ctypes.windll.user32.SetWindowTextW(ctypes.c_void_p(window["id"]), title),
+                  f"it becomes {title!r}")
+
+        said = []
+
+        def read():
+            push = control.read()
+            if push.get("type") == "title" and push["id"] == window["id"]:
+                said.append(push["title"])
+            return push
+
+        def hold(on):
+            control.send({"cmd": "lock", "on": on, "id": window["id"]})
+            while read().get("type") != "locked":    # a title may come before it
+                pass
+
+        def told(title):
+            deadline = time.monotonic() + 6
+            control.socket.settimeout(0.5)
+            while not said and time.monotonic() < deadline:
+                try:
+                    read()
+                except TimeoutError:
+                    pass
+            control.socket.settimeout(20)
+            check(said == [title], f"the Mac is told {title!r}, once: {said}")
+            said.clear()
+
+        rename("Report")    # after the list was read, and before it is held
+        hold(1)
+        told("Report")
+        hold(0)
+        hold(1)             # told again: what the last stream knew is not this one's
+        told("Report")
+        hold(0)
+        rename("*Report")   # while nothing is held
+        hold(1)
+        told("*Report")
+        hold(0)
+    finally:
+        process.kill()
+        control.close()
+    time.sleep(1)
+
+
 def displays_change(address, token):
     """A Mac is told when the PC's displays change, if it said it understands."""
     print("The displays change", flush=True)
@@ -1041,6 +1114,7 @@ def test(host_exe, address, token, artifacts, target):
     control.close()
     time.sleep(1)
     own_size(address, token)
+    titles(address, token)
     displays_change(address, token)
 
 

@@ -2320,9 +2320,14 @@ std::vector<uint64_t> g_restoring_windows;
 /// and how many tries since the debt last grew; see ScheduleOwedRetry. Same lock.
 ULONGLONG g_owed_retry_at = 0;
 int g_owed_retries = 0;
+/// Releases whose windows are still being given back, from the slots' emptying
+/// to the last of them, and when the newest began. Same lock.
+int g_release_passes = 0;
+ULONGLONG g_release_pass_at = 0;
 /// A pass over g_left_behind is under way, at startup or on a retry; one at a
-/// time.
+/// time. And when it began.
 std::atomic<bool> g_owed_pass_running{false};
+std::atomic<ULONGLONG> g_owed_pass_at{0};
 constexpr int kClaimRestoreInProgress = -2;
 uint64_t g_lock_generation = 0;   // guarded by g_lock_cs
 
@@ -3066,7 +3071,9 @@ int QueueLinkForMac(const std::string& url) {
 /// window -- an app flashes its button over and over until looked at, and one
 /// bounce says as much as twenty. Watcher thread only.
 void NotifyStreamedWindows() {
-    static std::map<HWND, std::string> pushed_titles;
+    // By the slot's tenancy, not the window alone: what an earlier stream was
+    // told of the same window is not what this one knows.
+    static std::map<uint64_t, std::string> pushed_titles;
     static std::map<HWND, ULONGLONG> flashed_at;
     static ULONGLONG titles_at = 0;
     const ULONGLONG now = GetTickCount64();
@@ -3129,15 +3136,17 @@ void NotifyStreamedWindows() {
     g_streamed_titles_dirty.store(false);
     titles_at = now;
     HWND windows[kMaxLocks] = {};
+    uint64_t tenancies[kMaxLocks] = {};
     int count = 0;
     EnterCriticalSection(&g_lock_cs);
     for (int i = 0; i < kMaxLocks; ++i) {
         if (g_locks[i].active && g_locks[i].window) {
-            windows[count++] = g_locks[i].window;
+            windows[count] = g_locks[i].window;
+            tenancies[count++] = g_locks[i].generation;
         }
     }
     LeaveCriticalSection(&g_lock_cs);
-    std::map<HWND, std::string> current;
+    std::map<uint64_t, std::string> current;
     for (int i = 0; i < count; ++i) {
         // Never by messaging it, as the window list reads titles: a hung app
         // would hold this thread.
@@ -3145,11 +3154,11 @@ void NotifyStreamedWindows() {
         const int copied = InternalGetWindowText(windows[i], title, 1024);
         const std::string text =
             ToUtf8(std::wstring(title, static_cast<size_t>(std::max(copied, 0))));
-        auto known = pushed_titles.find(windows[i]);
+        auto known = pushed_titles.find(tenancies[i]);
         // An empty title says nothing worth showing; the Mac keeps its own.
         if (text.empty() || (known != pushed_titles.end() && known->second == text)) {
             if (known != pushed_titles.end()) {
-                current[windows[i]] = known->second;
+                current[tenancies[i]] = known->second;
             }
             continue;
         }
@@ -3157,9 +3166,9 @@ void NotifyStreamedWindows() {
         if (PushFeature(solstream::kPushTitle,
                         "{\"type\":\"title\",\"id\":" + std::to_string(IdFromWindow(windows[i]))
                      + ",\"title\":\"" + JsonEscape(text) + "\"}")) {
-            current[windows[i]] = text;
+            current[tenancies[i]] = text;
         } else if (known != pushed_titles.end()) {
-            current[windows[i]] = known->second;
+            current[tenancies[i]] = known->second;
         }
     }
     // Forget windows no longer streamed, so the map never grows.
@@ -4042,6 +4051,25 @@ BOOL CALLBACK StrandedProc(HWND window, LPARAM param) {
     return TRUE;
 }
 
+/// Whether a window on the capture display is about to be put back by itself.
+///
+/// A stream that ends lets go of its windows first and gives them back one by
+/// one, and until its turn each looks stranded. Carried off here meanwhile, one
+/// ended up in the middle of the main monitor and not where it had been, with
+/// nothing to put that right.
+bool RestoreToCome(HWND window) {
+    const uint64_t id = IdFromWindow(window);
+    EnterCriticalSection(&g_lock_cs);
+    const ULONGLONG now = GetTickCount64();
+    const bool to_come = solstream::RestoreToCome(
+        g_left_behind, g_restoring_windows, id,
+        g_owed_retry_at != 0
+            || solstream::PassUnderWay(g_release_passes > 0, g_release_pass_at, now)
+            || solstream::PassUnderWay(g_owed_pass_running.load(), g_owed_pass_at.load(), now));
+    LeaveCriticalSection(&g_lock_cs);
+    return to_come;
+}
+
 /// Carry anything that is not ours off the capture display and onto a monitor.
 ///
 /// The capture display has no panel. SolStream created it so that a streamed
@@ -4083,8 +4111,11 @@ void RescueStrandedWindows() {
     EnumWindows(StrandedProc, reinterpret_cast<LPARAM>(&search));
 
     for (HWND window : search.found) {
+        // Asked in this order: given back since it was found, it is owed
+        // nothing any more, and is where it belongs.
         RECT rect{};
-        if (!GetWindowRect(window, &rect)) {
+        if (RestoreToCome(window) || !GetWindowRect(window, &rect)
+            || !solstream::MiddleInside(rect, search.capture)) {
             continue;
         }
         const LONG width = rect.right - rect.left;
@@ -4778,6 +4809,12 @@ int ClaimSlot(HWND window) {
         g_locks[i].window = window;
         g_locks[i].active = true;
         g_locks[i].generation = ++g_lock_generation;
+        // The Mac has the title its window list gave it, and the app may have
+        // changed it since -- "Loading…" as it opened, or anything while the
+        // connection was away -- with nobody told: only a held window's
+        // renames are. So it is told the title once as the hold begins; one it
+        // has already changes nothing there.
+        g_streamed_titles_dirty.store(true);
         GetWindowThreadProcessId(window, &g_locks[i].pid);
         g_locks[i].process_created = ProcessCreationTime(g_locks[i].pid);
         g_locks[i].saved_topmost =
@@ -5137,6 +5174,10 @@ std::vector<WindowLock> TakeSlotsForRestore(HWND window = nullptr) {
         released.push_back(g_locks[i]);
         g_locks[i] = WindowLock{};
     }
+    if (!released.empty()) {
+        ++g_release_passes;    // until RestoreReleasedSlots, which every caller goes on to
+        g_release_pass_at = GetTickCount64();
+    }
     LeaveCriticalSection(&g_lock_cs);
     return released;
 }
@@ -5197,7 +5238,12 @@ void RestoreReleasedSlots(const std::vector<WindowLock>& released) {
         WaitForWatcher(saved.window);
         RestoreMarkedWindow(saved);
     }
+    // The retry first: between the two a window still owed would look like one
+    // nobody is coming back for.
     ScheduleOwedRetry(true);
+    EnterCriticalSection(&g_lock_cs);
+    --g_release_passes;
+    LeaveCriticalSection(&g_lock_cs);
 }
 
 void UnlockWindow(HWND window) {
@@ -5291,8 +5337,9 @@ void RestoreOwedPass() {
 /// One pass, then the next try at whatever it could not give back.
 DWORD WINAPI RestoreOwedProc(LPVOID) {
     RestoreOwedPass();
-    g_owed_pass_running = false;
+    // The retry first, as in RestoreReleasedSlots.
     ScheduleOwedRetry(false);
+    g_owed_pass_running = false;
     return 0;
 }
 
@@ -5310,11 +5357,12 @@ void RetryOwedRestoresIfDue() {
     if (!due || g_owed_pass_running.exchange(true)) {
         return;
     }
+    g_owed_pass_at = GetTickCount64();
     Log("[restore] trying again to give back the windows still owed a restore");
     HANDLE thread = CreateThread(nullptr, 0, RestoreOwedProc, nullptr, 0, nullptr);
     if (!thread) {
-        g_owed_pass_running = false;
         ScheduleOwedRetry(false);
+        g_owed_pass_running = false;
         return;
     }
     CloseHandle(thread);
@@ -5348,13 +5396,14 @@ void RestoreWindowsLeftBehind() {
     EnterCriticalSection(&g_lock_cs);
     g_left_behind = record.windows;
     LeaveCriticalSection(&g_lock_cs);
+    g_owed_pass_at = GetTickCount64();
     g_owed_pass_running = true;
     HANDLE thread = CreateThread(nullptr, 0, RestoreOwedProc, nullptr, 0, nullptr);
     if (!thread) {
         // Still written down, and taken by a session that streams it, or by
         // the watcher's next try.
-        g_owed_pass_running = false;
         ScheduleOwedRetry(false);
+        g_owed_pass_running = false;
         return;
     }
     if (WaitForSingleObject(thread, 5000) == WAIT_TIMEOUT) {
