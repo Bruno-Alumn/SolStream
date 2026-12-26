@@ -51,8 +51,10 @@ final class SlowToAnswerTests: XCTestCase {
 
     /// What the PC was asked, in order, by a window placed on one that
     /// answers `place` and `lock` as told, by how many of each came before.
+    /// - Parameter then: done after `seconds`, and given as long again.
     private func asked(for seconds: TimeInterval, place: @escaping (Int) -> Bool,
-                       lock: @escaping (Int) -> Bool) throws -> [String] {
+                       lock: @escaping (Int) -> Bool,
+                       then: ((AppWindow) -> Void)? = nil) throws -> [String] {
         _ = NSApplication.shared
         let gate = NSLock()
         var seen: [String] = []
@@ -89,6 +91,13 @@ final class SlowToAnswerTests: XCTestCase {
         let window = AppWindow.unshown(agent: agent)
         window.placeAndLock()
         spin(until: { false }, seconds)
+        if let then {
+            gate.lock()
+            seen.append("then")
+            gate.unlock()
+            then(window)
+            spin(until: { false }, seconds)
+        }
         gate.lock()
         defer { gate.unlock() }
         return seen
@@ -104,6 +113,26 @@ final class SlowToAnswerTests: XCTestCase {
     func testAWindowThatWasNotHeldIsHeldLater() throws {
         let seen = try asked(for: 0.9, place: { _ in true }, lock: { $0 >= 1 })
         XCTAssertEqual(seen, ["place", "lock", "place", "lock"])
+    }
+
+    /// The connection came back while the next try was half a minute off.
+    func testComingBackStartsTheTriesAgain() throws {
+        AppWindow.placementRetryDelays = [0.05, 5, 5, 5]
+        let seen = try asked(for: 0.4, place: { _ in false }, lock: { _ in false },
+                             then: { $0.reassertOnHost() })
+        let after = seen.drop { $0 != "then" }.filter { $0 == "place" }.count
+        XCTAssertEqual(after, 2, "\(seen)")
+    }
+
+    /// The last try held the window: the next trouble has all of them again.
+    func testAWindowHeldAtLastIsAskedForAgainNextTime() throws {
+        let seen = try asked(for: 0.6, place: { (2...4).contains($0) }, lock: { $0 >= 3 },
+                             then: { $0.placeAgain() })
+        let before = seen.prefix { $0 != "then" }
+        XCTAssertEqual(before.last, "lock", "\(seen)")
+        let after = seen.drop { $0 != "then" }.filter { $0 == "place" }.count
+        // And the look it takes at every window a second after it opens.
+        XCTAssertGreaterThanOrEqual(after, 5, "\(seen)")
     }
 
     /// One that never does is not asked for ever.

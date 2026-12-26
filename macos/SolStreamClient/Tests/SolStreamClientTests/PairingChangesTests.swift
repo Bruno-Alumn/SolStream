@@ -27,8 +27,13 @@ final class PairingChangesTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    private func pair(_ host: String, _ name: String, _ token: String) {
-        TokenStore.set(token, for: host); TokenStore.setName(name, for: host)
+    private func pair(_ host: String, _ name: String?, _ token: String) {
+        TokenStore.set(token, for: host)
+        if let name { TokenStore.setName(name, for: host) }
+    }
+    private func forget(_ address: String, _ name: String) {
+        PairingForget.forget(hosts: PairingForget.hosts(address: address, name: name), removingLaunchers: false,
+                             defaults: UserDefaults(suiteName: folder.appendingPathComponent("p").path)!)
     }
     /// What the next launch of the app would read.
     private func relaunch() { let d = TokenStore.directoryOverride; TokenStore.directoryOverride = d }
@@ -76,9 +81,11 @@ final class PairingChangesTests: XCTestCase {
         XCTAssertNil(asked, "asked although the token is held")
     }
 
-    /// The token it no longer takes goes everywhere it was kept.
-    func testANewTokenReplacesTheOldOneAtEveryAddress() throws { try repaired(["::1", "wifi.invalid"]) }
+    /// The token it no longer takes is not this PC's at any address, whether
+    /// it was kept for this one or found by name.
+    func testANewTokenIsThePCsAtEveryAddress() throws { try repaired(["::1", "wifi.invalid"]) }
     func testANewTokenReplacesTheOldOne() throws { try repaired(["::1"]) }
+    func testANewTokenTypedAtANewAddressIsThePCs() throws { try repaired(["wifi.invalid", "lan.invalid"]) }
     private func repaired(_ hosts: [String]) throws {
         hosts.forEach { pair($0, "TEST-PC", old) }
         let host = ScriptedHost { [new] _, c in
@@ -93,6 +100,19 @@ final class PairingChangesTests: XCTestCase {
         wait(for: [shown], timeout: 8)
         XCTAssertEqual(TokenStore.token(for: "::1"), new)
         XCTAssertEqual(TokenStore.token(forPCNamed: "TEST-PC"), new, "a new address would ask again")
+        // It can have been another PC by that name that refused it, at an
+        // address the router gave it: the first one's pairing still stands.
+        for other in hosts where other != "::1" {
+            XCTAssertEqual(TokenStore.token(for: other), old, "the only copy of another PC's pairing")
+        }
+    }
+
+    /// Refused at one address, it is not a second PC at the others.
+    func testTheRefusedTokenDoesNotHideTheNewOne() {
+        for host in ["a.invalid", "b.invalid"] { pair(host, "TEST-PC", old) }
+        pair("c.invalid", "TEST-PC", new)
+        XCTAssertNil(TokenStore.token(forPCNamed: "TEST-PC"), "two PCs, for all this Mac knows")
+        XCTAssertEqual(TokenStore.token(forPCNamed: "TEST-PC", besides: old), new)
     }
     /// Written over by the next pairing, every token in it was gone.
     private func loses(_ spoil: (URL) throws -> Void, _ mend: (URL) throws -> Void) throws {
@@ -166,8 +186,79 @@ final class PairingChangesTests: XCTestCase {
     func testARenamedPCIsForgottenAtEveryAddress() {
         pair("192.0.2.10", "DESKTOP-1A2B", old); pair("192.0.2.11", "DESKTOP-1A2B", old)
         TokenStore.setName("STUDIO", for: "192.0.2.10")   // the accept after the rename
-        PairingForget.forget(hosts: PairingForget.hosts(address: "192.0.2.10", name: "STUDIO"),
-                             removingLaunchers: false, defaults: UserDefaults(suiteName: folder.appendingPathComponent("p").path)!)
+        forget("192.0.2.10", "STUDIO")
         XCTAssertFalse(TokenStore.hasToken(for: "192.0.2.11"), "the PC just forgotten is still paired")
+    }
+
+    /// Forgotten while the PC was off, and then it was switched on.
+    func testForgottenBeforeTheFirstAccept() throws {
+        pair("::1", "TEST-PC", old)
+        let go = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { [old] _, c in
+            _ = go.wait(timeout: .now() + 10)
+            _ = c.greetAndAuthenticate(token: old); Thread.sleep(forTimeInterval: 1)
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port); defer { agent.disconnect() }
+        let shown = expectation(description: "displays")
+        agent.onDisplays = { _ in shown.fulfill() }
+        agent.connect()
+        Thread.sleep(forTimeInterval: 0.3)
+        TokenStore.removeAll()
+        go.signal()
+        wait(for: [shown], timeout: 8)
+        XCTAssertNil(TokenStore.token(for: "::1"), "stored again")
+    }
+
+    /// One PC forgotten from its row, with its token kept for an address too that
+    /// was paired before names were kept.
+    func testForgetOneWithAnUnnamedAddress() throws {
+        pair("::1", "TEST-PC", old)
+        pair("wifi.invalid", nil, old)
+        let lose = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { [old] index, c in
+            _ = c.greetAndAuthenticate(token: old)
+            if index == 0 { _ = lose.wait(timeout: .now() + 10); c.close() } else { Thread.sleep(forTimeInterval: 2) }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port); defer { agent.disconnect() }
+        let first = expectation(description: "first"), second = expectation(description: "second")
+        var n = 0
+        agent.onDisplays = { _ in n += 1; if n == 1 { first.fulfill() } else if n == 2 { second.fulfill() } }
+        agent.connect()
+        wait(for: [first], timeout: 8)
+        forget("::1", "TEST-PC")
+        XCTAssertNil(TokenStore.token(for: "::1"))
+        lose.signal()
+        wait(for: [second], timeout: 12)
+        XCTAssertNil(TokenStore.token(for: "::1"), "stored again")
+    }
+
+    func testARenamedPCIsForgottenUnderAnotherSpelling() {
+        pair("pc.local", "DESKTOP-1A2B", old); pair("192.0.2.11", "DESKTOP-1A2B", old)
+        TokenStore.setName("STUDIO", for: "PC.local")
+        forget("PC.local", "STUDIO")
+        XCTAssertFalse(TokenStore.hasToken(for: "192.0.2.11"))
+    }
+
+    /// Damaged by an editor, which leaves a file of its own for all to read.
+    func testTheDamagedFileIsPrivateAndGoesWithItsPC() throws {
+        pair("192.0.2.10", "DESK", old)
+        var data = try Data(contentsOf: TokenStore.fileURL)
+        data.append(0x2c)
+        try FileManager.default.removeItem(at: TokenStore.fileURL)
+        try data.write(to: TokenStore.fileURL, options: .atomic)
+        relaunch()
+        XCTAssertFalse(TokenStore.hasToken(for: "192.0.2.10"))
+        let aside = folder.appendingPathComponent("pairing-tokens.damaged.json")
+        let mode = try FileManager.default.attributesOfItem(atPath: aside.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+        XCTAssertEqual(try aside.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        pair("192.0.2.12", "OTHER", new)
+        forget("192.0.2.12", "OTHER")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: aside.path), "nothing of OTHER's is in it")
+        pair("192.0.2.10", "DESK", old)
+        forget("192.0.2.10", "DESK")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: aside.path), "the token is still on the disk")
     }
 }

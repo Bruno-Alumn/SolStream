@@ -6528,6 +6528,11 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // below ran it was still the OLD rectangle -- each attempt was undone,
         // the loop saw no progress and gave up, and the old place was locked
         // in again. A window that cannot be resized keeps its size.
+        EnterCriticalSection(&g_lock_cs);
+        const RECT held = g_locks[slot].desired;
+        const bool was_held = g_locks[slot].geometry_locked && !g_locks[slot].place_owed
+                           && held.right > held.left && held.bottom > held.top;
+        LeaveCriticalSection(&g_lock_cs);
         if (!fixed_size) {
             SetLockedGeometry(window, RECT{(LONG) x, (LONG) y, (LONG) (x + w), (LONG) (y + h)});
         }
@@ -6555,10 +6560,17 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // the lock then held it there, on the PC's own monitor, with the bare
         // virtual display streamed. A window that answers and will not move is
         // another matter, below: holding it to that would be a fight.
+        //
+        // One held somewhere already stays held there. The Mac is told it was
+        // not moved, and goes on showing that part of the display: moved later
+        // by the watcher, it was cut off there until the Mac placed it again.
         const bool answers = AnswersWithin(window, kCommandAnswerMs);
         EnterCriticalSection(&g_lock_cs);
         if (g_locks[slot].window == window) {
-            g_locks[slot].place_owed = !answers && !fixed_size;
+            g_locks[slot].place_owed = !answers && !fixed_size && !was_held;
+            if (!answers && !fixed_size && was_held) {
+                g_locks[slot].desired = held;
+            }
         }
         LeaveCriticalSection(&g_lock_cs);
         if (!answers) {

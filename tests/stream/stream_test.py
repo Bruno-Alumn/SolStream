@@ -863,14 +863,16 @@ def own_size(address, token):
             time.sleep(1)
 
 
-# An app that does not answer from three seconds on, for six: a game loading.
+# An app that does not answer from three seconds on, for six, and again three
+# seconds after: a game loading.
 LOADING = """
 using System; using System.Drawing; using System.Threading; using System.Windows.Forms;
 class Loading : Form {
     [STAThread] static void Main() {
         var game = new Loading { Text = "A Game", ClientSize = new Size(500, 300) };
         var timer = new System.Windows.Forms.Timer { Interval = 3000 };
-        timer.Tick += (s, e) => { timer.Stop(); Thread.Sleep(6000); };
+        int times = 0;
+        timer.Tick += (s, e) => { timer.Stop(); Thread.Sleep(6000); if (++times < 2) timer.Start(); };
         game.Shown += (s, e) => timer.Start();
         Application.Run(game);
     }
@@ -920,6 +922,21 @@ def slow_to_answer(address, token):
                 now = game()
                 at = (now["x"], now["y"], now["w"], now["h"])
             check(at == (60, 70, 640, 400), f"and it is where it was asked to be: {at}")
+            # Held there, and moved as it stops answering again. The Mac is
+            # told no, and goes on showing the place it has it at.
+            deadline, placed = time.monotonic() + 8, {"ok": True}
+            moves = 0
+            while placed.get("ok") and time.monotonic() < deadline:
+                was = (60 + moves % 2 * 100, 70, 640, 400)
+                moves += 1
+                x = 60 + moves % 2 * 100
+                placed = control.ask({**place, "x": x}, "placed")
+                time.sleep(0.2)
+            check(placed.get("ok") is False, f"it stops answering again: {placed}")
+            time.sleep(7)
+            now = game()
+            at = (now["x"], now["y"], now["w"], now["h"])
+            check(at == was, f"and it stays where the Mac was last told it is, {was}: {at}")
         finally:
             process.kill()
             control.close()

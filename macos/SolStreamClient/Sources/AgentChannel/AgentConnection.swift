@@ -532,14 +532,9 @@ public final class AgentConnection {
     /// it there: a token typed after that and refused as well was typed
     /// wrong, even if it is the same one.
     private var refusedStoredToken: String?
-    /// The token this address's own PC refused, until it takes another: it has
-    /// been paired again, and the one it no longer takes goes wherever else it
-    /// is kept for that PC.
+    /// The token this address's own PC refused, until it takes another: most
+    /// likely it has been paired again. See `TokenStore.retire`.
     private var refusedOwnToken: String?
-    /// The token last accepted on this connection, unless one was typed since.
-    /// Gone from the store while the connection stands, it has been forgotten
-    /// on purpose, and coming back after a drop is no reason to keep it again.
-    private var acceptedToken: String?
 
     /// Whether what answers calls itself something other than the PC paired
     /// at this address: its router has given the address to another PC, most
@@ -554,8 +549,9 @@ public final class AgentConnection {
     /// - Returns: whether the proof is on its way. What is held stays held
     ///   then: its reply lets it go.
     private func triesTokenByName(after refused: String) -> Bool {
-        guard let greetedName, let byName = TokenStore.token(forPCNamed: greetedName),
-              byName != refused, byName != refusedNameToken else { return false }
+        guard let greetedName,
+              let byName = TokenStore.token(forPCNamed: greetedName, besides: refused),
+              byName != refusedNameToken else { return false }
         Log.info("[agent] trying the token paired with \(greetedName) at another address")
         token = byName
         nameToken = byName
@@ -579,6 +575,7 @@ public final class AgentConnection {
     }
 
     public static func rememberToken(_ token: String, for host: String) {
+        TokenStore.wanted(token)
         TokenStore.set(token, for: host)
     }
 
@@ -624,7 +621,7 @@ public final class AgentConnection {
                     Log.info("[agent] keeping the token typed for \(self.host) for the "
                              + "next greeting")
                     self.token = trimmed
-                    self.acceptedToken = nil
+                    TokenStore.wanted(trimmed)
                     // And that greeting now, not after a backoff of up to half
                     // a minute while the person who typed it watches a spinner.
                     // The reconnect already due finds this socket and stands down.
@@ -653,7 +650,7 @@ public final class AgentConnection {
                 return
             }
             self.token = trimmed
-            self.acceptedToken = nil
+            TokenStore.wanted(trimmed)
             // The other failure that is not the host's fault: the socket went
             // while the sheet was open. `authenticate` says false to that too,
             // and calling it impersonation would be just as wrong. Whatever
@@ -3765,7 +3762,11 @@ public final class AgentConnection {
                 // the channel is what it should be: an impostor that answered
                 // "ok" to anything used to have the typed token stored under its
                 // address, and be shown as paired, and chosen automatically.
-                if let token, token != acceptedToken || TokenStore.holds(token) {
+                // Nor one forgotten since this connection took it up: coming
+                // back after a drop, or a PC that was only now switched on, is
+                // no reason to keep it again.
+                if let token,
+                   !TokenStore.isForgotten(token) || TokenStore.token(for: host) == token {
                     // Without anybody typing it, nobody meant it to replace the
                     // pairing of the PC known here before; nor when it was
                     // typed for another PC than that one, which is the one the
@@ -3773,14 +3774,15 @@ public final class AgentConnection {
                     if movedFrom != nil || nameToken != nil || isAnotherPC {
                         TokenStore.keepPairing(at: host, replacedBy: token, named: greetedName)
                     }
-                    Self.rememberToken(token, for: host)
+                    TokenStore.set(token, for: host)
                     if let greetedName {
                         TokenStore.setName(greetedName, for: host)
-                        if let refusedOwnToken, refusedOwnToken != token {
-                            TokenStore.replace(refusedOwnToken, with: token, forPCNamed: greetedName)
+                        for refused in [refusedOwnToken, refusedNameToken] {
+                            if let refused, refused != token {
+                                TokenStore.retire(refused, forPCNamed: greetedName)
+                            }
                         }
                     }
-                    acceptedToken = token
                 }
                 refusedOwnToken = nil
                 stranger = nil

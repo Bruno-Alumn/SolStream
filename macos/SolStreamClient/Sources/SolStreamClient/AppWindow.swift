@@ -1302,7 +1302,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// display while this one is smaller, and the mismatch is drawn as bars.
     func placeAndLock() {
         lockIsDue = false
-        failedPlacements = 0
+        placed()
         syncGeometry { [weak self] in
             // `isClosing`, or a `place` still in flight when the user closes the
             // window comes back afterwards and locks a window that has already
@@ -1340,7 +1340,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
         lockIsDue = false
         agent.setResizeLock(windowID: remoteWindowID, true) { [weak self] locked in
             DispatchQueue.main.async {
-                guard let self, !self.isClosing, !locked else { return }
+                guard let self, !self.isClosing else { return }
+                guard !locked else {
+                    // What went before is over, unless a place is still owed.
+                    if self.placementRetry == nil { self.failedPlacements = 0 }
+                    return
+                }
                 self.lockIsDue = true
                 self.placeLater()
             }
@@ -1350,6 +1355,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// Placements in a row the PC did not carry out, and the one to come.
     private var failedPlacements = 0
     private var placementRetry: DispatchWorkItem?
+    /// Nothing is owed: the next one that fails is asked for again at once.
+    private func placed() {
+        failedPlacements = 0
+        placementRetry?.cancel()
+        placementRetry = nil
+    }
+
     /// How long after each of them the next is asked for, and so how many
     /// there are. An app that shows its window and then loads for a while
     /// answers nothing meanwhile, and Windows takes five seconds to call it
@@ -1503,7 +1515,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 if self.lockIsDue, !self.isClosing {
                     self.lockOnHost()
                 } else {
-                    self.failedPlacements = 0
+                    self.placed()
                 }
                 // After the rest, so the others work their room out from
                 // where this one ended up.
