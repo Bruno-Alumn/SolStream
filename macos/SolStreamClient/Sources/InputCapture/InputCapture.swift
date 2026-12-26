@@ -1143,7 +1143,12 @@ public final class InputCapture {
                 apply(policy.wantsCapture(after: .releaseChord, moment(pointerInside: true)),
                       because: "⌃⌥")
             }
-            syncModifiers(to: flags, optionsOwnEvent: event.keyCode == 0x3A || event.keyCode == 0x3D)
+            let isOptions = event.keyCode == 0x3A || event.keyCode == 0x3D
+            let hadOption = lastDeviceFlags & Self.optionBits != 0
+            syncModifiers(to: flags, optionsOwnEvent: isOptions)
+            // Put back after text that was typed without it, by another
+            // modifier: there may be nothing under it before it comes up.
+            if !isOptions, !hadOption { maskAltTap() }
             // Never swallowed: AppKit tracks modifier state from these, and a
             // window that stops seeing them is one that thinks ⌘ is still down
             // long after it was let go.
@@ -1637,10 +1642,7 @@ public final class InputCapture {
             }
         }
         let commandWentUp = lastDeviceFlags & Self.commandBits != 0 && !flags.contains(.command)
-        let optionWentDown = lastDeviceFlags & Self.optionBits == 0 && held & Self.optionBits != 0
         lastDeviceFlags = held
-        // Put back after text that was typed without it.
-        if optionWentDown, !optionsOwnEvent { maskAltTap() }
         if commandWentUp {
             releaseChordKeys()
         }

@@ -269,7 +269,9 @@ final class AppListMoveTests: XCTestCase {
             }
         })
         func asked() -> [String] { seen.get("asked") as? [String] ?? [] }
-        waitUntil("it is opened") { asked().contains { !["windows", "apps", "ping"].contains($0) } }
+        // What the list asks by itself opens nothing.
+        let ofTheList = ["windows", "apps", "ping", "icon", "wakeInfo"]
+        waitUntil("it is opened") { asked().contains { !ofTheList.contains($0) } }
         XCTAssertTrue(asked().contains("launch"), "\(asked())")
     }
 
