@@ -431,7 +431,11 @@ public final class VideoDecoder {
         Log.info("[decode] stream is \(codec.title) \(dimensions.width)x\(dimensions.height)")
 
         let attributes: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            // As the decoder has it, luma and colour apart: `PictureRenderer`
+            // makes RGB of it as it draws. Asked for BGRA, VideoToolbox makes
+            // that after decoding, in a picture of its own.
+            kCVPixelBufferPixelFormatTypeKey: [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                               kCVPixelFormatType_420YpCbCr8BiPlanarFullRange],
             kCVPixelBufferMetalCompatibilityKey: true,
         ]
 
