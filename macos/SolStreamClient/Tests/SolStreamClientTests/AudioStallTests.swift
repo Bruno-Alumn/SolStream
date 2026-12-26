@@ -109,4 +109,18 @@ final class AudioStallTests: XCTestCase {
         renderer.rebuild()
         XCTAssertEqual(renderer.ringBuffer.available, 0)
     }
+
+    /// The PC goes on sending while a headset takes its time to start: the
+    /// sound was then two seconds behind the picture.
+    func testSoundDoesNotPileUpWhileTheNextOutputIsSlowToStart() throws {
+        let renderer = try output()
+        defer { renderer.stop() }
+        renderer.state.withLock { $0.running = false }
+        renderer.rebuild()
+        AudioOutputUnitStop(try XCTUnwrap(renderer.audioUnit))
+        for _ in 0..<150 {
+            [Int16](repeating: 200, count: 960).withUnsafeBufferPointer { renderer.ringBuffer.write($0) }
+        }
+        XCTAssertLessThan(renderer.ringBuffer.available, 48000 * 2 / 2, "half a second")
+    }
 }

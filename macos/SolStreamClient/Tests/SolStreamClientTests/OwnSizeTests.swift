@@ -37,6 +37,7 @@ extension AppWindow {
 /// heavy app starting.
 final class SlowToAnswerTests: XCTestCase {
     private var delays: [TimeInterval] = []
+    private var settleDelay: TimeInterval = 0
 
     /// The PC here asks for no token, which a Mac that has one for its
     /// address does not take.
@@ -46,10 +47,15 @@ final class SlowToAnswerTests: XCTestCase {
         store = try TemporaryPairings()
         delays = AppWindow.placementRetryDelays
         AppWindow.placementRetryDelays = [0.05, 0.05, 0.05, 0.05]
+        // The look taken at every window as it opens asks once more, and on a
+        // busy Mac in the middle of what is counted here.
+        settleDelay = AppWindow.settleDelay
+        AppWindow.settleDelay = 1000
     }
 
     override func tearDown() {
         AppWindow.placementRetryDelays = delays
+        AppWindow.settleDelay = settleDelay
         store = nil
     }
 
@@ -137,8 +143,7 @@ final class SlowToAnswerTests: XCTestCase {
         let seen = try asked(for: 0.4, place: { _ in false }, lock: { _ in false },
                              then: { $0.reassertOnHost() })
         let after = seen.drop { $0 != "then" }.filter { $0 == "place" }.count
-        // And the look it takes at every window a second after it opens.
-        XCTAssertGreaterThanOrEqual(after, 2, "\(seen)")
+        XCTAssertEqual(after, 2, "\(seen)")
     }
 
     /// The last try held the window: the next trouble has all of them again.
@@ -148,8 +153,7 @@ final class SlowToAnswerTests: XCTestCase {
         let before = seen.prefix { $0 != "then" }
         XCTAssertEqual(before.last, "lock", "\(seen)")
         let after = seen.drop { $0 != "then" }.filter { $0 == "place" }.count
-        // And the look it takes at every window a second after it opens.
-        XCTAssertGreaterThanOrEqual(after, 5, "\(seen)")
+        XCTAssertEqual(after, 5, "\(seen)")
     }
 
     /// One that never does is not asked for ever.

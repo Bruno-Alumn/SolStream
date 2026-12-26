@@ -142,6 +142,9 @@ void OnTerminate() {
 /// abort(), which ends the process past every handler but this one: nothing
 /// in the log, and the host gone until the next logon.
 void OnAbort(int) {
+    // Taken away as it is called: without it another thread's abort(), while
+    // this one writes its report, ended the process before the next was started.
+    std::signal(SIGABRT, OnAbort);
     OnTerminate();
 }
 
