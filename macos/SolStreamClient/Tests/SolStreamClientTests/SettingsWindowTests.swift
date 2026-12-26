@@ -438,10 +438,14 @@ final class SettingsWindowTests: XCTestCase {
         fellBack.videoCodecs = [.h264]
         var wanted = config
         wanted.videoCodecs = [.hevc, .h264]
-        XCTAssertEqual(AppDelegate.applying(settings, to: fellBack, config: settings.apply(
-            to: wanted, host: "192.168.1.20", overrides: [.frameRate, .bitrate, .audio]),
+        settings.videoCodec = .hevc
+        XCTAssertEqual(AppDelegate.applying(settings, to: fellBack, config: wanted,
                                             host: "192.168.1.20", overrides: [])?
                         .request.videoCodecs, [.h264])
+        XCTAssertEqual(AppDelegate.applying(settings, to: request, config: config,
+                                            host: "192.168.1.20", overrides: [])?
+                        .request.videoCodecs, [.hevc, .h264])
+        settings.videoCodec = .h264
 
         // What the command line set stays set.
         XCTAssertNil(AppDelegate.applying(settings, to: request, config: config,
