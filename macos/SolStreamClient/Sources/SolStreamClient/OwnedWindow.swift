@@ -108,6 +108,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         view.onEditCommand = { [weak capture] command in capture?.send(command) }
         view.takesEditCommands = { [weak capture] in capture?.takesEditCommands ?? false }
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
+        capture.inputMethodConverts = { [weak view] event in view?.handConversion(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
         capture.sizeDrawingUnscaled = { [weak view] in view?.sizeDrawingUnscaled($0) }
         capture.settlesComposition = { [weak view] in view?.settleComposition() }

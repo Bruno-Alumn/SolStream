@@ -1103,6 +1103,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // A Japanese, Chinese or Korean input method selected on the Mac
         // composes here, and only what it settles on goes to the PC.
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
+        capture.inputMethodConverts = { [weak view] event in view?.handConversion(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
         capture.sizeDrawingUnscaled = { [weak view] in view?.sizeDrawingUnscaled($0) }
         capture.settlesComposition = { [weak view] in view?.settleComposition() }

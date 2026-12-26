@@ -540,11 +540,16 @@ public final class InputCapture {
     public var inputMethodHandles: ((NSEvent) -> Bool)?
     /// Whether the input method has text it has not settled on yet.
     public var inputMethodComposing: (() -> Bool)?
+    /// Offers the input method a key with which it may write its word another
+    /// way, and says whether it did. If not, the word is as it was.
+    public var inputMethodConverts: ((NSEvent) -> Bool)?
     /// Types what the input method is composing, as it stands, and tells the
     /// input method.
     public var settlesComposition: (() -> Void)?
     /// Whether the selected input method is a Korean one; as below.
-    var inputMethodIsKorean: () -> Bool = InputCapture.koreanSelected
+    var inputMethodIsKorean: () -> Bool = { InputCapture.selected(language: "ko") }
+    /// Or a Japanese one.
+    var inputMethodIsJapanese: () -> Bool = { InputCapture.selected(language: "ja") }
     /// Whether a composing input method is selected; `inputMethodSelected`,
     /// other than in the tests, which cannot select one.
     var inputMethodIsSelected: () -> Bool = InputCapture.inputMethodSelected
@@ -747,19 +752,26 @@ public final class InputCapture {
     /// pick a candidate. What it settles on reaches the PC as text
     /// (`sendText`). Keys that do not type, with nothing being composed, still
     /// go to the PC as keys: Return, Tab, the arrows, Escape. ⌘, ⌃ and ⌥
-    /// chords never go to the input method, not even its own (⌃K for katakana):
-    /// one it has no use for comes back from AppKit as a control character
-    /// typed over the word, or not at all.
+    /// chords do not go to the input method: one it has no use for comes back
+    /// from AppKit as a control character typed over the word. But for the
+    /// few with which Japanese writes the word another way, ⌃K in katakana,
+    /// and those only where the view can take the attempt back.
     private func routeToInputMethod(_ event: NSEvent) -> Bool {
         if event.type == .keyUp {
             return keysAtInputMethod.remove(event.keyCode) != nil
         }
-        // Not in gaming mode, where letters are controls, nor with ⌥ held,
-        // which the PC has as Alt: Alt+F is a menu there, not a letter here.
         guard let hand = inputMethodHandles, Self.pointerMode != .gaming, !isPointerCaptured,
-              event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               inputMethodIsSelected() else { return false }
         let composing = inputMethodComposing?() ?? false
+        if composing, Self.isJapaneseConversion(event), inputMethodIsJapanese(),
+           inputMethodConverts?(event) == true {
+            keysAtInputMethod.insert(event.keyCode)
+            followsDeadKey = false
+            return true
+        }
+        // Not in gaming mode, where letters are controls, nor with ⌥ held,
+        // which the PC has as Alt: Alt+F is a menu there, not a letter here.
+        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
         // Space with nothing composed is the Space key, not the input
         // method's full-width space: it pauses a video, it is a game's jump.
         let typesWord = Self.typesCharacters(event) && event.keyCode != 0x31
@@ -768,6 +780,13 @@ public final class InputCapture {
         // The input method had the key, so no dead key is waiting for it.
         followsDeadKey = false
         return true
+    }
+
+    /// ⌃ and nothing else with J, K, L, ; or ' (: on a Japanese keyboard):
+    /// hiragana, katakana, Latin letters, and the narrow forms of the two.
+    static func isJapaneseConversion(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.command, .control, .option, .shift]) == .control
+            && ["j", "k", "l", ";", "'", ":"].contains(event.charactersIgnoringModifiers?.lowercased())
     }
 
     /// Whether the selected input source is an input method that composes,
@@ -779,8 +798,8 @@ public final class InputCapture {
         return type == (kTISTypeKeyboardInputMode as String) && !asciiCapable
     }
 
-    static func koreanSelected() -> Bool {
-        (inputSourceProperty(kTISPropertyInputSourceLanguages) as? [String])?.first == "ko"
+    static func selected(language: String) -> Bool {
+        (inputSourceProperty(kTISPropertyInputSourceLanguages) as? [String])?.first == language
     }
 
     private static func inputSourceProperty(_ key: CFString) -> AnyObject? {

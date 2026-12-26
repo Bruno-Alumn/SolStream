@@ -231,6 +231,59 @@ final class InputMethodRoutingTests: XCTestCase {
         }
     }
 
+    /// ⌃K writes a Japanese word in katakana, and neither the K nor its
+    /// release is the PC's; the word is still being composed.
+    func testAConversionKeyIsTheJapaneseInputMethods() {
+        let control = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.control.rawValue | 0x1)
+        for (code, characters) in [(UInt16(0x26), "j"), (0x28, "k"), (0x25, "l"), (0x29, ";"), (0x27, "'")] {
+            let rig = Rig()
+            defer { rig.capture.disableCapture() }
+            rig.compose(korean: false)
+            rig.capture.inputMethodIsJapanese = { true }
+            var offered: [UInt16] = []
+            rig.capture.inputMethodConverts = { offered.append($0.keyCode); return true }
+            rig.press(code, characters, flags: control)
+            XCTAssertEqual(offered, [code])
+            XCTAssertEqual(rig.sent, [], "\(characters)")
+            XCTAssertTrue(rig.composing)
+        }
+    }
+
+    /// One it has no use for is the PC's shortcut after the word, as every
+    /// other chord is without being offered: ⌃C, ⌃⇧K, ⌘K, and ⌃K in Korean.
+    func testOnlyAConversionKeyIsOfferedAndMayBeRefused() {
+        let control = NSEvent.ModifierFlags.control.rawValue | 0x1
+        for (code, characters, flags, japanese, offers) in [
+            (UInt16(0x28), "k", control, true, 1),
+            (0x28, "k", control, false, 0),
+            (0x08, "c", control, true, 0),
+            (0x28, "K", control | NSEvent.ModifierFlags.shift.rawValue | 0x2, true, 0),
+            (0x28, "k", NSEvent.ModifierFlags.command.rawValue | 0x8, true, 0),
+        ] {
+            let rig = Rig()
+            defer { rig.capture.disableCapture() }
+            rig.compose(korean: !japanese)
+            rig.capture.inputMethodIsJapanese = { japanese }
+            var offered = 0
+            rig.capture.inputMethodConverts = { _ in offered += 1; return false }
+            rig.key(.keyDown, code, characters, NSEvent.ModifierFlags(rawValue: flags))
+            XCTAssertEqual(offered, offers)
+            XCTAssertEqual(rig.sent.filter { $0 == "text" }, ["text"], "the word was lost or typed twice")
+            XCTAssertEqual(rig.sent.last, "+" + (characters == "c" ? "43" : "4b"))
+            XCTAssertFalse(rig.composing)
+        }
+    }
+
+    /// Nothing composed, or in a game: ⌃K is Ctrl+K.
+    func testAConversionKeyWithNothingToConvertIsThePCs() {
+        let rig = Rig()
+        defer { rig.capture.disableCapture() }
+        rig.capture.inputMethodIsJapanese = { true }
+        rig.capture.inputMethodConverts = { _ in XCTFail("offered"); return true }
+        rig.key(.keyDown, kKey, "k", NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.control.rawValue | 0x1))
+        XCTAssertEqual(rig.sent.last, "+4b")
+    }
+
     /// Ctrl let go of for the word with Shift held is no Ctrl+Shift alone,
     /// which switches the PC's keyboard layout.
     func testLiftingCtrlUnderShiftIsNotATap() {

@@ -293,6 +293,13 @@ public final class MetalView: NSView {
         passedOn = true
     }
 
+    /// Hands a key to the input method; the tests' stand-in for one.
+    lazy var offersKey: (NSEvent) -> Bool = { [weak self] in self?.inputContext?.handleEvent($0) ?? false }
+    /// Set while a conversion key is with the input method: what it writes
+    /// the word as instead.
+    private var converted: String?
+    private var isConverting = false
+
     /// Set while a key is with the input method, when it passes the key on.
     private var passedOn = false
     /// Set while the input method is told to forget its word.
@@ -848,8 +855,24 @@ extension MetalView: NSTextInputClient {
     /// methods below. True if it took the key.
     public func handToInputMethod(_ event: NSEvent) -> Bool {
         passedOn = false
-        let taken = inputContext?.handleEvent(event) ?? false
-        return taken && !passedOn
+        return offersKey(event) && !passedOn
+    }
+
+    /// Offer the input method a key with which it may write the word it is
+    /// composing another way, ⌃K in katakana. True if it did. If not, the word
+    /// is as it was and nothing was typed: a key it has no use for goes on to
+    /// AppKit, which may answer with a command or with text over the word, and
+    /// neither is meant.
+    public func handConversion(_ event: NSEvent) -> Bool {
+        guard !markedText.isEmpty else { return false }
+        passedOn = false
+        converted = markedText
+        isConverting = true
+        let taken = offersKey(event)
+        isConverting = false
+        guard taken, !passedOn, let converted, !converted.isEmpty else { return false }
+        setMarked(converted)
+        return true
     }
 
     /// Type what the input method is composing as it stands, with the input
@@ -875,6 +898,7 @@ extension MetalView: NSTextInputClient {
 
     public func insertText(_ string: Any, replacementRange: NSRange) {
         guard !isDiscarding else { return }
+        guard !isConverting else { return passedOn = true }
         let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
         setMarked("")
         guard !text.isEmpty else { return }
@@ -885,13 +909,14 @@ extension MetalView: NSTextInputClient {
     /// the PC until it does; the window shows it meanwhile (`onMarkedText`).
     public func setMarkedText(_ string: Any, selectedRange: NSRange,
                               replacementRange: NSRange) {
-        setMarked((string as? NSAttributedString)?.string ?? (string as? String) ?? "")
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        if isConverting { converted = text } else { setMarked(text) }
     }
 
     public func unmarkText() {
         // Settling is the input method's to do, with insertText; this only
         // forgets what was being composed.
-        setMarked("")
+        if isConverting { converted = nil } else { setMarked("") }
     }
 
     private func setMarked(_ text: String) {
