@@ -68,6 +68,14 @@ struct MacLayout {
         return typed(keyCode, modifiers, accent: &none)
     }
 
+    /// What a press of a key does with `modifiers` when no accent waits for it:
+    /// the text it types, or nothing, the key being dead.
+    func press(_ keyCode: UInt16, _ modifiers: Int) -> (types: String, isDead: Bool) {
+        var accent: UInt32? = 0
+        let types = typed(keyCode, modifiers, accent: &accent)
+        return (types, types.isEmpty && accent != 0)
+    }
+
     /// Everything a key types, with each state of Shift, Caps Lock and Option.
     func characters(_ keyCode: UInt16) -> Set<String> {
         var all: Set<String> = []

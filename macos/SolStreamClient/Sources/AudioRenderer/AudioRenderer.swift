@@ -15,12 +15,12 @@ public final class AudioRenderer {
     /// Whether the unit is playing, and whether `stop()` has been called;
     /// written by the main thread's stop() and the receive thread's retry,
     /// read by both.
-    private let state = OSAllocatedUnfairLock(initialState: (running: false, stopped: false))
+    let state = OSAllocatedUnfairLock(initialState: (running: false, stopped: false))
     private var isRunning: Bool { state.withLock { $0.running } }
 
     /// Whether the output is resting, there being nothing to play; see
     /// `OutputRest`. Set on `retryQueue`, ended on the receive thread.
-    private let rest = OSAllocatedUnfairLock(initialState: OutputRest())
+    let rest = OSAllocatedUnfairLock(initialState: OutputRest())
     private var restTimer: DispatchSourceTimer?
     /// Each is said in the log once: a quiet PC does this all day.
     private var saidResting = false

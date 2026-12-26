@@ -28,6 +28,37 @@ final class MutedFromTheStartTests: XCTestCase {
         XCTAssertEqual(loudest(), 0)
     }
 
+    /// The output starts anew after a rest, and when it is built again.
+    func testTheGainStartsOverWithTheOutput() throws {
+        for rests in [true, false] {
+            let renderer = AudioRenderer()
+            defer { renderer.stop() }
+            if let failure = renderer.failure { throw XCTSkip(failure) }
+            func loudest() -> Int {
+                var samples = [Int16](repeating: 20_000, count: 256)
+                samples.withUnsafeMutableBufferPointer {
+                    renderer.gain.apply(to: $0.baseAddress!, count: 256, channels: 2)
+                }
+                return samples.map { abs(Int($0)) }.max()!
+            }
+            renderer.stop()   // the gain is this thread's from here
+            XCTAssertEqual(loudest(), 20_000)
+            renderer.isMuted = true
+            if rests {
+                renderer.rest.withLock {
+                    $0 = OutputRest(startedAt: 1, allowed: true)
+                    XCTAssertTrue($0.rests(at: DispatchTime.now().uptimeNanoseconds))
+                }
+                renderer.mayRest = false
+            } else {
+                renderer.state.withLock { $0 = (running: false, stopped: false) }
+                renderer.rebuild()
+                renderer.stop()
+            }
+            XCTAssertEqual(loudest(), 0, rests ? "after a rest" : "built again")
+        }
+    }
+
     /// The loudest sample the unit hands the device, which gets silence.
     private final class Tap {
         var peak: Float = 0, buffers = 0

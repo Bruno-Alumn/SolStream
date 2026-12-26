@@ -291,7 +291,6 @@ final class InputMethodRoutingTests: XCTestCase {
         defer { rig.capture.disableCapture() }
         let flags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags([.command, .shift]).rawValue
                                           | 0x8 | 0x2)
-        rig.capture.modifierFlagsNow = { flags }
         rig.click(flags)
         let before = rig.sent.count
         rig.compose()
