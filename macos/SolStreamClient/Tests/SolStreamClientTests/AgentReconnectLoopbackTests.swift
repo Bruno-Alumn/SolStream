@@ -2005,6 +2005,13 @@ final class AgentReconnectLoopbackTests: XCTestCase {
             }
             wait(for: [done], timeout: 10)
             XCTAssertEqual(fetched, expected)
+            // Its mark, from the first chunk and the end, is the whole one's.
+            let marked = expectation(description: "marked \(attempt)")
+            agent.clipboardImageMark(sequence: 9) {
+                XCTAssertEqual($0, expected.map(AgentConnection.pictureMark(of:)))
+                marked.fulfill()
+            }
+            wait(for: [marked], timeout: 10)
             agent.disconnect()
         }
     }

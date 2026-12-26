@@ -2591,23 +2591,44 @@ public final class AgentConnection {
     }
 
     /// What tells the host's clipboard picture from another, for a chunk of it
-    /// at most rather than all; see `pictureMark`. Nil as for `clipboardImage`.
+    /// and its end rather than all; see `pictureMark`. Nil as for
+    /// `clipboardImage`.
     public func clipboardImageMark(sequence: Int, completion: @escaping (String?) -> Void) {
-        send(["cmd": "clipboardImage", "seq": sequence, "offset": 0]) { result in
-            guard case .success(let message) = result, message["ok"] as? Bool == true,
-                  let total = message["total"] as? Int, message["offset"] as? Int == 0,
-                  let base64 = message["data"] as? String,
-                  let start = Data(base64Encoded: base64), !start.isEmpty else {
-                return completion(nil)
+        func part(at offset: Int, _ done: @escaping (Data, Int) -> Void) {
+            send(["cmd": "clipboardImage", "seq": sequence, "offset": offset]) { result in
+                guard case .success(let message) = result, message["ok"] as? Bool == true,
+                      let total = message["total"] as? Int, message["offset"] as? Int == offset,
+                      let base64 = message["data"] as? String,
+                      let data = Data(base64Encoded: base64), !data.isEmpty else {
+                    return completion(nil)
+                }
+                done(data, total)
             }
-            completion(Self.pictureMark(start: start, total: total))
+        }
+        part(at: 0) { start, total in
+            guard total > start.count else {
+                return completion(Self.pictureMark(start: start, end: start.suffix(Self.markedEnd), total: total))
+            }
+            let offset = max(start.count, total - Self.markedEnd)
+            part(at: offset) { end, again in
+                completion(again == total && offset + end.count == total
+                           ? Self.pictureMark(start: start, end: (start + end).suffix(Self.markedEnd), total: total)
+                           : nil)
+            }
         }
     }
 
-    /// A picture's mark, from its PNG's length and first chunk. The host makes
-    /// the same PNG of the same picture each time.
-    public static func pictureMark(start: Data, total: Int) -> String {
-        let hash = SHA256.hash(data: start.prefix(transferChunkBytes))
+    /// The end of a PNG has the checksum of all its pixels.
+    private static let markedEnd = 64
+
+    /// A picture's mark, from its PNG's length, first chunk and end. The host
+    /// makes the same PNG of the same picture each time.
+    public static func pictureMark(of png: Data) -> String {
+        pictureMark(start: png.prefix(transferChunkBytes), end: png.suffix(markedEnd), total: png.count)
+    }
+
+    private static func pictureMark(start: Data, end: Data, total: Int) -> String {
+        let hash = SHA256.hash(data: start + end)
         return "\(total) " + hash.map { String(format: "%02x", $0) }.joined()
     }
 

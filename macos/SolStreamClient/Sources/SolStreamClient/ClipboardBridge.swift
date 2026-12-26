@@ -223,8 +223,19 @@ final class ClipboardBridge {
         }
     }
     /// The PC's clipboard number whose picture was asked for its mark in vain,
-    /// and how often.
-    private var markless: (sequence: Int, tries: Int)?
+    /// how often, and when it may be asked for again.
+    private var markless: (sequence: Int, tries: Int, until: Date)?
+    /// `held` is a picture of this Mac's that the PC took, and has not said
+    /// is the Mac's.
+    private var heldWasSent = false
+    /// How long a picture is not asked for its mark after `tries` in vain:
+    /// something has the PC's clipboard open, or the host cannot read it.
+    static func markPause(_ tries: Int) -> TimeInterval { min(30, pow(2, Double(min(tries, 5)) - 1)) }
+    /// Replaced in the tests.
+    var markPause: (Int) -> TimeInterval = ClipboardBridge.markPause
+    /// How often a picture under a new number is asked for its mark before it
+    /// is taken for a new one.
+    private static let markTries = 5
     /// The Mac copy this PC refused, or missed: whether anything was copied
     /// there since is looked at before it goes.
     private var looksBeforeSending: Int?
@@ -802,6 +813,7 @@ final class ClipboardBridge {
                 // came back over a password copied here since. Unless what the
                 // Mac has is only what another PC held as its stream opened:
                 // this PC's comes over as its own opens, like any other.
+                if remote.isOurs == true { self.heldWasSent = false }
                 guard remote.isOurs != true
                     || (isFirst && Self.pulledOnOpening[self.pasteboard.name] == changeCountAsked)
                 else { return }
@@ -811,6 +823,7 @@ final class ClipboardBridge {
                 // Nor is nothing at all, as after the PC was restarted.
                 if self.keepsUntaken, self.holdsNothing(remote, since: before) { return }
                 self.held = Held(remote)
+                self.heldWasSent = false
                 // The PC's copy is newer than one it refused, which no later
                 // stream is to put over it.
                 self.untakenChangeCount = nil
@@ -832,6 +845,7 @@ final class ClipboardBridge {
                     // With a host that says whose it is, there is no guessing.
                     if remote.hasImage, remote.isOurs == nil, let pushed,
                        self.isEchoOfPushedPicture(pushed, changeCountAsked: changeCountAsked) {
+                        self.heldWasSent = true
                         Log.info("[clipboard] the PC's picture is the one just sent; "
                                  + "not bringing it back")
                     } else if remote.hasImage {
@@ -906,11 +920,20 @@ final class ClipboardBridge {
             if let pushedText, lastSyncedText != pushedText,
                Self.macLineEndings(remote.text) == pushedText { return true }
             if let pushed, remote.hasImage, remote.text.isEmpty,
-               pushed.changeCount != pasteboard.changeCount { return true }
+               pushed.changeCount != pasteboard.changeCount {
+                if !hadPicture { held = .picture(mark: nil) }
+                return true
+            }
         }
         guard keepsUntaken else { return false }
         guard let now = Held(remote) else { return false }
-        if case .picture = now { return hadPicture || (remote.isOurs == nil && pushed != nil) }
+        if case .picture = now {
+            if hadPicture { return true }
+            guard remote.isOurs == nil, pushed != nil else { return false }
+            // The one just sent, whatever was there before it.
+            held = now
+            return true
+        }
         if now == held { return true }
         // A host that does not say whose they are: words of this Mac's that it
         // took, or the kept copy itself, taken with the answer lost.
@@ -923,24 +946,38 @@ final class ClipboardBridge {
     /// Read the PC's clipboard, and say with it whether a picture there is the
     /// one there before, under another number. Only while a copy is kept, as in
     /// `isWhatItHad`, and only of a picture whose mark is known: any other is
-    /// taken for a new one.
+    /// taken for a new one. No answer when its mark cannot be had just now: taken
+    /// for new, it would go over the kept copy for good.
     private func askHost(_ done: @escaping (AgentConnection.RemoteClipboard?, _ hadPicture: Bool) -> Void) {
         var mark: String?
         if keepsUntaken, case .picture(let known) = held { mark = known }
-        host.read(lastRemoteSequence) { [host] remote in
+        host.read(lastRemoteSequence) { [weak self, host] remote in
             guard let mark, let remote, !remote.isUnchanged, remote.hasImage, remote.text.isEmpty,
                   remote.isOurs != true else { return done(remote, false) }
-            host.imageMark(remote.sequence) { done(remote, $0 == mark) }
+            host.imageMark(remote.sequence) { found in
+                DispatchQueue.main.async {
+                    guard let self, found == nil else { return done(remote, found == mark) }
+                    self.failedToMark(remote.sequence)
+                    done(self.markless!.tries < Self.markTries ? nil : remote, false)
+                }
+            }
         }
     }
 
+    private func failedToMark(_ sequence: Int) {
+        let tries = (markless?.sequence == sequence ? markless!.tries : 0) + 1
+        markless = (sequence, tries, Date().addingTimeInterval(markPause(tries)))
+    }
+
     /// The PC's clipboard has not moved, and what it holds is a picture this
-    /// bridge has not seen, or has sent: its mark is learned now, while a copy
-    /// is kept that the picture is older than. Fetched at any other time it
-    /// would be for nothing. True when that is under way, and settles by itself.
+    /// bridge has not seen: its mark is learned now, while a copy is kept that
+    /// the picture is older than. Or one it sent, to a host that does not say
+    /// whose it is: that at once, as the next copy may be made with the
+    /// connection gone. Fetched at any other time it would be for nothing.
+    /// True when that is under way, and settles by itself.
     private func learnItsPicture(sequence: Int) -> Bool {
-        guard keepsUntaken, !syncAgain, held == .picture(mark: nil),
-              markless?.sequence != sequence || (markless?.tries ?? 0) < 3 else { return false }
+        guard keepsUntaken || heldWasSent, !syncAgain, held == .picture(mark: nil),
+              markless?.sequence != sequence || Date() >= markless!.until else { return false }
         host.imageMark(sequence) { [weak self] mark in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -949,10 +986,7 @@ final class ClipboardBridge {
                 if let mark {
                     self.held = .picture(mark: mark)
                 } else {
-                    // Another program has the clipboard open, most often.
-                    let tries = self.markless?.sequence == sequence ? self.markless!.tries : 0
-                    self.markless = (sequence, tries + 1)
-                    self.quietUntil = Date().addingTimeInterval(Self.idleInterval)
+                    self.failedToMark(sequence)
                 }
             }
         }
@@ -1299,6 +1333,7 @@ final class ClipboardBridge {
                     // real answer, and a copy made on the PC since must come over.
                     self.adoptsRemoteBaseline = false
                     self.held = sequence == Self.supersededThere ? nil : .picture(mark: nil)
+                    self.heldWasSent = true
                     self.pushedText = nil
                     self.triedTexts = []
                     if sequence == Self.supersededThere {
@@ -1443,7 +1478,7 @@ final class ClipboardBridge {
                 }
                 guard self.isRunning else { return }
                 if self.lastRemoteSequence == sequence, case .picture = self.held {
-                    self.held = .picture(mark: AgentConnection.pictureMark(start: png, total: png.count))
+                    self.held = .picture(mark: AgentConnection.pictureMark(of: png))
                 }
                 let digest = Self.digest(png)
                 guard digest != self.lastSyncedImage else { return }
