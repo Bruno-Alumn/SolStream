@@ -104,6 +104,12 @@ jobs:
           $version = Get-Content VERSION -TotalCount 1
           python tests/stream/comes_back_test.py --host-exe "dist\SolStreamSetup-$version.exe"
 
+      # The runner is an administrator; the host is started as one who is not.
+      - name: Let go of a key over an administrator's window
+        run: |
+          $version = Get-Content VERSION -TotalCount 1
+          python tests/stream/over_admin_test.py --host-exe "dist\SolStreamSetup-$version.exe"
+
       # The setup, uninstall and host windows, found and used through UI
       # Automation and MSAA as Narrator and NVDA do, and closed while they are
       # being read. It never presses Install; see tests/windows/access_test.py.
