@@ -10,6 +10,7 @@ final class ClipboardAnswersTests: XCTestCase {
     /// Unless it `marks`, as every host up to 2.9.0.
     final class PC {
         var seq = 100, text = "", png: Data?, down = false, refuses = false, loses = false, marks = false, ours = false, files = false
+        var asked: (() -> Void)?
         var writes: [String] = [], pulls = 0, marksAsked = 0, busy = 0
         func copy(_ t: String, files: Bool = false) { self.files = files; text = t; png = nil; ours = false; seq += 3 }
         func copyPicture(_ d: Data) { text = ""; png = d; ours = false; seq += 3 }
@@ -36,7 +37,7 @@ final class ClipboardAnswersTests: XCTestCase {
                 if loses { down = true; loses = false; return done(AgentConnection.answerLost) }
                 done(s)
             }, imageMark: { [unowned self] s, done in
-                marksAsked += 1
+                marksAsked += 1; asked?()
                 if down || busy > 0 || s != seq { busy -= 1; return done(nil) }
                 done(png.map { AgentConnection.pictureMark(of: $0 + Data([0])) })
             }, name: "a-pc")
@@ -257,10 +258,63 @@ final class ClipboardAnswersTests: XCTestCase {
     /// The PC's clipboard was held open by a program for as long as it was
     /// asked, and then no more.
     func testAMarkIsStillLearnedAfterManyBusyAnswers() {
-        pc.marks = true; pc.copyPicture(q); mac("first"); pc.refuses = true
-        open(); bridge.markPause = { _ in 0 }; pc.busy = 6; mac("X"); sync(12)
+        pc.marks = true; pc.copy("old"); open(); bridge.stop()
+        pc.copyPicture(q); pc.refuses = true; mac("X"); pc.busy = 6
+        bridge = ClipboardBridge(host: pc.host, pasteboard: board, settleTime: 0, polls: false) { true }
+        bridge.markPause = { _ in 0 }
+        bridge.start(resuming: false); sync(12)
+        XCTAssertEqual(pc.pulls, 0, "precondition")
+        XCTAssertEqual(pc.marksAsked, 7)
         pc.seq += 1; sync(3)
         XCTAssertEqual(macText, "X")
+    }
+
+    /// Held open for longer than it takes to ask five times in a row.
+    func testAPictureIsNotAskedForItsMarkAllTheTime() {
+        pc.copyPicture(q); open(); bridge.markPause = { _ in 3600 }
+        pc.refuses = true; mac("X"); sync(4)
+        pc.seq += 1; pc.busy = 1000
+        let asked = pc.marksAsked
+        sync(30)
+        XCTAssertEqual(pc.marksAsked, asked + 1)
+        XCTAssertEqual(macText, "X")
+    }
+
+    /// Switch App right after a picture went, to a PC that does not say whose
+    /// it is: the next stream learns its mark.
+    func testTheMacsPictureIsKnownToTheNextStream() {
+        pc.copy("old"); open(); pc.busy = 1000; bridge.markPause = { _ in 3600 }; macPicture(); sync(3)
+        XCTAssertTrue(pc.ours, "precondition")
+        pc.busy = 0; open(); sync(2)
+        pc.down = true; mac("X"); sync(3); pc.seq += 1; pc.down = false
+        bridge.hostCameBack(); sync(4)
+        XCTAssertEqual(macText, "X"); XCTAssertEqual(pc.text, "X")
+    }
+
+    /// The PC had q, then the Mac's copy, whose answer was lost, and then q
+    /// again: that is newer, though the Mac's was refused as it went once more.
+    func testWhatWasThereBeforeACopyWhoseAnswerWasLostIsNewWhenCopiedAgain() {
+        for marks in [false, true] {
+            pc = PC(); pc.marks = marks; pc.copyPicture(q); open()
+            pc.loses = true; mac("A"); sync(2)
+            XCTAssertEqual(pc.text, "A", "precondition")
+            pc.down = false; pc.refuses = true; bridge.hostCameBack(); sync(4)
+            pc.copyPicture(q); sync(3)
+            XCTAssertEqual(board.data(forType: .png), q + Data([0]), "marks \(marks)")
+        }
+    }
+
+    /// Something newer copied here while the PC's picture is asked for its
+    /// mark: known from before, it is not fetched.
+    func testAPictureKnownFromBeforeIsNotFetchedForACopyMadeMeanwhile() {
+        pc.copyPicture(q); open(); pc.refuses = true; mac("X"); sync(4)
+        let pulls = pc.pulls
+        pc.seq += 1; pc.refuses = false
+        pc.asked = { [unowned self] in mac("Y"); pc.asked = nil }
+        sync(4)
+        XCTAssertNil(pc.asked, "precondition")
+        XCTAssertEqual(pc.pulls, pulls)
+        XCTAssertEqual(pc.text, "Y")
     }
 
     /// The number moves and the mark cannot be had at once: that is no answer,
@@ -268,6 +322,7 @@ final class ClipboardAnswersTests: XCTestCase {
     func testAPictureThatIsNotNamedAtOnceIsNoNewer() {
         for marks in [false, true] { for back in [false, true] {
             pc = PC(); pc.marks = marks; pc.copyPicture(q); open()
+            bridge.markPause = { _ in 0 }
             XCTAssertEqual(pc.pulls, 1, "precondition")
             pc.refuses = true; mac("X"); sync(4)
             if back { pc.refuses = false; bridge.hostCameBack() }
@@ -277,6 +332,7 @@ final class ClipboardAnswersTests: XCTestCase {
             XCTAssertEqual(pc.text, "X", "marks \(marks), back \(back)")
         } }
         pc = PC(); pc.copyPicture(q); open(); pc.refuses = true; mac("X"); sync(4)
+        bridge.markPause = { _ in 0 }
         pc.copyPicture(Data([7])); pc.busy = 1000; sync(30)
         XCTAssertEqual(board.data(forType: .png), Data([7, 0]))
     }
