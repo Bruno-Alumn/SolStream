@@ -1072,11 +1072,12 @@ public final class InputCapture {
             var letter: UInt8?
             if event.type == .keyDown {
                 if held != nil {
-                    character = keyCharacters[event.keyCode]
-                    letter = keyLetters[event.keyCode]
+                    // Held on into a game it goes by position: the PC would let
+                    // Shift go for the character it was, at every repeat.
+                    character = typesMacCharacters ? keyCharacters[event.keyCode] : nil
+                    letter = typesMacCharacters ? keyLetters[event.keyCode] : nil
                     // What it types by now: ´ and then E held is "éee".
-                    if character != nil, typesMacCharacters, !afterDeadKey,
-                       event.modifierFlags.isDisjoint(with: [.command, .control]) {
+                    if character != nil, !afterDeadKey, event.modifierFlags.isDisjoint(with: [.command, .control]) {
                         // Dead by now, Shift or ⌥ having come or gone, whether
                         // it types nothing or the accent before.
                         if (characters ?? "").isEmpty || pressAlone(event)?.isDead == true {
@@ -1251,13 +1252,14 @@ public final class InputCapture {
     /// accent before it, and one may be left waiting.
     private func repeatDeadKey(_ event: NSEvent) {
         guard typesMacCharacters, event.modifierFlags.isDisjoint(with: [.command, .control]) else { return }
-        let left = pressAfter(event, accentWaits ? accentState : 0)
-        // Where the event typed other than the layout says, nothing is known to
-        // wait, and Delete is the PC's.
-        accentWaits = left.map { $0.accentWaits && $0.types == event.characters ?? "" }
-            ?? (event.characters ?? "").isEmpty
+        let typed = event.characters ?? ""
+        var left = pressAfter(event, accentWaits ? accentState : 0)
+        // Not what was typed: its own accent is the one before it, then.
+        if left?.types != typed, let own = pressAfter(event, 0) { left = pressAfter(event, own.state) }
+        // Nor that: nothing is known to wait, and Delete is the PC's.
+        accentWaits = left.map { $0.accentWaits && $0.types == typed } ?? typed.isEmpty
         accentState = left?.state ?? 0
-        if let typed = event.characters, !typed.isEmpty { sendText(typed) }
+        if !typed.isEmpty { sendText(typed) }
         // Also for one that typed nothing: Alt would come up alone.
         if event.modifierFlags.contains(.option) {
             syncModifiers(to: event.modifierFlags)
@@ -1716,12 +1718,13 @@ public final class InputCapture {
                                    modifiers: modifiers))
             }
         }
-        let commandWentUp = (commandLifted || lastDeviceFlags & Self.commandBits != 0)
-            && !flags.contains(.command)
-        // Held on here all the same, for a program's key without it.
-        commandLifted = commandWentUp && modifierFlagsNow().contains(.command)
+        let wasOnPC = lastDeviceFlags & Self.commandBits != 0
+        let isUpThere = (commandLifted || wasOnPC) && !flags.contains(.command)
+        // Held on here all the same, for a program's key without it: what was
+        // under it is let go of now, and again once it is up here.
+        commandLifted = isUpThere && modifierFlagsNow().contains(.command)
         lastDeviceFlags = held
-        if commandWentUp {
+        if isUpThere, wasOnPC || !commandLifted {
             releaseChordKeys()
         }
     }

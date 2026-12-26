@@ -297,6 +297,67 @@ final class InputBetweenKeysTests: XCTestCase {
         XCTAssertEqual(last?[4], 0, "\(packets())")
     }
 
+    /// Held on into a game a key goes by its place: as the character it was,
+    /// the PC lifts Shift for it at every repeat.
+    func testAKeyHeldIntoAGameRepeatsByPosition() throws {
+        let shift = NSEvent.ModifierFlags(rawValue: shiftBits)
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        try use("US", in: capture)
+        capture.handleKeyEvent(keyEvent(0x0D, "w", ignoring: "w"))
+        XCTAssertEqual(packets(), [press(0x0D, [], "w")], "precondition")
+        InputCapture.pointerMode = .gaming
+        capture.handleKeyEvent(keyEvent(0x38, "", ignoring: "", shift, .flagsChanged))
+        let before = packets().count
+        for _ in 0..<2 {
+            capture.handleKeyEvent(keyEvent(0x0D, "W", ignoring: "W", shift, isRepeat: true))
+        }
+        XCTAssertEqual(Array(packets()[before...]), [press(0x0D, shift), press(0x0D, shift)])
+    }
+
+    /// A program's key while ⌘ is held here, which macOS does not say is down:
+    /// it stays down until the program lets go of it, and comes up once.
+    func testAProgramsKeyUnderAHeldCommandComesUpOnce() throws {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        let command = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x8)
+        capture.isKeyPhysicallyDown = { $0 == 0x08 }
+        capture.modifierFlagsNow = { command }
+        capture.handleKeyEvent(keyEvent(0x37, "", ignoring: "", command, .flagsChanged))
+        capture.handleKeyEvent(keyEvent(0x08, "c", ignoring: "c", command))
+        capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p"))
+        capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p", isRepeat: true))
+        capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p", [], .keyUp))
+        let scan = UInt8(try XCTUnwrap(InputCapture.hostKey(forMacKey: 0x23, isISO: false)).scanCode)
+        let sent = packets().filter { $0[0] == SMTInput.Kind.keyScan.rawValue && $0[3] == scan }
+        XCTAssertEqual(sent.map { $0[4] }, [1, 1, 0], "\(packets())")
+    }
+
+    /// Three dead keys, two of them held: Delete still takes back only the
+    /// accent that waits.
+    func testDeleteAfterThreeHeldDeadKeysTakesTheAccentAlone() throws {
+        let shift = NSEvent.ModifierFlags(rawValue: shiftBits)
+        let mac = try XCTUnwrap(MacLayout.installed("com.apple.keylayout.USInternational-PC", keyboardType: 41))
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        try use("USInternational-PC", in: capture)
+        var state: UInt32 = 0, waits = false
+        for (code, flags, presses) in [(UInt16(0x16), shift, 1), (0x0E, option, 2), (0x16, shift, 2)] {
+            let modifiers = InputCapture.layoutModifiers(flags)
+            for index in 0..<presses {
+                let press = mac.press(code, modifiers, after: state)
+                (state, waits) = (press.state, press.accentWaits)
+                capture.handleKeyEvent(keyEvent(code, press.types, ignoring: mac.character(code, modifiers),
+                                                flags, isRepeat: index > 0))
+            }
+            capture.handleKeyEvent(keyEvent(code, "x", ignoring: "x", flags, .keyUp))
+        }
+        XCTAssertTrue(waits, "precondition")
+        let sent = packets().count
+        capture.handleKeyEvent(keyEvent(0x33, "\u{7F}", ignoring: "\u{7F}"))
+        XCTAssertEqual(typed(Array(packets()[sent...])), "")
+    }
+
     /// Held, a key can type its accent for good, with nothing left waiting:
     /// Delete is then the PC's.
     func testDeleteAfterAHeldKeyThatTypedItsAccentGoesToThePC() throws {
@@ -394,9 +455,9 @@ final class InputBetweenKeysTests: XCTestCase {
         let (capture, packets) = rig()
         defer { capture.disableCapture() }
         let command = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x8)
-        var down: Set<UInt16> = [0x08]
+        var down: Set<UInt16> = [0x08], flags = command
         capture.isKeyPhysicallyDown = { down.contains($0) }
-        capture.modifierFlagsNow = { command }
+        capture.modifierFlagsNow = { flags }
         capture.handleKeyEvent(keyEvent(0x37, "", ignoring: "", command, .flagsChanged))
         capture.handleKeyEvent(keyEvent(0x08, "c", ignoring: "c", command))
         if types { capture.sendText("é") }
@@ -404,7 +465,7 @@ final class InputBetweenKeysTests: XCTestCase {
             capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p"))
             capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p", [], .keyUp))
         }
-        down = [0x07]
+        (down, flags) = ([0x07], [])
         capture.handleKeyEvent(elsewhere ? keyEvent(0x07, "x", ignoring: "x")
                                          : keyEvent(0x37, "", ignoring: "", [], .flagsChanged))
         let last = packets().last { $0[0] == SMTInput.Kind.keyScan.rawValue && $0[3] == 0x2E }

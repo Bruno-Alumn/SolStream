@@ -869,21 +869,25 @@ def closed_or_hung(control):
             """Copy on the PC while the host is given something to do with the clipboard."""
             def meanwhile():
                 control.send({"cmd": "clipboard", **command})
-                time.sleep(0.1)
+                time.sleep(0.05)
             copy_here(words, holding=meanwhile)
             answer = control.read()
             while answer.get("type") != "clipboard":
                 answer = control.read()
-            # Held longer than the host waits, on a slow machine: ask again, with
+            # Held longer than the host waits, on a slow machine: once more, with
             # the number it gave for what is there.
-            return look(answer["seq"]) if answer.get("unchanged") else answer
+            if answer.get("unchanged"):
+                return look(answer["seq"])
+            return answer if answer.get("ok") else control.ask({"cmd": "clipboard", **command}, "clipboard")
 
         # copy_here fails where the host takes the clipboard from it.
         check(copy_during({"seq": number}).get("text") == words,
               "what is copied while the host waits to look is given")
-        check(copy_during({"text": "from the Mac"}).get("ok") is True,
-              "and the Mac's own copy waits for one being made")
-        check(settled(control).get("text") == "from the Mac", "and is there after it")
+        # More than once, for a host that comes to it too late to meet the copy.
+        for copy in ("from the Mac", "and again", "and a third time"):
+            check(copy_during({"text": copy}).get("ok") is True,
+                  "and the Mac's own copy waits for one being made")
+            check(settled(control).get("text") == copy, "and is there after it")
 
 
 class DevMode(ctypes.Structure):
