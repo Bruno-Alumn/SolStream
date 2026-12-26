@@ -210,7 +210,7 @@ final class InputBetweenKeysTests: XCTestCase {
     /// A key held down, a dead one or the one after it, types here what it
     /// types on this Mac.
     func testAKeyHeldAroundAnAccentRepeatsItself() throws {
-        let none = NSEvent.ModifierFlags()
+        let none = NSEvent.ModifierFlags(), shift = NSEvent.ModifierFlags(rawValue: shiftBits)
         let cases: [(String, [(UInt16, NSEvent.ModifierFlags)], [Int], String)] = [
             // ⌥N is Alt there, however long: no accent for the O.
             ("US", [(0x2D, option), (0x1F, none)], [1], "<Alt 31><Alt 31>o"),
@@ -220,6 +220,10 @@ final class InputBetweenKeysTests: XCTestCase {
             ("Spanish-ISO", [(0x27, none), (0x0E, none)], [2, 0], "´´é"),
             ("Brazilian-ABNT2", [(0x27, none), (0x00, none)], [1], "'a"),
             ("German", [(0x2D, option), (0x31, none)], [1], "~~"),
+            // It alone, and then spaces.
+            ("Spanish-ISO", [(0x27, none), (0x31, none)], [0, 2], "´  "),
+            // Dead, typed twice, and dead again.
+            ("Brazilian-ABNT2", [(0x16, shift), (0x16, shift)], [2, 1], "^^"),
         ]
         for (layout, keys, repeats, expected) in cases {
             let (capture, packets) = rig()
@@ -229,9 +233,25 @@ final class InputBetweenKeysTests: XCTestCase {
         }
     }
 
+    /// ° held on a German Mac, and Shift let go of: the key is ^ now, which
+    /// waits.
+    func testAKeyThatBecomesDeadWhileHeldTypesNothingMore() throws {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        try use("German", in: capture)
+        let shift = NSEvent.ModifierFlags(rawValue: shiftBits)
+        capture.handleKeyEvent(keyEvent(0x0A, "°", ignoring: "°", shift))
+        capture.handleKeyEvent(keyEvent(0x0A, "", ignoring: "^", isRepeat: true))
+        capture.handleKeyEvent(keyEvent(0x0A, "^", ignoring: "^", [], .keyUp))
+        capture.handleKeyEvent(keyEvent(0x00, "â", ignoring: "a"))
+        XCTAssertEqual(typed(packets()), "°â", "\(packets())")
+    }
+
     /// C held under ⌘ while a program types, and let go of before ⌘, which
     /// macOS does not say.
+    /// Nor that ⌘ was, when another app has the keyboard by then.
     func testAKeyLetGoOfUnderCommandAfterTypedTextIsLetGoOf() {
+      for elsewhere in [false, true] {
         let (capture, packets) = rig()
         defer { capture.disableCapture() }
         let command = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x8)
@@ -241,10 +261,12 @@ final class InputBetweenKeysTests: XCTestCase {
         capture.handleKeyEvent(keyEvent(0x37, "", ignoring: "", command, .flagsChanged))
         capture.handleKeyEvent(keyEvent(0x08, "c", ignoring: "c", command))
         capture.sendText("é")
-        down = []
-        capture.handleKeyEvent(keyEvent(0x37, "", ignoring: "", [], .flagsChanged))
+        down = [0x07]
+        capture.handleKeyEvent(elsewhere ? keyEvent(0x07, "x", ignoring: "x")
+                                         : keyEvent(0x37, "", ignoring: "", [], .flagsChanged))
         let last = packets().last { $0[0] == SMTInput.Kind.keyScan.rawValue && $0[3] == 0x2E }
-        XCTAssertEqual(last?[4], 0, "C stays down: \(packets())")
+        XCTAssertEqual(last?[4], 0, "C stays down, elsewhere \(elsewhere): \(packets())")
+      }
     }
 
     /// A program types after an ⌥ dead key: that has no accent on it.

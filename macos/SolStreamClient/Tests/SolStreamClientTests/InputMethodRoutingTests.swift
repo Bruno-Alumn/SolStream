@@ -110,13 +110,17 @@ final class InputMethodRoutingTests: XCTestCase {
 
     /// ⌃⌘G in the middle of a word: in gaming mode the keys go past the input
     /// method, and what was composed was typed after them, or never.
+    /// In a dialog as well, which has no gaming mode for the mouse.
     func testGoingToGamingModeTypesTheWordFirst() {
-        let rig = Rig()
-        rig.compose()
-        InputCapture.pointerMode = .gaming
-        XCTAssertEqual(rig.sent, ["text"])
-        rig.press(kKey, "k")
-        XCTAssertEqual(rig.sent, ["text", "+4b", "-4b"])
+        for dialog in [false, true] {
+            InputCapture.pointerMode = .desktop
+            let rig = Rig()
+            rig.capture.allowsPointerCapture = !dialog
+            rig.compose()
+            InputCapture.pointerMode = .gaming
+            rig.press(kKey, "k")
+            XCTAssertEqual(rig.sent, ["text", "+4b", "-4b"], "dialog \(dialog)")
+        }
     }
 
     func testATypingKeyAndItsReleaseGoToTheInputMethod() {

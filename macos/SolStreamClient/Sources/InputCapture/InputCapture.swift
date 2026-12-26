@@ -669,8 +669,9 @@ public final class InputCapture {
                 self.sensitivity = CGFloat(Self.gamingSensitivity)
                 self.readMouseSettings()
                 // From here on the keys go past the input method: a word half
-                // made is typed before them.
-                if self.mode == .gaming { self.settleComposition(under: self.modifierFlagsNow()) }
+                // made is typed before them. In a dialog too, whose own mode
+                // stays as it is.
+                if Self.pointerMode == .gaming { self.settleComposition(under: self.modifierFlagsNow()) }
                 // Desktop gives the mouse back; following switched on in a
                 // menu does too. Asked of the pointer as it is, which is over
                 // whatever control changed the setting, not the picture.
@@ -858,6 +859,7 @@ public final class InputCapture {
     private func liftForText(from flags: NSEvent.ModifierFlags) {
         maskLayoutSwitch()
         syncModifiers(to: flags.subtracting([.command, .control, .option]))
+        commandLifted = flags.contains(.command)
     }
 
     /// The keyboard is about to go to another app. A Korean syllable is a
@@ -1073,10 +1075,17 @@ public final class InputCapture {
                     character = keyCharacters[event.keyCode]
                     letter = keyLetters[event.keyCode]
                     // What it types by now: ´ and then E held is "éee".
-                    if character != nil, !afterDeadKey,
-                       event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
-                        character = Self.characterToSend(characters: characters, flags: event.modifierFlags,
-                                                         isOptionLetter: { _ in false }) ?? character
+                    if character != nil, !afterDeadKey, event.modifierFlags.isDisjoint(with: [.command, .control]) {
+                        // Nothing: dead by now, Shift having come or gone.
+                        if (characters ?? "").isEmpty {
+                            repeatDeadKey(event)
+                            return true
+                        }
+                        if !event.modifierFlags.contains(.option) {
+                            character = characters == " " ? " "
+                                : Self.characterToSend(characters: characters, flags: event.modifierFlags,
+                                                       isOptionLetter: { _ in false }) ?? character
+                        }
                     }
                 } else if typesMacCharacters {
                     // By position, an accent no ASCII has would be Alt+Space,
@@ -1174,11 +1183,6 @@ public final class InputCapture {
             // Put back after text that was typed without it, by another
             // modifier: there may be nothing under it before it comes up.
             if !isOptions, !hadOption { maskAltTap() }
-            // ⌘ may have been let go of on the PC before, for text typed
-            // meanwhile, and a key let go of since was not said to be.
-            if event.keyCode == 0x37 || event.keyCode == 0x36, !flags.contains(.command) {
-                releaseChordKeys()
-            }
             // Never swallowed: AppKit tracks modifier state from these, and a
             // window that stops seeing them is one that thinks ⌘ is still down
             // long after it was let go.
@@ -1699,12 +1703,18 @@ public final class InputCapture {
                                    modifiers: modifiers))
             }
         }
-        let commandWentUp = lastDeviceFlags & Self.commandBits != 0 && !flags.contains(.command)
+        let commandWentUp = (commandLifted || lastDeviceFlags & Self.commandBits != 0)
+            && !flags.contains(.command)
+        commandLifted = false
         lastDeviceFlags = held
         if commandWentUp {
             releaseChordKeys()
         }
     }
+
+    /// ⌘ is up on the PC alone, for text typed under it: a key let go of here
+    /// before ⌘ is still to be let go of there. See `liftForText`.
+    private var commandLifted = false
 
     /// A virtual key code Windows leaves unassigned: no program acts on it.
     private static let maskKey: UInt16 = 0xE8
@@ -1805,6 +1815,7 @@ public final class InputCapture {
         swallowedDeadKeys.removeAll()
         heldButtons.removeAll()
         lastDeviceFlags = 0
+        commandLifted = false
         followsDeadKey = false
         accentWaits = false
         modifiersAlone = false
