@@ -66,6 +66,9 @@ final class InputBetweenKeysTests: XCTestCase {
         capture.pressAlone = {
             mac.press($0.keyCode, InputCapture.layoutModifiers($0.modifierFlags))
         }
+        capture.pressAfter = {
+            mac.press($0.keyCode, InputCapture.layoutModifiers($0.modifierFlags), after: $1)
+        }
         capture.isOptionSymbolKey = {
             mac.symbolOfOptionDeadKey($0.keyCode, shift: $0.modifierFlags.contains(.shift)) != nil
         }
@@ -143,6 +146,88 @@ final class InputBetweenKeysTests: XCTestCase {
         capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", [], .flagsChanged))
         capture.handleKeyEvent(keyEvent(0x00, "ä", ignoring: "a"))
         XCTAssertEqual(packets().last, press(0x00, [], "a"))
+    }
+
+    /// Presses one key after another as macOS would say them, each with the
+    /// accent on it that the ones before it left.
+    private func type(_ keys: [(UInt16, NSEvent.ModifierFlags)], on name: String,
+                      in capture: InputCapture) throws {
+        try use(name, in: capture)
+        let mac = try XCTUnwrap(MacLayout.installed("com.apple.keylayout." + name, keyboardType: 41))
+        var state: UInt32 = 0
+        for (code, flags) in keys {
+            let modifiers = InputCapture.layoutModifiers(flags)
+            let pressed = mac.press(code, modifiers, after: state)
+            state = pressed.state
+            let plain = mac.character(code, modifiers & shiftKey)
+            capture.handleKeyEvent(keyEvent(code, pressed.types, ignoring: plain, flags))
+            capture.handleKeyEvent(keyEvent(code, plain, ignoring: plain, flags, .keyUp))
+        }
+    }
+
+    /// The presses and the text among packets, in order: a character as it is,
+    /// another key as its scan code.
+    private func typed(_ packets: [[UInt8]]) -> String {
+        packets.map { packet in
+            if packet[0] == SMTInput.Kind.text.rawValue { return text([packet]) }
+            guard packet[0] == SMTInput.Kind.keyScan.rawValue, packet[4] == 1,
+                  ![0x1D, 0x2A, 0x36, 0x38].contains(packet[3]) else { return "" }
+            guard packet.count > 6 else { return String(format: "<%@%02X>", packet[5] & 4 != 0 ? "Alt " : "", packet[3]) }
+            return String(utf16CodeUnits: [UInt16(packet[6]) << 8 | UInt16(packet[7])], count: 1)
+        }.joined()
+    }
+
+    /// Dead keys and what follows them, on layouts that differ in what is left.
+    func testAnAccentIsTypedOrTakenBackAsTheLayoutHasIt() throws {
+        let none = NSEvent.ModifierFlags()
+        let cases: [(String, [(UInt16, NSEvent.ModifierFlags)], String)] = [
+            // ~ ~ is one ' on a Brazilian Mac and nothing waits, so Delete
+            // deletes; on a US International one another does.
+            ("Brazilian-ABNT2", [(0x27, none), (0x27, none), (0x33, none)], "'<0E>"),
+            ("USInternational-PC", [(0x27, none), (0x27, none), (0x33, none)], "'"),
+            // An ⌥ dead key that is Alt there, and one that waits here.
+            ("German", [(0x20, option), (0x18, none), (0x0E, none)], "<Alt 16>é"),
+            ("German", [(0x20, option), (0x2D, option), (0x31, none)], "<Alt 16>~"),
+            // The first accent is typed, and the second waits.
+            ("Spanish-ISO", [(0x27, none), (0x29, option), (0x31, none)], "´~"),
+            // A quote, and then a new line; or none after all.
+            ("USInternational-PC", [(0x27, none), (0x24, none)], "'<1C>"),
+            ("USInternational-PC", [(0x27, none), (0x30, none), (0x00, none)], "'<0F>a"),
+            ("USInternational-PC", [(0x27, none), (0x7B, none)], "'<4B>"),
+            ("USInternational-PC", [(0x27, none), (0x35, none)], "<01>"),
+        ]
+        for (layout, keys, expected) in cases {
+            let (capture, packets) = rig()
+            defer { capture.disableCapture() }
+            try type(keys, on: layout, in: capture)
+            XCTAssertEqual(typed(packets()), expected, "\(layout) \(keys.map(\.0)) \(packets())")
+        }
+    }
+
+    /// A program types after an ⌥ dead key: that has no accent on it.
+    func testTextFromAProgramAfterAnOptionDeadKeyIsWhole() throws {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        try use("US", in: capture)
+        capture.handleKeyEvent(keyEvent(0x0E, "", ignoring: "´", option))
+        capture.handleKeyEvent(keyEvent(0x00, "Hi", ignoring: "Hi"))
+        XCTAssertEqual(text(packets()), "Hi")
+    }
+
+    /// Alt goes down on the PC again after text that was typed without it, and
+    /// comes up with nothing pressed.
+    func testAltPutBackAfterTextIsNoTap() throws {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        let both = NSEvent.ModifierFlags(rawValue: option.rawValue | shiftBits)
+        capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", option, .flagsChanged))
+        capture.handleKeyEvent(keyEvent(0x38, "", ignoring: "", both, .flagsChanged))
+        capture.modifierFlagsNow = { both }
+        capture.sendText("^[")
+        let before = packets().count
+        capture.handleKeyEvent(keyEvent(0x38, "", ignoring: "", option, .flagsChanged))
+        capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", [], .flagsChanged))
+        XCTAssertTrue(isMasked(Array(packets()[before...])), "\(packets())")
     }
 
     /// An event may come without the name of its dead key.
@@ -226,6 +311,19 @@ final class InputBetweenKeysTests: XCTestCase {
             capture.handleKeyEvent(key(.flagsChanged, code, "", []))
             XCTAssertEqual(packets().count, 2)
         }
+    }
+
+    /// ⌃⇧⌘4 with ⌘ let go of first leaves ⌃⇧ on the PC, its 4 kept here.
+    func testAScreenshotToTheClipboardIsNoCtrlShiftTap() {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        let control = NSEvent.ModifierFlags.control.rawValue | 0x1
+        for (code, flags) in [(UInt16(0x3B), control), (0x38, control | shiftBits),
+                              (0x37, control | shiftBits | commandBits), (0x37, control | shiftBits),
+                              (0x38, control), (0x3B, 0)] {
+            capture.handleKeyEvent(key(.flagsChanged, code, "", .init(rawValue: flags)))
+        }
+        XCTAssertTrue(isMasked(packets()), "\(packets())")
     }
 
     func testSwitchingAppsBackwardsIsNoCtrlShiftTap() {
