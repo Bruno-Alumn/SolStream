@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var receivingWindow: AppWindow?
     private var session: StreamSession?
     private var appWindows: [AppWindow] = []
-    private var picker: AppPicker?
+    private(set) var picker: AppPicker?
     private var clipboard: ClipboardBridge?
 
     /// What the running stream was opened with, so a lost one can be opened
@@ -57,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mediaRequest: AgentConnection.MediaRequest?
     private var streamConfig: StreamConfig?
     private var streamDisplay: RemoteDisplay?
-    private var streamHost: String?
+    private(set) var streamHost: String?
     private var recoveringMedia = false
     private var mediaRecoveryAttempts = 0
     /// When the stream was last restarted to recover it, newest last. The
@@ -90,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// An application asked for from outside the picker -- by a launcher,
     /// or as the one reopened at launch -- waiting for the picker's lists to
     /// be found in. See `open(link:)`.
-    private var pendingOpen: AppLink? {
+    var pendingOpen: AppLink? {
         // Whatever asks for an open asks afresh: only Try Again names a window.
         didSet {
             pendingWindow = nil
@@ -100,11 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The PC window Try Again asks for again, set just after `pendingOpen`:
     /// the window itself, while it is still there, rather than the app by
     /// name, which found another of its windows or launched a second copy.
-    private var pendingWindow: LeftOpen?
+    var pendingWindow: LeftOpen?
     /// The other windows Try Again was streaming, to come back beside it; set
     /// just after `pendingOpen`. Handed to `comingBack` once the picker opens
     /// what that asks for, and to `bringBackNext` once the stream has begun.
-    private var leftOpen: [LeftOpen] = []
+    var leftOpen: [LeftOpen] = []
     private var comingBack: [LeftOpen] = []
     private var bringingBack: [LeftOpen] = []
     /// One of them is on its way.
@@ -154,19 +154,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var receivedLink = false
     /// Which PC the picker is showing, what it can launch, and how to have
     /// it list them again.
-    private var pickerHost: String?
+    private(set) var pickerHost: String?
     private var pickerApps: [RemoteApp] = []
     private var refillPicker: (() -> Void)?
     /// What is being opened, then what the stream on screen is: kept at quit
     /// for next time, and what Add to Dock adds.
     private var openingLink: AppLink?
-    private var streamLink: AppLink?
-    private var lastStreamed: AppLink?
+    private(set) var streamLink: AppLink?
+    private(set) var lastStreamed: AppLink?
     /// Asking whether to leave one PC's stream for a launcher's (see `open`).
     private var askingToOpen = false
     /// Started with `--host`: a test, or someone at a terminal. Nothing they
     /// open is kept for next time.
     private var commandLineSession = false
+
+    /// How the app list is put on screen, whether it is the window in use, and
+    /// how a PC is looked for on the network and knocked at. A test's own
+    /// there: no list comes up over the person's work, and nothing is sent.
+    var showList: (_ list: AppPicker, _ quietly: Bool) -> Void = { $0.show(quietly: $1) }
+    var isInUse: (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }
+    var discover: MovedPC.Discover = MovedPC.onTheNetwork
+    var reach: (_ address: String, _ timeoutMs: Int32) -> Bool = {
+        ConnectWindow.canReach(host: $0, port: StreamPorts.agent, timeoutMs: $1) == .open
+    }
 
     private var settingsWindow: SettingsWindow?
     private var settingsObservers: [NSObjectProtocol] = []
@@ -732,8 +742,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let others = TokenStore.addresses(pairedLike: link.host, named: nil)
             .filter { !AppLink.sameHost($0, link.host) }
         guard name != nil || !others.isEmpty else { return }
-        movedPC = MovedPC(host: link.host, name: name, others: others,
-                          isNamesake: { TokenStore.isNamesake($0, of: link.host) }) {
+        movedPC = MovedPC(host: link.host, name: name, others: others, discover: discover,
+                          isNamesake: { TokenStore.isNamesake($0, of: link.host) },
+                          reach: { [reach] in reach($0, 3000) }) {
             [weak self, weak picker, weak agent] address in
             guard let self, let picker, let agent, self.picker === picker, self.agent === agent,
                   !agent.isSessionUp || agent.answeredByAnotherPC, let waiting = self.pendingOpen,
@@ -763,7 +774,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var link = pendingOpen
         link?.host = address
         let clicked = pendingWindow, left = leftOpen, typed = picker.searchText
-        let inUse = NSApp.isActive && picker.window.isKeyWindow
+        let inUse = isInUse(picker.window)
         let minimised = picker.window.isMiniaturized
         // An open under way goes on over the same connection, and says on the
         // new list how it went; no second one beside it meanwhile.
@@ -804,7 +815,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard name != nil || !others.isEmpty else { return agent.tryInUseAgain() }
         // No head start: the address it had has had its tries.
         let search = MovedPC(host: host, name: name, others: others, headStart: 0,
-                             isNamesake: { isRuledOut($0) || TokenStore.isNamesake($0, of: host) }) {
+                             discover: discover,
+                             isNamesake: { isRuledOut($0) || TokenStore.isNamesake($0, of: host) },
+                             reach: { [reach] in reach($0, 3000) }) {
             [weak self, weak agent] address in
             let look = {
                 guard let self, let agent, self.agent === agent, isWanted() else { return }
@@ -815,9 +828,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Once per loss: something else may answer at the old one.
             guard let self, let agent, !self.preferredOldAddress, !agent.answeredByAnotherPC
             else { return look() }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let isBack = ConnectWindow.canReach(host: host, port: StreamPorts.agent,
-                                                    timeoutMs: 1000) == .open
+            DispatchQueue.global(qos: .userInitiated).async { [reach = self.reach] in
+                let isBack = reach(host, 1000)
                 DispatchQueue.main.async {
                     guard isBack else { return look() }
                     self.preferredOldAddress = true
@@ -1088,8 +1100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   building a second connection to the same agent is what produced the
     ///   spurious "already streaming to another Mac".
     /// - Parameter quietly: see `AppPicker.show`.
-    private func showPicker(host: String, reusing existing: AgentConnection? = nil,
-                            quietly: Bool = false) {
+    func showPicker(host: String, reusing existing: AgentConnection? = nil,
+                    quietly: Bool = false) {
         let agentHost = agentHostOverride ?? host
         let agent = existing ?? AgentConnection(host: agentHost)
         // The stream's callbacks must not survive into the picker: they are
@@ -1150,7 +1162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The name the Window menu and VoiceOver call the picker by, as the
         // stream's cards call the PC.
         picker.window.title = pcLabel(host)
-        picker.show(quietly: quietly)
+        showList(picker, quietly)
 
         // [weak agent] throughout: `agent` stores these closures, so a strong
         // capture makes it retain itself — and pins the picker and its icon
@@ -2019,12 +2031,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func presentApps(host: String, agent: AgentConnection, targets: [RemoteWindow],
-                             display: RemoteDisplay, config: StreamConfig,
-                             media: AgentConnection.MediaSession) {
-        // Where the PC is by now: the list may have moved with it since the
-        // app was clicked. See `movePicker`.
-        let host = pickerHost ?? host
+    /// The list gives way to the stream of what was being opened in it.
+    /// - Parameter asked: where the PC was when the app was clicked.
+    /// - Returns: where it is by now, which is where it is streamed from: the
+    ///   list may have moved with it since. See `movePicker`.
+    func leaveListForStream(from asked: String) -> String {
+        let host = pickerHost ?? asked
         openingLink?.host = host
         // The host has agreed to stream and windows are about to be shown, so
         // the picker has done its job. It was kept open all the way through the
@@ -2032,6 +2044,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         picker?.close()
         // With it, a launcher's request still waiting: this open beat it.
         forgetPicker()
+        streamHost = host
         streamLink = openingLink
         bringingBack = comingBack
         comingBack = []
@@ -2044,6 +2057,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // streams is worth reopening.
         forgotPairings = false
         openingLink = nil
+        return host
+    }
+
+    private func presentApps(host: String, agent: AgentConnection, targets: [RemoteWindow],
+                             display: RemoteDisplay, config: StreamConfig,
+                             media: AgentConnection.MediaSession) {
+        let host = leaveListForStream(from: host)
         // The picker's refresh goes with it. Left installed, every window the
         // host opened or closed during the stream — and every reconnect's
         // greeting — re-enumerated windows and the Start Menu for a picker
@@ -2094,7 +2114,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stayAwake.hold()
         streamConfig = config
         streamDisplay = display
-        streamHost = host
         mediaRecoveryAttempts = 0
         mediaRestarts = []
         streamEnded = false

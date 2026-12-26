@@ -111,7 +111,7 @@ final class MovedPC {
         return same.first { !isNamesake($0.connectTarget) }?.connectTarget
     }
 
-    private static func onTheNetwork(_ tell: @escaping ([DiscoveredHost]) -> Void) -> () -> Void {
+    static func onTheNetwork(_ tell: @escaping ([DiscoveredHost]) -> Void) -> () -> Void {
         let browser = HostBrowser()
         browser.onChange = tell
         browser.start()
