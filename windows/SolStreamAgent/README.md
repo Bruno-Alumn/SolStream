@@ -210,10 +210,10 @@ everything after the proof is encrypted (see Pairing).
 | `{"cmd":"windows"}` | `{"type":"windows","windows":[{"id","pid","title","class","x","y","w","h","exStyle","captionInset","naturalW","naturalH","occluded","occludedBy"}]}` |
 | `{"cmd":"apps"}` | `{"type":"apps","apps":[{"name","path"}]}` |
 | `{"cmd":"icon","id":N}` or `{"cmd":"icon","path":"…"}`, optionally `"size":256` with a path | `{"type":"icon","ok":true,"id","w","h","bgra"}`, base64, 64x64, or 256x256 when asked and the shell has one. Drawn from the shell's 256- or 48-pixel artwork where it has any; a window is sent its program's only when that is the picture the window itself shows |
-| `{"cmd":"clipboard"}` or `{"cmd":"clipboard","seq":N}` | `{"type":"clipboard","ok":true,"seq","truncated","text"}`, with `"html"` and `"rtf"` beside the text when the copy has formatting that travels (each up to 64 KB, RTF only when it is all ASCII, and neither when the text was cut or is itself past 64 KB), with `"image":true` when there is no text but a picture, `"private":true` for what a password manager marked, or `"unchanged":true` when `seq` is still current |
-| `{"cmd":"clipboard","text":"…"}`, optionally with `"html"` and `"rtf"` | `{"type":"clipboard","ok":true,"seq"}`; formatting past the same limits is dropped and the text still goes |
+| `{"cmd":"clipboard"}` or `{"cmd":"clipboard","seq":N}` | `{"type":"clipboard","ok":true,"seq","truncated","text"}`, with `"html"` and `"rtf"` beside the text when the copy has formatting that travels (each up to 64 KB, RTF only when it is all ASCII, and neither when the text was cut or is itself past 64 KB), with `"image":true` when there is no text but a picture, `"private":true` for what a password manager marked, or `"unchanged":true` when `seq` is still current; and `"mark"`, what the Mac that put this copy there sent with it, empty for a copy made on the PC |
+| `{"cmd":"clipboard","text":"…"}`, optionally with `"html"`, `"rtf"` and `"mark"` | `{"type":"clipboard","ok":true,"seq"}`; formatting past the same limits is dropped and the text still goes |
 | `{"cmd":"clipboardImage","seq":S,"offset":O}` | `{"type":"clipboardImage","ok":true,"seq","total","offset","data"}`: 512 KB of the clipboard's picture as PNG, base64; `ok:false` once the clipboard has moved on from `S` |
-| `{"cmd":"clipboardImage","offset":O,"total":T,"data":"…"}` | `{"type":"clipboardImage","ok":true,"received"}`, then on the last chunk `"done":true,"seq"`: a PNG put on the clipboard as PNG and CF_DIB |
+| `{"cmd":"clipboardImage","offset":O,"total":T,"data":"…"}`, optionally with `"mark"` | `{"type":"clipboardImage","ok":true,"received"}`, then on the last chunk `"done":true,"seq"`: a PNG put on the clipboard as PNG and CF_DIB |
 | `{"cmd":"upload","name":"…","offset":O,"total":T,"data":"…"}` | `{"type":"upload","ok":true,"received"}`, then on the last chunk `"done":true,"path"`: a file written to `Downloads\SolStream` under a cleaned name. A refusal -- too big, no room, a name too long or with no copy left, no folder to write to -- is `ok:false` with `reason` (and `message`) in words the Mac shows; any other failure carries `message` alone. `{"cmd":"upload","abort":1}` deletes one left unfinished |
 | `{"cmd":"clipboardFiles","paths":"a\nb"}` | `{"type":"clipboardFiles","ok":true,"seq"}`: received files on the clipboard to paste; only files directly in `Downloads\SolStream` |
 | `{"cmd":"wakeInfo"}` | `{"type":"wakeInfo","ok":true,"adapters":[{"mac","broadcast"}]}`: wired and Wi-Fi adapters that are up with a gateway, for Wake-on-LAN |
@@ -223,6 +223,7 @@ everything after the proof is encrypted (see Pairing).
 | `{"cmd":"media","op":"retarget","display":"…"}` or `"window":N` | `{"type":"media","ok":bool,"op":"retarget"}` |
 | `{"cmd":"media","op":"rate","fps":N}` | `{"type":"media","ok":bool,"op":"rate"}`: at most `N` pictures a second while the Mac shows none of them, or with 0 the session's own rate again. Only for a host whose `open` reply said `rateCap`; an older one answers `unknown op` |
 | `{"cmd":"canvas","display":"\\\\.\\DISPLAY7","w":..,"h":..}` | `{"type":"canvas","ok":bool,"w","h","hz"}` |
+| `{"cmd":"canvasLook","display":"\\\\.\\DISPLAY7","w":..,"h":..}` | `{"type":"canvasLook","ok":true,"w","h","fullScreen":bool}` |
 | `{"cmd":"launch","path":"…","timeoutMs":N}` | `{"type":"window","id":N,"alive":true,…}`, or `{"type":"error","message":…}`, carrying a `reason` when it is one of `"approval"` (an administrator prompt is waiting on the PC), `"declined"` (it was answered No), `"missing"` (the app is not listed, or its file or shortcut target is gone) or `"refused"` (Windows would not start it) |
 | `{"cmd":"window","id":N}` | `{"type":"window","id":N,"alive":bool,"minimized":bool,"visible":bool,"x","y","w","h","captionInset"}`; `visible` is false for a window that is hidden but alive, as when an app closes to the notification area |
 | `{"cmd":"place","id":N,"x":..,"y":..,"w":..,"h":..}` | `{"type":"placed","ok":bool,"x","y","w","h","minW","minH","maxW","maxH","resizable","border","missed","titleBar","program"}` |
@@ -355,6 +356,13 @@ the mode -- not when it found it already there -- it puts the scaling back to
 200% when Windows allows that at the new size. A size that stops short of it
 (1920×1080 stops at about 175%) is left at what it has, and the host window
 does not offer Set up over it.
+
+`canvasLook` takes what `canvas` takes, changes nothing, and says what size the
+display would become. The Mac asks it when a window has moved to a larger
+screen, before it takes the picture down for the change. `fullScreen` says that
+a streamed app fills the display by itself, as a game does, and the Mac then
+leaves the display alone. It is refused as `canvas` is, with the same answer,
+and a host from before it answers `unknown cmd`; the Mac then changes nothing.
 
 The Mac only asks this of a **virtual** display. A physical monitor is somebody's
 actual screen and its mode is not ours to change, and the host does not take the

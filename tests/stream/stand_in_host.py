@@ -402,6 +402,12 @@ class StandInHost:
         self.desktop.size = (1280, 800)
         return {"type": "canvas", "ok": True, "w": 1280, "h": 800, "hz": 60}
 
+    def _on_canvasLook(self, message):
+        """The one mode it has, which it is at already."""
+        if message.get("display") != VIRTUAL:
+            raise Failed(f"the app asked to resize {message.get('display')}, a real monitor")
+        return {"type": "canvasLook", "ok": True, "w": 1280, "h": 800, "fullScreen": False}
+
     def _on_launch(self, message):
         if message.get("path") != APP_PATH:
             return {"type": "error", "reason": "missing", "message": "not an app `apps` listed"}
