@@ -14,7 +14,7 @@ import AgentChannel
 final class AppWindow: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     private var metalView: MetalView?
-    private var inputCapture: InputCapture?
+    private(set) var inputCapture: InputCapture?
 
     /// Not `let`: when the stream is lost and restarted, the window stays and
     /// moves to the new session — see `rebind(to:)`.
@@ -1104,6 +1104,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // composes here, and only what it settles on goes to the PC.
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
+        capture.settlesComposition = { [weak view] in view?.settleComposition() }
         view.onMarkedText = { [weak self] text in self?.showComposition(text) }
         window.initialFirstResponder = view
         window.makeFirstResponder(view)
@@ -1724,6 +1725,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        inputCapture?.keyboardIsLeaving()
         metalView?.dropComposition()
         inputCapture?.disableCapture()
         keyboardChanged()
@@ -2643,6 +2645,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// card stays over them for the fraction of a second that takes.
     func hideStatus() {
         endWayOut()
+        inputCapture?.streamResumed()
         pictureWasLive = true
         settling?.cancel()
         settling = nil

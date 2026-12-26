@@ -9,6 +9,9 @@ final class InputMethodRoutingTests: XCTestCase {
     private final class Rig {
         let capture = InputCapture()
         private let window: NSWindow
+        /// Everything sent to the PC in order: "+11" a key pressed, "-11" let
+        /// go of, "b+" a button, "text" for typed text.
+        private(set) var sent: [String] = []
         /// Key codes sent to the PC, pressed or not.
         private(set) var toPC: [(code: UInt16, pressed: Bool)] = []
         /// Key codes the input method was handed.
@@ -35,10 +38,41 @@ final class InputMethodRoutingTests: XCTestCase {
             }
             capture.onInput = { [weak self] data in
                 let bytes = [UInt8](data)
+                self?.record(bytes)
                 guard bytes.count >= 6, bytes[0] == SMTInput.Kind.key.rawValue else { return }
                 self?.toPC.append((code: UInt16(bytes[2]) << 8 | UInt16(bytes[3]),
                                    pressed: bytes[4] != 0))
             }
+        }
+
+        private func record(_ bytes: [UInt8]) {
+            switch bytes[0] {
+            case SMTInput.Kind.key.rawValue:
+                sent.append((bytes[4] != 0 ? "+" : "-") + String(bytes[3], radix: 16))
+            case SMTInput.Kind.button.rawValue:
+                sent.append("button")
+            case SMTInput.Kind.text.rawValue:
+                sent.append("text")
+            default:
+                break
+            }
+        }
+
+        /// The stand-in composes a word, and settling it types it.
+        func compose(korean: Bool = true) {
+            composing = true
+            capture.inputMethodIsKorean = { korean }
+            capture.settlesComposition = { [unowned self] in
+                self.composing = false
+                self.capture.sendText("한")
+            }
+        }
+
+        func click(_ flags: NSEvent.ModifierFlags = []) {
+            capture.handleMouseEvent(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: NSPoint(x: 50, y: 50), modifierFlags: flags,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)!)
         }
 
         func press(_ keyCode: UInt16, _ characters: String, flags: NSEvent.ModifierFlags = []) {
@@ -126,5 +160,65 @@ final class InputMethodRoutingTests: XCTestCase {
         rig.key(.keyUp, kKey, "k")
         XCTAssertEqual(rig.toInputMethod, [])
         XCTAssertEqual(rig.toPC.map(\.pressed), [true, false])
+    }
+
+    // MARK: - A word not settled on yet
+
+    /// ⌘Return sends the message: with the syllable still being composed, and
+    /// that typed with Ctrl up, under which it is no text on the PC.
+    func testAShortcutComesAfterTheWordBeingComposed() {
+        for (flag, hostKey) in [(NSEvent.ModifierFlags.command.rawValue | 0x8, "a2"),
+                                (NSEvent.ModifierFlags.control.rawValue | 0x1, "a2"),
+                                (NSEvent.ModifierFlags.option.rawValue | 0x20, "a4")] {
+            let rig = Rig()
+            rig.compose()
+            let flags = NSEvent.ModifierFlags(rawValue: flag)
+            rig.key(.keyDown, returnKey, "\r", flags)
+            XCTAssertFalse(rig.composing)
+            XCTAssertEqual(rig.sent.filter { $0 != "+e8" && $0 != "-e8" },
+                           ["text", "+" + hostKey, "+d"])
+            rig.capture.disableCapture()
+        }
+    }
+
+    /// The modifier is down on the PC before the key is, as when typed.
+    func testTheShortcutsModifierIsLiftedForTheWord() {
+        let rig = Rig()
+        rig.compose()
+        defer { rig.capture.disableCapture() }
+        let command = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x8)
+        rig.click(command)
+        XCTAssertEqual(rig.sent, ["text", "+a2", "button"])
+        rig.compose()
+        rig.key(.keyDown, returnKey, "\r", command)
+        XCTAssertEqual(rig.sent, ["text", "+a2", "button", "-a2", "text", "+a2", "+d"])
+    }
+
+    /// A click moves the caret: the word goes in where it was being typed.
+    func testAClickComesAfterTheWordBeingComposed() {
+        let rig = Rig()
+        rig.compose()
+        defer { rig.capture.disableCapture() }
+        rig.click()
+        XCTAssertEqual(rig.sent, ["text", "button"])
+        XCTAssertFalse(rig.composing)
+    }
+
+    func testAKoreanSyllableIsTypedWhenTheKeyboardLeaves() {
+        let rig = Rig()
+        rig.compose()
+        defer { rig.capture.disableCapture() }
+        rig.capture.modifierFlagsNow = { [] }
+        rig.capture.keyboardIsLeaving()
+        XCTAssertEqual(rig.sent, ["text"])
+    }
+
+    /// Half a Japanese or Chinese word is no word.
+    func testAnotherLanguagesHalfWordIsNotTypedWhenTheKeyboardLeaves() {
+        let rig = Rig()
+        rig.compose(korean: false)
+        defer { rig.capture.disableCapture() }
+        rig.capture.keyboardIsLeaving()
+        XCTAssertEqual(rig.sent, [])
     }
 }

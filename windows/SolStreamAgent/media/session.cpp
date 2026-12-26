@@ -122,6 +122,14 @@ constexpr size_t kSendQueueDepth = 24;
 /// nothing on the host to say so.
 constexpr int kSilenceTimeoutMs = 15000;
 
+/// How long a silent Mac's keys and buttons stay down. A Mac sends feedback
+/// twenty times a second, so it is gone long before this; but it hears of
+/// nothing when they are let go of, and believes them held. So this must be
+/// longer than the 5 s after which it gives a silent host up itself and opens
+/// a new session, which presses what the hand still holds: at 3 s, a gap in
+/// the Wi-Fi of between the two stopped a game walking with W still held.
+constexpr double kHeldThroughSilenceMs = 6000.0;
+
 LARGE_INTEGER g_frequency{};
 
 long long Now() {
@@ -1306,16 +1314,17 @@ void MediaSession::Impl::ReceiveLoop() {
         if (n <= 0) {
             // A Mac that crashed, slept or lost its network mid-press left the
             // key down -- a game walking, a drag going on -- for the fifteen
-            // seconds until the session timed out. A Mac sends feedback fifty
-            // times a second, so three seconds of nothing is one that has gone;
-            // what it held is let go, and the session waits on for it. Only
+            // seconds until the session timed out. What a Mac that has gone
+            // held is let go, and the session waits on for it; see
+            // kHeldThroughSilenceMs for how long that is. Only
             // here, where the receive has just come back empty: checked before
             // reading, a stall of this thread's own was taken for the Mac's
             // silence with its packets waiting in the socket.
             const long long heard = lastHeardAt.load();
-            if (heard != 0 && MillisBetween(heard, Now()) > 3000.0) {
+            if (heard != 0 && MillisBetween(heard, Now()) > kHeldThroughSilenceMs) {
                 if (!releasedForSilence && input.Holding()) {
-                    Log("[media] nothing from the client for 3 s; letting go of what it held");
+                    Log("[media] nothing from the client for %.0f s; letting go of what it held",
+                        kHeldThroughSilenceMs / 1000.0);
                     input.ReleaseAll();
                 }
                 releasedForSilence = true;

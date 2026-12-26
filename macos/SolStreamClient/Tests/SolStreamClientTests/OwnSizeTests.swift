@@ -4,6 +4,7 @@ import XCTest
 @testable import AgentChannel
 @testable import MediaSession
 @testable import SolStreamClient
+@testable import InputCapture
 import VideoDecoder
 
 extension AppWindow {
@@ -57,6 +58,56 @@ final class OwnSizeTests: XCTestCase {
         window.applySizeLimits(placement(maximum: CGSize(width: 500, height: 0)), achieved: shown, scale: 1)
         XCTAssertEqual(window.window?.contentMaxSize.width, 500)
         XCTAssertGreaterThan(window.window?.contentMaxSize.height ?? 0, 100_000)
+    }
+
+    /// A Korean syllable still being composed is typed as a window or a
+    /// dialog of it loses the keyboard; half a word of another language is
+    /// dropped.
+    func testASyllableIsTypedAsTheWindowLosesTheKeyboard() throws {
+        let parent = AppWindow.unshown()
+        let dialog = OwnedWindow(
+            session: AppWindow.unshownSession(), agent: AgentConnection(host: "::1", port: 9),
+            opened: OpenedWindow(id: 2, parent: 1, pid: 1, owned: true, x: 0, y: 0, width: 400,
+                                 height: 300, title: "Save As"),
+            display: RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                   width: 3600, height: 2338, isPrimary: true, isCaptured: true),
+            parent: parent)
+        let resigned = Notification(name: NSWindow.didResignKeyNotification)
+        for (window, capture, resign) in [
+            (parent.window, parent.inputCapture, { parent.windowDidResignKey(resigned) }),
+            (dialog.window, dialog.inputCapture, { dialog.windowDidResignKey(resigned) }),
+        ] {
+            let view = try XCTUnwrap(window?.contentView as? MetalView)
+            let capture = try XCTUnwrap(capture)
+            var texts: [Data] = []
+            capture.onInput = { if $0.first == SMTInput.Kind.text.rawValue { texts.append($0) } }
+            capture.modifierFlagsNow = { [] }
+            capture.inputMethodIsSelected = { true }
+            for korean in [true, false] {
+                capture.inputMethodIsKorean = { korean }
+                capture.enableCapture()
+                view.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0),
+                                   replacementRange: NSRange(location: NSNotFound, length: 0))
+                resign()
+                XCTAssertFalse(view.hasMarkedText())
+                XCTAssertEqual(texts, SMTInput.text("한"), "korean: \(korean)")
+            }
+        }
+    }
+
+    /// The error card taken down because pictures came back gives the window
+    /// its input back too.
+    func testInputComesBackWithThePictures() throws {
+        let window = AppWindow.unshown()
+        let capture = try XCTUnwrap(window.inputCapture)
+        capture.acceptsInput = { true }
+        capture.modifierFlagsNow = { [] }
+        capture.enableCapture()
+        defer { capture.disableCapture() }
+        window.setError("Lost the stream")
+        XCTAssertFalse(capture.takesEditCommands)
+        window.hideStatus()
+        XCTAssertTrue(capture.takesEditCommands)
     }
 
     /// What an input method composes shows in a dialog too, until it settles.

@@ -25,7 +25,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
     let remoteWindowID: UInt64
     private(set) var window: NSWindow?
     private var metalView: MetalView?
-    private var inputCapture: InputCapture?
+    private(set) var inputCapture: InputCapture?
 
     private var session: StreamSession
     private let agent: AgentConnection
@@ -109,6 +109,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         view.takesEditCommands = { [weak capture] in capture?.takesEditCommands ?? false }
         capture.inputMethodHandles = { [weak view] event in view?.handToInputMethod(event) ?? false }
         capture.inputMethodComposing = { [weak view] in view?.hasMarkedText() ?? false }
+        capture.settlesComposition = { [weak view] in view?.settleComposition() }
         view.addSubview(compositionNote)
         NSLayoutConstraint.activate([
             compositionNote.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -300,6 +301,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        inputCapture?.keyboardIsLeaving()
         metalView?.dropComposition()
         inputCapture?.disableCapture()
         onKeyboardChange?()

@@ -537,6 +537,11 @@ public final class InputCapture {
     public var inputMethodHandles: ((NSEvent) -> Bool)?
     /// Whether the input method has text it has not settled on yet.
     public var inputMethodComposing: (() -> Bool)?
+    /// Types what the input method is composing, as it stands, and tells the
+    /// input method.
+    public var settlesComposition: (() -> Void)?
+    /// Whether the selected input method is a Korean one; as below.
+    var inputMethodIsKorean: () -> Bool = InputCapture.koreanSelected
     /// Whether a composing input method is selected; `inputMethodSelected`,
     /// other than in the tests, which cannot select one.
     var inputMethodIsSelected: () -> Bool = InputCapture.inputMethodSelected
@@ -764,17 +769,45 @@ public final class InputCapture {
     /// as opposed to a keyboard layout -- or an input method in a mode that
     /// types Latin letters straight, like Japanese's alphanumeric mode.
     static func inputMethodSelected() -> Bool {
-        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
-            return false
-        }
-        func property(_ key: CFString) -> AnyObject? {
-            TISGetInputSourceProperty(source, key).map {
-                Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue()
-            }
-        }
-        let type = property(kTISPropertyInputSourceType) as? String
-        let asciiCapable = (property(kTISPropertyInputSourceIsASCIICapable) as? Bool) ?? true
+        let type = inputSourceProperty(kTISPropertyInputSourceType) as? String
+        let asciiCapable = (inputSourceProperty(kTISPropertyInputSourceIsASCIICapable) as? Bool) ?? true
         return type == (kTISTypeKeyboardInputMode as String) && !asciiCapable
+    }
+
+    static func koreanSelected() -> Bool {
+        (inputSourceProperty(kTISPropertyInputSourceLanguages) as? [String])?.first == "ko"
+    }
+
+    private static func inputSourceProperty(_ key: CFString) -> AnyObject? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
+            return nil
+        }
+        return TISGetInputSourceProperty(source, key).map {
+            Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue()
+        }
+    }
+
+    /// Type the word being composed before a shortcut or a click acts on what
+    /// is typed: ⌘Return sent a message without its last Korean syllable,
+    /// which then went into the next one. As it stands, which is what a Mac
+    /// app's own text does with it.
+    private func settleComposition(under flags: NSEvent.ModifierFlags) {
+        guard inputMethodComposing?() == true, inputMethodIsSelected(),
+              let settlesComposition else { return }
+        // Not under the shortcut's own modifiers, which the PC has by now:
+        // with Alt or Ctrl held, a character is no longer text there. What
+        // comes next puts them down again.
+        syncModifiers(to: flags.subtracting([.command, .control, .option]))
+        settlesComposition()
+    }
+
+    /// The keyboard is about to go to another window. A Korean syllable is a
+    /// finished one that only waits to see whether the next key adds to it:
+    /// it is typed. A Japanese or Chinese word half made is not one yet, and
+    /// is left for the owner to drop.
+    public func keyboardIsLeaving() {
+        guard isCapturing, inputMethodIsKorean() else { return }
+        settleComposition(under: modifierFlagsNow())
     }
 
     /// Whether a key press types something: a letter, a digit, punctuation,
@@ -842,6 +875,10 @@ public final class InputCapture {
                 return true
             }
             if held == nil, routeToInputMethod(event) { return true }
+            if held == nil, event.type == .keyDown,
+               !event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
+                settleComposition(under: event.modifierFlags)
+            }
             // A dead key, while this Mac's characters go with keys: AppKit
             // composes it with the next key, whose characters are then the é
             // itself. Sent by position, the PC would have composed with the
@@ -895,6 +932,9 @@ public final class InputCapture {
                let typed = characters, typed.count > 1,
                typed.unicodeScalars.allSatisfy({ !Self.isControl($0)
                                                  && !(0xF700...0xF8FF).contains($0.value) }) {
+                // Alt up first: ^[ is typed with ⌥ on a Spanish Mac, and under
+                // Alt the PC takes a character for a menu's.
+                syncModifiers(to: event.modifierFlags.subtracting(.option))
                 sendText(typed)
                 return true
             }
@@ -1285,12 +1325,13 @@ public final class InputCapture {
         heldForFocus = nil
         let keys = heldKeys
         let letters = keyLetters
+        let characters = keyCharacters
         let buttons = heldButtons
         forgetHostState()
         let flags = modifierFlagsNow()
         syncCapsLock(to: flags.contains(.capsLock))
         syncModifiers(to: flags)
-        pressAgain(keys: keys, letters: letters, buttons: buttons,
+        pressAgain(keys: keys, letters: letters, characters: characters, buttons: buttons,
                    modifiers: Self.modifiers(from: flags))
     }
 
@@ -1299,9 +1340,11 @@ public final class InputCapture {
     /// the PC's own, and was left by the old session wherever the drag had
     /// taken it. A shortcut's key goes with its letter again, if the new
     /// session's host takes one: by position, ⌘A held across a restart would
-    /// be the Ctrl+Q the letter is there to avoid.
+    /// be the Ctrl+Q the letter is there to avoid. And a key that typed with
+    /// its character: ñ held on a Spanish Mac went on as the PC's own ';'.
     private func pressAgain(keys: [UInt16: (key: HostKey, chord: Bool)],
                             letters: [UInt16: UInt8],
+                            characters: [UInt16: String],
                             buttons: Set<SMTInput.MouseButton>,
                             modifiers: SMTInput.Modifiers) {
         if keyStateAnswers {
@@ -1310,7 +1353,10 @@ public final class InputCapture {
                 heldKeys[code] = held
                 let letter = typesMacCharacters && sendsShortcutLetters ? letters[code] : nil
                 keyLetters[code] = letter
-                emit(keyPacket(held.key, pressed: true, modifiers: modifiers, letter: letter))
+                let character = typesMacCharacters ? characters[code] : nil
+                keyCharacters[code] = character
+                emit(keyPacket(held.key, pressed: true, modifiers: modifiers,
+                               character: character, letter: letter))
             }
         }
         let down = buttonsPressedNow()
@@ -2015,6 +2061,7 @@ public final class InputCapture {
     /// Shift-click is a Shift-click only if the host has Shift.
     private func pressButton(_ event: NSEvent) {
         guard let button = button(for: event) else { return }
+        settleComposition(under: event.modifierFlags)
         syncModifiers(to: event.modifierFlags)
         heldButtons.insert(button)
         emit(SMTInput.mouseButton(button, pressed: true))
@@ -2410,6 +2457,13 @@ public final class InputCapture {
     public func streamEnded() {
         pointerHeldBack = true
         releasePointer("the stream ended")
+    }
+
+    /// The stream `streamEnded` was said of shows pictures again, by itself:
+    /// the same session, which the host lets go of nothing for, so nothing is
+    /// pressed again as in `inputBecameLive`.
+    public func streamResumed() {
+        pointerHeldBack = false
     }
 
     /// See `streamEnded`.

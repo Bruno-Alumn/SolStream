@@ -184,4 +184,17 @@ final class EditMenuTests: XCTestCase {
         capture.inputBecameLive()
         XCTAssertTrue(capture.takesEditCommands)
     }
+
+    /// Pictures that come back by themselves under "Lost the stream" bring
+    /// the input back: the session never ended, so nothing else would.
+    func testAStreamThatShowsPicturesAgainTakesThemAgain() {
+        let capture = makeCapture()
+        capture.onInput = { _ in }
+        capture.enableCapture()
+        defer { capture.disableCapture() }
+        capture.streamEnded()
+        XCTAssertFalse(capture.takesEditCommands)
+        capture.streamResumed()
+        XCTAssertTrue(capture.takesEditCommands)
+    }
 }

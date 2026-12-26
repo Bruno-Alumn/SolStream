@@ -837,6 +837,14 @@ extension MetalView: NSTextInputClient {
         return taken && !passedOn
     }
 
+    /// Type what the input method is composing as it stands, with the input
+    /// method told.
+    public func settleComposition() {
+        let text = markedText
+        dropComposition()
+        if !text.isEmpty { onInsertText?(text) }
+    }
+
     /// Drop whatever the input method is composing, with the input method
     /// told: the window is losing the keyboard, and a word left half made
     /// would hold every key there when it comes back.

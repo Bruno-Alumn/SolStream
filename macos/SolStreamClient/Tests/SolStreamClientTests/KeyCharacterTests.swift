@@ -174,6 +174,45 @@ final class KeyCharacterTests: XCTestCase {
         XCTAssertEqual(kinds, [SMTInput.Kind.text.rawValue])
     }
 
+    /// ^ then [ on a Spanish Mac, where [ is typed with ⌥: Alt is let go of
+    /// on the PC first, or the two would be a menu's.
+    func testAnUncombinedAccentTypedWithOptionGoesWithoutAlt() {
+        let (capture, _) = capture(characters: true)
+        defer { capture.disableCapture() }
+        var sent: [String] = []
+        capture.onInput = { data in
+            let bytes = [UInt8](data)
+            guard bytes[0] != SMTInput.Kind.text.rawValue else { return sent.append("text") }
+            guard bytes[0] == SMTInput.Kind.keyScan.rawValue else { return }
+            sent.append((bytes[4] != 0 ? "+" : "-") + String(bytes[3], radix: 16))
+        }
+        let option = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | 0x20)
+        capture.handleKeyEvent(NSEvent.keyEvent(
+            with: .flagsChanged, location: .zero, modifierFlags: option, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: 0x3A)!)
+        capture.handleKeyEvent(key(.keyDown, 0x21, "^[", ignoring: "[", flags: option))
+        XCTAssertEqual(sent, ["+38", "-38", "text"])
+    }
+
+    /// ñ held across a restart of the stream goes on as ñ, not as the PC's
+    /// own key there.
+    func testAKeyHeldAcrossARestartKeepsItsCharacter() {
+        InputCapture.hostCapsLock = [:]
+        defer { InputCapture.hostCapsLock = [:] }
+        let (capture, packets) = capture(characters: true)
+        defer { capture.disableCapture() }
+        capture.modifierFlagsNow = { [] }
+        capture.isKeyPhysicallyDown = { $0 == 0x29 }
+        capture.handleKeyEvent(key(.keyDown, 0x29, "ñ"))
+        let before = packets()
+        XCTAssertEqual(before.last?.suffix(2), [0x00, 0xF1])
+        capture.inputBecameLive()
+        // With Caps Lock's state in between, which every session starts with.
+        XCTAssertEqual(packets().count, before.count + 3)
+        XCTAssertEqual(packets().last, before.last)
+    }
+
     /// ⌘C stays a shortcut by position, with no character, for a host that
     /// takes characters but not a shortcut's letter.
     func testShortcutsCarryNoCharacter() {
