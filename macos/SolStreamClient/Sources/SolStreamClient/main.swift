@@ -1745,8 +1745,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// How many of the PC's pixels a full-screen window on this Mac shows; see
     /// `AppWindow.pixelsPerPoint`.
-    private static func screenPixels(of display: RemoteDisplay) -> (width: Int, height: Int)? {
-        guard let screen = NSScreen.main else { return nil }
+    /// - Parameter screen: the one the app is to be shown on.
+    private static func screenPixels(of display: RemoteDisplay,
+                                     on screen: NSScreen? = .main) -> (width: Int, height: Int)? {
+        guard let screen else { return nil }
         let scale = AppWindow.pixelsPerPoint(backing: screen.backingScaleFactor,
                                              isVirtual: display.isVirtual)
         return (Int((screen.frame.width * scale).rounded()),
@@ -1756,8 +1758,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The canvas this Mac wants the host to render at: anything larger is
     /// bitrate spent on pixels that get thrown away and anything smaller is
     /// upscaled. Clamped to the encoder's maximum.
-    private static func desiredCanvas(for display: RemoteDisplay) -> CGSize? {
-        guard let pixels = screenPixels(of: display) else { return nil }
+    private static func desiredCanvas(for display: RemoteDisplay, on screen: NSScreen?) -> CGSize? {
+        guard let pixels = screenPixels(of: display, on: screen) else { return nil }
         let clamped = clampedToEncoder(width: pixels.width, height: pixels.height)
         return CGSize(width: clamped.width, height: clamped.height)
     }
@@ -1807,7 +1809,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Only ever resize a virtual display. A physical monitor is somebody's
         // actual screen, and changing its mode to suit a remote client would be
         // rude at best.
-        guard capture.isVirtual, let wanted = Self.desiredCanvas(for: capture),
+        let shownOn = openingLink.flatMap { StreamPlaces.place(for: StreamPlaces.key(for: $0)) }
+            .flatMap { StreamPlaces.screen(of: $0, among: NSScreen.screens.map(\.visibleFrame)) }
+            .map { NSScreen.screens[$0] } ?? NSScreen.main
+        guard capture.isVirtual, let wanted = Self.desiredCanvas(for: capture, on: shownOn),
               Int(wanted.width) != capture.width || Int(wanted.height) != capture.height else {
             openApps(host: host, agent: agent, targets: targets,
                      display: capture, config: baseConfig)

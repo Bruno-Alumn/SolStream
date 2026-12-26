@@ -223,6 +223,20 @@ final class StreamWindowPlaceTests: XCTestCase {
         XCTAssertEqual(content(), CGSize(width: 701, height: 500))
     }
 
+    /// The PC's screen is made the size of the one the app is shown on, not of
+    /// the one the app list happened to be on.
+    func testTheScreenAKeptPlaceIsOn() {
+        let laptop = NSRect(x: 0, y: 0, width: 1512, height: 944)
+        let desk = NSRect(x: 1512, y: 0, width: 2560, height: 1415)
+        func place(_ x: CGFloat) -> StreamPlaces.Place {
+            .init(corner: CGPoint(x: x, y: 900), size: CGSize(width: 800, height: 600))
+        }
+        XCTAssertEqual(StreamPlaces.screen(of: place(100), among: [laptop, desk]), 0)
+        XCTAssertEqual(StreamPlaces.screen(of: place(1300), among: [laptop, desk]), 1)
+        XCTAssertNil(StreamPlaces.screen(of: place(1600), among: [laptop]), "unplugged since")
+        XCTAssertNil(StreamPlaces.screen(of: place(100), among: []))
+    }
+
     func testItOpensWhereItWasPut() {
         restore()
         XCTAssertEqual(CGPoint(x: frame.minX, y: frame.maxY), kept.corner)

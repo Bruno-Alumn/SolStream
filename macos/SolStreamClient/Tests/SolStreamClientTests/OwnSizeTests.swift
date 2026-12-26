@@ -20,7 +20,8 @@ extension AppWindow {
     }
 
     static func unshown(size: CGSize = CGSize(width: 800, height: 600),
-                        agent: AgentConnection = AgentConnection(host: "::1", port: 9)) -> AppWindow {
+                        agent: AgentConnection = AgentConnection(host: "::1", port: 9),
+                        neighbours: [CGRect] = []) -> AppWindow {
         return AppWindow(
             session: unshownSession(), agent: agent,
             remote: RemoteWindow(id: 1, pid: 1, title: "A", className: "A", x: 0, y: 0,
@@ -28,7 +29,7 @@ extension AppWindow {
                                  isOccluded: false, occludedBy: nil, captionInset: 0),
             display: RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
                                    width: 3600, height: 2338, isPrimary: true, isCaptured: true),
-            tile: CGRect(origin: .zero, size: size))
+            tile: CGRect(origin: .zero, size: size), neighbours: { neighbours })
     }
 }
 
@@ -58,6 +59,56 @@ final class OwnSizeTests: XCTestCase {
         window.applySizeLimits(placement(maximum: CGSize(width: 500, height: 0)), achieved: shown, scale: 1)
         XCTAssertEqual(window.window?.contentMaxSize.width, 500)
         XCTAssertGreaterThan(window.window?.contentMaxSize.height ?? 0, 100_000)
+    }
+
+    /// A dialog of one size, taller than the Mac's screen: all of it is shown,
+    /// smaller, with its buttons on the screen. It was held at the screen's
+    /// height, given its own, and hung off the bottom.
+    func testAFixedWindowTallerThanTheScreenIsShownWhole() throws {
+        let window = AppWindow.unshown()
+        let mac = try XCTUnwrap(window.window)
+        let visible = try XCTUnwrap(mac.screen ?? NSScreen.main).visibleFrame
+        let shown = CGRect(x: 0, y: 0, width: 900, height: (visible.height * 1.5).rounded())
+        let placement = AgentConnection.Placement(frame: shown, minimumSize: .zero, maximumSize: .zero,
+                                                  isResizable: false, resizeBorder: 0, missed: 0)
+        window.lastPlacement = placement
+        window.applySizeLimits(placement, achieved: shown, scale: 1)
+        window.matchWindow(to: shown, scale: 1, room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
+        let content = try XCTUnwrap(mac.contentView).bounds.size
+        XCTAssertLessThanOrEqual(mac.frame.height, visible.height + 1)
+        XCTAssertGreaterThan(mac.frame.height, visible.height - 3, "no smaller than it takes")
+        XCTAssertEqual(content.width / content.height, shown.width / shown.height, accuracy: 0.01)
+        XCTAssertEqual(mac.contentMaxSize, content, "held at the size it was given")
+        XCTAssertGreaterThanOrEqual(mac.frame.minY, visible.minY - 1)
+        // One that fits is shown as it is.
+        XCTAssertEqual(AppWindow.wholeScale(2, pixels: CGSize(width: 800, height: 600),
+                                            room: CGSize(width: 1500, height: 900)), 2)
+        window.close()
+    }
+
+    /// Beside another window this one stops at its edge; in full screen it is
+    /// over it, and may have the whole display. The app's own maximum stays.
+    func testRoomBesideANeighbourIsNoLimitInFullScreen() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let scale = AppWindow.pixelsPerPoint(backing: screen.backingScaleFactor, isVirtual: true)
+        for (own, expected) in [(CGFloat(0), CGFloat(100_000)), (2500 * scale, 2500)] {
+            let window = AppWindow.unshown(neighbours: [CGRect(x: 1200, y: 0, width: 800, height: 600)])
+            let mac = try XCTUnwrap(window.window)
+            let shown = CGRect(x: 0, y: 0, width: 800, height: 600)
+            let placement = AgentConnection.Placement(
+                frame: shown, minimumSize: .zero, maximumSize: CGSize(width: own, height: 0),
+                isResizable: true, resizeBorder: 0, missed: 0)
+            window.lastPlacement = placement
+            window.applySizeLimits(placement, achieved: shown, scale: 1)
+            XCTAssertLessThan(mac.contentMaxSize.width, 1300)
+            window.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification))
+            XCTAssertGreaterThanOrEqual(mac.contentMaxSize.width, expected)
+            if own > 0 { XCTAssertEqual(mac.contentMaxSize.width, expected) }
+            // Out again, or never in: held to its room as before.
+            window.windowDidFailToEnterFullScreen(mac)
+            XCTAssertLessThan(mac.contentMaxSize.width, 1300)
+            window.close()
+        }
     }
 
     /// A Korean syllable still being composed is typed as another app comes
