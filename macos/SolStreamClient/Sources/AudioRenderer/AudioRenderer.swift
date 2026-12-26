@@ -181,6 +181,7 @@ public final class AudioRenderer {
         // First, so that a packet in between does not see what the output
         // asked for before the rest and take it for awake.
         ringBuffer.startOver()
+        gain.startOver()
         wake.withLock { $0.started(asked: asked, at: DispatchTime.now().uptimeNanoseconds) }
         retryQueue.async { [weak self] in
             guard let self, self.isRunning, let audioUnit = self.audioUnit else { return }
@@ -430,6 +431,7 @@ public final class AudioRenderer {
         // a device slow to start -- a headset changing profile, an AirPlay
         // speaker connecting -- is not stalled before it has read once.
         ringBuffer.forgetPlayed()
+        gain.startOver()
         // Describe the audio unit.
         var componentDesc = AudioComponentDescription(
             componentType: kAudioUnitType_Output,
@@ -570,6 +572,11 @@ final class AudioGain {
     // Guarded by `lock`.
     private var volumeStorage: Float = 1
     private var mutedStorage = false
+    /// Nothing has played since the output started, so there is no level to
+    /// ramp from: the first buffer can hold sound already, from an output
+    /// slower to start than the cushion lasts, and with the sound muted it was
+    /// heard for the length of a ramp.
+    private var starting = true
 
     // Render thread only: the level the last frame played at, where the ramp
     // is heading, and how far it still has to go.
@@ -616,13 +623,27 @@ final class AudioGain {
         }
     }
 
+    /// The output is starting, or starting again.
+    func startOver() {
+        os_unfair_lock_lock(lock)
+        starting = true
+        os_unfair_lock_unlock(lock)
+    }
+
     /// Scale `count` interleaved samples in place. Render thread only: no
     /// allocation, no blocking, no Objective-C.
     func apply(to samples: UnsafeMutablePointer<Int16>, count: Int, channels: Int) {
         guard count > 0, channels > 0 else { return }
         if os_unfair_lock_trylock(lock) {
             let wanted = mutedStorage ? 0 : volumeStorage
+            let first = starting
+            starting = false
             os_unfair_lock_unlock(lock)
+            if first {
+                current = wanted
+                target = wanted
+                rampLeft = 0
+            }
             // A new level mid-ramp starts a fresh ramp from wherever the old
             // one had got to, so a slider drag is followed without a corner.
             if wanted != target {
