@@ -3035,9 +3035,13 @@ public final class AgentConnection {
     /// spends bitrate on pixels it will never show, a smaller one gets upscaled.
     /// The host switches to the smallest mode that covers the request and reports
     /// what it actually achieved, which may differ — its mode list is fixed.
-    public func setCanvas(display: String, width: Int, height: Int,
+    /// - Parameter growing: with a stream on it: no smaller than it is on either
+    ///   side, and left alone when it can get no larger.
+    public func setCanvas(display: String, width: Int, height: Int, growing: Bool = false,
                           completion: @escaping (CGSize?) -> Void) {
-        send(["cmd": "canvas", "display": display, "w": width, "h": height]) { result in
+        var request: [String: Any] = ["cmd": "canvas", "display": display, "w": width, "h": height]
+        if growing { request["grow"] = 1 }
+        send(request) { result in
             guard case .success(let message) = result,
                   message["ok"] as? Bool == true,
                   let w = message["w"] as? Int, let h = message["h"] as? Int else {

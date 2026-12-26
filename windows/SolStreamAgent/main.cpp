@@ -598,51 +598,42 @@ void RechooseCaptureDisplayIfStale(const std::vector<Display>& displays) {
 /// Then, at that size, the rate ChooseRefresh picks (display_mode.h).
 /// `applied` says whether a mode was put on the display, rather than found
 /// there already.
-bool SetDisplayMode(const std::wstring& device, int want_w, int want_h,
+/// With `grow`, for a display with a stream on it: no narrower or shorter than
+/// it is, and nothing done for its rate alone.
+bool SetDisplayMode(const std::wstring& device, int want_w, int want_h, bool grow,
                     int& out_w, int& out_h, int& out_hz, bool& applied) {
     applied = false;
+    DEVMODEW current{};
+    current.dmSize = sizeof(current);
+    const bool known = EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &current) != FALSE;
+    if (grow && !known) {
+        return false;
+    }
     // The size first, and the rate apart from it. Ranking on area alone left
     // the winner as whichever rate the driver happened to enumerate first, and
     // the virtual display offers every resolution at several rates, so that
     // was a coin toss between 30 Hz and 120 Hz.
-    DWORD best_w = 0, best_h = 0;
-    DWORD largest_w = 0, largest_h = 0;
+    // What the encoder does not take is passed over (kLargestCanvas): the
+    // request is checked against 8192, and the largest offered would otherwise
+    // be a size that never streams a frame.
+    std::vector<solstream::DisplaySize> sizes;
     for (DWORD i = 0;; ++i) {
         DEVMODEW mode{};
         mode.dmSize = sizeof(mode);
         if (!EnumDisplaySettingsW(device.c_str(), i, &mode)) {
             break;
         }
-        if (mode.dmBitsPerPel != 32) {
-            continue;
-        }
-        // The encoder takes nothing wider or taller than 4096 -- the same limit
-        // ConfigureVirtualDisplay keeps -- and the driver offers bigger. The
-        // request is checked against 8192, and the "largest" fallback below
-        // would otherwise pick a size that never streams a frame.
-        if (mode.dmPelsWidth > solstream::kLargestCanvas
-            || mode.dmPelsHeight > solstream::kLargestCanvas) {
-            continue;
-        }
-        const long long area = (long long) mode.dmPelsWidth * mode.dmPelsHeight;
-        if (area > (long long) largest_w * largest_h) {
-            largest_w = mode.dmPelsWidth;
-            largest_h = mode.dmPelsHeight;
-        }
-        if ((int) mode.dmPelsWidth < want_w || (int) mode.dmPelsHeight < want_h) {
-            continue;
-        }
-        if (best_w == 0 || area < (long long) best_w * best_h) {
-            best_w = mode.dmPelsWidth;
-            best_h = mode.dmPelsHeight;
+        if (mode.dmBitsPerPel == 32) {
+            sizes.push_back({mode.dmPelsWidth, mode.dmPelsHeight});
         }
     }
+    const solstream::DisplaySize chosen = solstream::ChooseSize(
+        sizes, {(unsigned) want_w, (unsigned) want_h},
+        grow ? solstream::DisplaySize{current.dmPelsWidth, current.dmPelsHeight}
+             : solstream::DisplaySize{});
+    const DWORD best_w = chosen.width, best_h = chosen.height;
     if (best_w == 0) {
-        if (largest_w == 0) {
-            return false;
-        }
-        best_w = largest_w;
-        best_h = largest_h;
+        return false;
     }
 
     // As few frames a second as the stream needs, rather than as many as the
@@ -672,16 +663,13 @@ bool SetDisplayMode(const std::wstring& device, int want_w, int want_h,
         best.dmDisplayFrequency = best_hz;
     }
 
-    DEVMODEW current{};
-    current.dmSize = sizeof(current);
-    if (EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &current)
-        && current.dmPelsWidth == best.dmPelsWidth
+    if (known && current.dmPelsWidth == best.dmPelsWidth
         && current.dmPelsHeight == best.dmPelsHeight
         // The rate counts as "already there" too, and only the rate chosen: a
         // display left at another by an earlier run -- 30 Hz, or the 120 Hz this
         // used to choose -- is otherwise never corrected, since the resolution
         // matches and nothing would ever be applied again.
-        && (best_hz == 0 || current.dmDisplayFrequency == best_hz)) {
+        && (grow || best_hz == 0 || current.dmDisplayFrequency == best_hz)) {
         out_w = (int) current.dmPelsWidth;
         out_h = (int) current.dmPelsHeight;
         out_hz = (int) current.dmDisplayFrequency;
@@ -6383,6 +6371,9 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         if (want_w < 640 || want_h < 480 || want_w > 8192 || want_h > 8192) {
             return "{\"type\":\"error\",\"message\":\"canvas size out of range\"}";
         }
+        // From a Mac whose window has moved to a larger screen mid-stream.
+        long long grow = 0;
+        FieldNumber(line, "grow", grow);
         // Only the virtual display this host is capturing. SetDisplayMode writes
         // with CDS_UPDATEREGISTRY, so a name the Mac got wrong — or a host with
         // no virtual display, capturing the primary — would permanently change
@@ -6409,7 +6400,7 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         int got_w = 0, got_h = 0;
         int got_hz = 0;
         bool applied = false;
-        if (!SetDisplayMode(wanted, (int) want_w, (int) want_h,
+        if (!SetDisplayMode(wanted, (int) want_w, (int) want_h, grow != 0,
                             got_w, got_h, got_hz, applied)) {
             return "{\"type\":\"canvas\",\"ok\":false,\"message\":\"could not set a display mode\"}";
         }

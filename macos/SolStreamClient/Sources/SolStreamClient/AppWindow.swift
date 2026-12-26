@@ -30,7 +30,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     let pid: Int
     private var display: RemoteDisplay
     /// The capture display as the popover names it: "DISPLAY2 · 2560×1600".
-    private let hostDisplay: String
+    private var hostDisplay: String { Self.name(of: display) }
+
+    private static func name(of display: RemoteDisplay) -> String {
+        "\(display.name.replacingOccurrences(of: "\\\\.\\", with: "")) "
+            + "· \(display.width)×\(display.height)"
+    }
 
     /// Where this window's client area sits on the capture display.
     private(set) var tile: CGRect
@@ -153,6 +158,18 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// follow on whichever machine now has it, which is the moment the
     /// clipboard has to be in step.
     var onKeyboardChange: (() -> Void)?
+    /// It is on another screen, or its screen is another size, or it has come
+    /// out of a full screen the app went into: see `AppDelegate.growCanvas`.
+    var onScreenChange: (() -> Void)?
+
+    /// The screen it can be seen on.
+    var shownOnScreen: NSScreen? {
+        window.flatMap { $0.isVisible && !$0.isMiniaturized ? $0.screen : nil }
+    }
+    /// A hand is on its edge, or it is on its way in or out of full screen.
+    var isChanging: Bool { fullScreenTransition || window?.inLiveResize == true }
+    /// The app itself is full screen on the PC: a film, a game.
+    var followsFullScreenApp: Bool { fullScreenForHost }
 
     /// Backstop for any path that deallocates the window without a close
     /// notification — a run-loop timer outlives its target quite happily.
@@ -171,8 +188,6 @@ final class AppWindow: NSObject, NSWindowDelegate {
         self.pid = remote.pid
         self.windowClass = remote.className
         self.display = display
-        hostDisplay = "\(display.name.replacingOccurrences(of: "\\\\.\\", with: "")) "
-            + "· \(display.width)×\(display.height)"
         self.tile = tile
         self.neighbours = neighbours
         captionInset = CGFloat(remote.naturalCaptionInset)
@@ -565,6 +580,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         displayWatch = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil,
             queue: .main) { [weak self] _ in
+            self?.onScreenChange?()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 // Not the frame of a full screen: out of it again, the window
                 // would look moved by hand. `noteArranged` sees to it then.
@@ -1154,10 +1170,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// go to, and the picture would not be the window's shape until an edge
     /// was nudged after all.
     func windowDidChangeBackingProperties(_ notification: Notification) {
+        onScreenChange?()
         requestResize(settle: !(window?.inLiveResize ?? false))
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
+        onScreenChange?()
         requestResize(settle: !(window?.inLiveResize ?? false))
     }
 
@@ -1253,10 +1271,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// PC's desktop goes with it. The PC still holds the application's window
     /// where it was, which is off the display now: `placeAgain` puts it back,
     /// once every window streamed knows, since each keeps clear of the others.
+    ///
+    /// Or it is another size, and this window's part of it, where that is
+    /// smaller, what is left of it.
     func displayMoved(to moved: RemoteDisplay) {
         let dx = CGFloat(moved.x - display.x), dy = CGFloat(moved.y - display.y)
         display = moved
         tile = tile.offsetBy(dx: dx, dy: dy)
+        let left = tile.intersection(AppDelegate.displayRect(moved))
+        if !left.isEmpty { tile = left }
         lastPlacement = lastPlacement?.offsetBy(dx: dx, dy: dy)
         // Where it was going is not on the display any more, and its answer
         // is not listened to.
@@ -2634,6 +2657,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // changed meanwhile -- the title bar hidden, the app's own limits --
         // is applied and the window snapped to what the host reached.
         requestResize(settle: true)
+        onScreenChange?()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {

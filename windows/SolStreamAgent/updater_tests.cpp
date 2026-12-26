@@ -6953,6 +6953,22 @@ void TestDisplayMode() {
     CHECK(ChooseRefresh({60, 120, 144}, 120) == 120);
     CHECK(ChooseRefresh({60, 144}, 120) == 144);
 
+    // The size: the smallest that covers what the Mac wants, or the largest.
+    const std::vector<DisplaySize> sizes = {{1920, 1080}, {2560, 1600}, {3024, 1964},
+                                            {3600, 2338}, {3840, 2160}, {5120, 2880}};
+    const auto is = [](DisplaySize size, unsigned width, unsigned height) {
+        return size.width == width && size.height == height;
+    };
+    CHECK(is(ChooseSize(sizes, {3000, 1900}), 3024, 1964));
+    CHECK(is(ChooseSize(sizes, {3840, 2160}), 3840, 2160));
+    CHECK(is(ChooseSize(sizes, {4096, 2304}), 3600, 2338));
+    CHECK(is(ChooseSize({}, {1920, 1080}), 0, 0));
+    // Under a stream, never less of either than it has.
+    CHECK(is(ChooseSize(sizes, {3840, 2160}, {3024, 1964}), 3840, 2160));
+    CHECK(is(ChooseSize(sizes, {4096, 2304}, {3840, 2160}), 3840, 2160));
+    CHECK(is(ChooseSize(sizes, {3840, 2338}, {3600, 2338}), 3600, 2338));
+    CHECK(is(ChooseSize(sizes, {4000, 4000}, {4000, 100}), 0, 0));
+
     CHECK(BetterRefresh(60, 120, target));
     CHECK(!BetterRefresh(120, 60, target));
     CHECK(BetterRefresh(60, 30, target));
