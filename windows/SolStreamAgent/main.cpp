@@ -113,6 +113,7 @@
 #include "media/capture.h"
 #include "media/channel.h"
 #include "media/session.h"
+#include "media/input.h"
 #endif
 #include "vdd.h"
 #include "app_ids.h"
@@ -4675,6 +4676,9 @@ void WaitForWatcher(HWND window) {
         (unsigned long long) IdFromWindow(window));
 }
 
+extern const char* const kBlockedUnknown;
+std::string InputBlockedReason(std::string& app);
+
 /// Put a locked window back if anything moved or resized it, and everything
 /// else that has to notice the desktop changing. Runs for the life of the host.
 DWORD WINAPI WatcherProc(LPVOID) {
@@ -4682,6 +4686,7 @@ DWORD WINAPI WatcherProc(LPVOID) {
     ULONGLONG rescued_at = 0;
     bool looked = false;
     ULONGLONG looked_at = 0;
+    [[maybe_unused]] ULONGLONG released_at = 0;
     for (;;) {
         if (g_watcher_wake) {
             WaitForSingleObject(g_watcher_wake, interval);
@@ -4815,6 +4820,16 @@ DWORD WINAPI WatcherProc(LPVOID) {
         UpdateMouseFence(holding);
         UpdatePcInputWatch(holding);
         const ULONGLONG now = GetTickCount64();
+#ifdef SOLSTREAM_MEDIA
+        if (now - released_at >= 200 && solstream::media::AnyReleaseInDoubt()) {
+            released_at = now;
+            std::string app;
+            const std::string blocked = InputBlockedReason(app);
+            if (blocked != kBlockedUnknown) {
+                solstream::media::LookAtReleasesInDoubt(blocked.empty());
+            }
+        }
+#endif
         const bool said_changed = g_displays_said_changed.exchange(false);
         if (said_changed || now - rescued_at >= kRescueIntervalMs) {
             rescued_at = now;
@@ -7083,7 +7098,7 @@ DWORD IntegrityOf(HANDLE process) {
 
 /// What InputBlockedReason says when it cannot tell: no window in front for
 /// a moment, a process gone. The last answer stands.
-constexpr const char* kBlockedUnknown = "?";
+const char* const kBlockedUnknown = "?";
 
 /// Why the Mac's input cannot reach the PC now: "secureDesktop" -- a UAC
 /// prompt, Ctrl+Alt+Del or the lock screen has it -- "screenSaver", or

@@ -1131,8 +1131,10 @@ def test(host_exe, address, token, artifacts, target):
     check(wrong.get("ok") is False, "it refuses a wrong token")
     # Nobody without the token rolls the log away: it keeps two megabytes.
     for _ in range(200):
-        stranger.socket.sendall(b"x" * 20000 + b"\n")
+        # Its end only once it is refused: whole at once, it is a line like any.
+        stranger.socket.sendall(b"x" * 20000)
         answer = stranger.read()
+        stranger.socket.sendall(b"\n")
         if answer.get("type") != "error":
             raise Failed(f"a line too long is answered with {answer}")
     stranger.close()

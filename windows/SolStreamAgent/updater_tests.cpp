@@ -68,6 +68,7 @@
 #include "media/media_foundation.h"
 #include "media/overflow_gate.h"
 #include "media/receive_errors.h"
+#include "media/release_doubts.h"
 #include "media/silent_client.h"
 #include "media/smt.h"
 #include "media/video_codec.h"
@@ -7159,6 +7160,114 @@ void TestLeftDown() {
     }
 }
 
+/// A key let go of over a window that Windows keeps input from is let go of
+/// again once it is found down, and one that is held is not.
+void TestReleaseDoubts() {
+    using media::ReleaseDoubts;
+    using media::VirtualKeyOf;
+
+    const auto scan = [](WORD code, bool extended, bool up) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wScan = code;
+        input.ki.dwFlags = KEYEVENTF_SCANCODE | (extended ? KEYEVENTF_EXTENDEDKEY : 0)
+                         | (up ? KEYEVENTF_KEYUP : 0);
+        return input;
+    };
+    const auto mouse = [](DWORD flags, DWORD data) {
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = flags;
+        input.mi.mouseData = data;
+        return input;
+    };
+    bool up = false;
+    CHECK(VirtualKeyOf(scan(0x1D, false, true), &up) == VK_LCONTROL && up);
+    CHECK(VirtualKeyOf(scan(0x1D, true, false), &up) == VK_RCONTROL && !up);
+    CHECK(VirtualKeyOf(scan(0x36, false, true), &up) == VK_RSHIFT && up);
+    CHECK(VirtualKeyOf(mouse(MOUSEEVENTF_RIGHTUP, 0), &up) == VK_RBUTTON && up);
+    CHECK(VirtualKeyOf(mouse(MOUSEEVENTF_XDOWN, XBUTTON2), &up) == VK_XBUTTON2 && !up);
+    CHECK(VirtualKeyOf(mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 0), &up) == 0);
+    INPUT typed{};
+    typed.type = INPUT_KEYBOARD;
+    typed.ki.wScan = 0x1D;
+    typed.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+    CHECK(VirtualKeyOf(typed, &up) == 0);
+
+    // What Windows has down, and what it is sent.
+    std::set<int> down;
+    int sends = 0;
+    bool drops = false;
+    const auto is_down = [&](int key) { return down.count(key) != 0; };
+    const auto send = [&](const INPUT& input) {
+        ++sends;
+        bool lets_go = false;
+        const int key = VirtualKeyOf(input, &lets_go);
+        CHECK(lets_go);
+        if (!drops) { down.erase(key); }
+    };
+    const INPUT press = scan(0x1D, false, false), release = scan(0x1D, false, true);
+    ReleaseDoubts doubts;
+    const auto sent = [&](const INPUT& input) {
+        doubts.Sending(&input, 1);
+        doubts.Sent(&input, 1);
+    };
+
+    // Arrived: believed at the second look, with nothing sent.
+    sent(press);
+    CHECK(!doubts.Any());
+    sent(release);
+    CHECK(doubts.Any());
+    CHECK(doubts.Look(is_down, send) == 0 && doubts.Any());
+    CHECK(doubts.Look(is_down, send) == 0 && !doubts.Any());
+
+    // Dropped, over a window that input does not reach: every key looks up
+    // while it is in front. Let go of again after that, and then believed.
+    sent(release);
+    CHECK(doubts.Look(is_down, send) == 0);
+    doubts.OutOfReach();
+    doubts.OutOfReach();
+    CHECK(doubts.Any());
+    down = {VK_LCONTROL};
+    CHECK(doubts.Look(is_down, send) == 1 && sends == 1 && down.empty());
+    CHECK(doubts.Look(is_down, send) == 0 && doubts.Any());
+    CHECK(doubts.Look(is_down, send) == 0 && !doubts.Any());
+
+    // Pressed again since: held, and left alone, from before it is sent.
+    down = {VK_LCONTROL};
+    sent(release);
+    doubts.OutOfReach();
+    doubts.Sending(&press, 1);
+    CHECK(!doubts.Any() && doubts.Look(is_down, send) == 0 && sends == 1);
+
+    // Held by a hand at the PC: left alone, and after such a window not
+    // fought over.
+    sends = 0;
+    sent(release);
+    CHECK(doubts.Look(is_down, send) == 0 && sends == 0 && !doubts.Any());
+    drops = true;
+    sent(release);
+    doubts.OutOfReach();
+    for (int i = 0; i < 20; ++i) { doubts.Look(is_down, send); }
+    CHECK(sends == ReleaseDoubts::kTries && !doubts.Any());
+
+    // Refused, and so owed elsewhere: only what was sent is in doubt.
+    doubts.Sending(&release, 1);
+    doubts.Sent(&release, 0);
+    CHECK(!doubts.Any());
+    // A key pressed and let go of over and over is one doubt, and one that
+    // ends pressed is none.
+    const INPUT chord[] = {press, release, press, release};
+    doubts.Sending(chord, 4);
+    doubts.Sent(chord, 4);
+    drops = false;
+    sends = 0;
+    doubts.OutOfReach();
+    CHECK(doubts.Look(is_down, send) == 1 && sends == 1);
+    doubts.Sent(chord, 3);
+    CHECK(!doubts.Any());
+}
+
 /// A window that takes the keyboard is said once it has kept it, taken back at
 /// once, and said again to a Mac that has just connected.
 void TestKeyboardHolder() {
@@ -7594,6 +7703,7 @@ int wmain(int argc, wchar_t** argv) {
     TestKeyboardHolder();
     TestHeldPlace();
     TestLeftDown();
+    TestReleaseDoubts();
     TestResampler();
     TestAudioTree();
     TestDownmix();
