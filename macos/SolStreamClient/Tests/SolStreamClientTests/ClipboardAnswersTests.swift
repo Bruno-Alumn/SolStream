@@ -266,6 +266,37 @@ final class ClipboardAnswersTests: XCTestCase {
         pc.copyPicture(q); pc.unreadable = true; sync(4)
         pc.copyPicture(Data([4, 5, 6])); pc.unreadable = false; pc.left = true; sync(4)
         XCTAssertEqual(board.data(forType: .png), Data([4, 5, 6, 0]))
+        // Nor can the next stream.
+        pc.copyPicture(q); pc.unreadable = true; sync(4)
+        open()
+        pc.copyPicture(Data([7, 8, 9])); pc.unreadable = false; pc.left = true; sync(4)
+        XCTAssertEqual(board.data(forType: .png), Data([7, 8, 9, 0]))
+    }
+
+    /// The same picture as sync is turned off and on: it was there before.
+    func testAPictureThatCannotBeReadStaysThereOnceSyncWasOff() {
+        pc.marks = true; pc.copy("words"); open()
+        pc.copyPicture(q); pc.unreadable = true; sync(4)
+        bridge.stop(); bridge.forgetHandledCopies(); bridge.start(resuming: true); sync(2)
+        pc.unreadable = false; pc.closeTheProgram(); sync(3)
+        XCTAssertEqual(macText, "words")
+    }
+
+    /// A picture on its way here as a password is copied here: it is older,
+    /// and is not asked for again if it does not come.
+    func testAPictureThatDidNotComeAtOnceDoesNotGoOverAPassword() {
+        for (closed, retried) in [(false, false), (true, false), (false, true), (true, true)] {
+            let which = "its program closed \(closed), asked for twice \(retried)"
+            pc = PC(); pc.marks = true; pc.copy("words"); open()
+            pc.copyPicture(q); pc.unreadable = true
+            sync(retried ? 4 : 1)
+            XCTAssertEqual(pc.pulls, retried ? 2 : 1, "precondition, \(which)")
+            mac("secret", pw: true)
+            pc.unreadable = false
+            if closed { pc.closeTheProgram() }
+            sync(4)
+            XCTAssertEqual(macText, "secret", which)
+        }
     }
 
     /// A picture that was never read, from before sync or since, is older than
@@ -292,42 +323,40 @@ final class ClipboardAnswersTests: XCTestCase {
     /// Sync is turned off and on while the PC is still being asked, or a
     /// picture is on its way there or here: what comes of it is not applied.
     func testAnAnswerFromBeforeSyncWasTurnedOffSaysNothing() {
-        for request in ["read", "picture there", "words there", "picture here"] {
+        for request in ["read", "picture there", "words there", "picture here", "picture here, nothing since"] {
             pc = PC(); pc.marks = true; pc.copy("words")
             var late: [() -> Void] = [], holds = false
-            func later(_ answer: @escaping () -> Void) { if holds { late.append(answer) } else { answer() } }
+            // The picture alone, not the answer that says there is one.
+            let here = request.hasPrefix("picture here")
+            func later(_ answer: @escaping () -> Void) { if holds, !here { late.append(answer) } else { answer() } }
             var host = pc.host
             let (read, write, readImage, writeImage) = (host.read, host.write, host.readImage, host.writeImage)
             host.read = { since, done in read(since) { answer in later { done(answer) } } }
             host.write = { text, done in write(text) { answer in later { done(answer) } } }
             host.writeImage = { png, done in writeImage(png) { answer in later { done(answer) } } }
-            host.readImage = { number, done in readImage(number) { png in later { done(png) } } }
+            host.readImage = { number, done in readImage(number) { png in if holds { late.append { done(png) } } else { done(png) } } }
             bridge?.stop()
             bridge = ClipboardBridge(host: host, pasteboard: board, settleTime: 0, polls: false) { true }
             bridge.start(resuming: false); sync(2)
             switch request {
             case "picture there": macPicture()
             case "words there": mac("mine")
-            case "picture here": pc.copyPicture(q)
+            case "picture here", "picture here, nothing since": pc.copyPicture(q)
             default: break
             }
-            if request == "picture here" {
-                // Asked for what is there first, and then for the picture.
-                bridge.syncNow(); drain(); holds = true; drain(); drain()
-            } else {
-                holds = true; bridge.syncNow(); drain()
-                XCTAssertEqual(late.count, 1, "precondition, \(request)")
-            }
+            holds = true; bridge.syncNow(); drain(); drain(); drain()
+            XCTAssertEqual(late.count, 1, "precondition, \(request)")
             bridge.stop(); bridge.forgetHandledCopies()
             if request.hasSuffix("there") { pc.copy("copied while it was off") }
-            mac("secret", pw: true)
+            let expected = request.hasSuffix("since") ? "words" : "secret"
+            if expected == "secret" { mac("secret", pw: true) }
             bridge.start(resuming: true)
             holds = false
             late.forEach { $0() }
             sync(3)
-            XCTAssertEqual(macText, "secret", request)
+            XCTAssertEqual(macText, expected, request)
             pc.closeTheProgram(); sync(3)
-            XCTAssertEqual(macText, "secret", "\(request), and the program was closed")
+            XCTAssertEqual(macText, expected, "\(request), and the program was closed")
         }
     }
 

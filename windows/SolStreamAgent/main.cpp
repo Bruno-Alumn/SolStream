@@ -6317,11 +6317,8 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // No text field means "what have you got"; a seq that matches what the
         // Mac already has means it need not ask for the contents.
         long long since = -1;
-        if (FieldNumber(line, "seq", since) && since >= 0
-            && static_cast<DWORD>(since) == solstream::ClipboardSequence()) {
-            return solstream::ClipboardUnchangedJson();
-        }
-        return solstream::ClipboardGetJson(since);
+        FieldNumber(line, "seq", since);
+        return solstream::ClipboardAnswerJson(since);
     }
 
     // Pictures and files in chunks; see transfer.h.

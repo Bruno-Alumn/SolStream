@@ -796,6 +796,12 @@ final class ClipboardBridge {
         // A copy made here while the answer is on its way is newer than
         // anything the answer can say.
         let changeCountAsked = pasteboard.changeCount
+        // A picture that did not come is asked for again, but not once there
+        // is something newer here: that kept its number from the host, which
+        // then could not say that it was the same.
+        if lastRemoteSequence == nil, !adoptsRemoteBaseline, let over = pictureIsOver, over != changeCountAsked {
+            lastRemoteSequence = retriedImageSequence
+        }
         let isFirst = lastRemoteSequence == nil
         askHost { [weak self, starts] remote, hadPicture in
             DispatchQueue.main.async {

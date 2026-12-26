@@ -539,15 +539,24 @@ std::string ClipboardSetJson(const std::string& text, const std::string& html,
          + std::to_string(ClipboardSequence()) + "}";
 }
 
-std::string ClipboardUnchangedJson() {
-    // Read before the number below: a copy made meanwhile is one to ask for.
-    ClipboardLookOnce();
+std::string ClipboardAnswerJson(long long since) {
+    const auto unchanged = [since] {
+        return since >= 0 && static_cast<DWORD>(since) == ClipboardSequence();
+    };
+    if (unchanged()) {
+        // This can wait for whoever has the clipboard open, to copy something
+        // perhaps. Said under its own number, that would never come.
+        ClipboardLookOnce();
+    }
+    if (!unchanged()) {
+        return ClipboardGetJson(since);
+    }
     {
         std::lock_guard<std::mutex> guard(g_look_mutex);
-        g_look.Same(ClipboardSequence(), GetClipboardOwner() != nullptr, GetTickCount64());
+        g_look.Same(static_cast<DWORD>(since), GetClipboardOwner() != nullptr, GetTickCount64());
     }
     return "{\"type\":\"clipboard\",\"ok\":true,\"unchanged\":true,\"seq\":"
-         + std::to_string(ClipboardSequence()) + "}";
+         + std::to_string(since) + "}";
 }
 
 }  // namespace solstream

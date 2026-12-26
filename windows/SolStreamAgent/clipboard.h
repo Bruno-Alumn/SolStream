@@ -162,7 +162,8 @@ void SetClipboardMark(const std::string& mark);
 /// says. The caller must have the clipboard open.
 std::string ClipboardMarkField();
 
-/// The reply to a `clipboard` whose sequence number is still the current one.
-std::string ClipboardUnchangedJson();
+/// The reply to a `clipboard` that asks what is there, from a Mac that knows
+/// what was at `since`: that nothing changed, or what is there now.
+std::string ClipboardAnswerJson(long long since);
 
 }  // namespace solstream

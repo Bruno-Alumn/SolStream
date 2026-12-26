@@ -529,8 +529,9 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     if (offset == 0) {
         g_incoming.clear();
         g_incoming_total = total;
-        ClipboardLookOnce();
+        // The number first: what is copied during the look is newer.
         g_incoming_over = GetClipboardSequenceNumber();
+        ClipboardLookOnce();
     }
     std::vector<unsigned char> chunk;
     // The same total throughout: a smaller one part way would finish early

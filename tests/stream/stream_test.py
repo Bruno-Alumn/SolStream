@@ -757,11 +757,11 @@ def web_app(control):
                            capture_output=True, check=False)
 
 
-def copy_here(text, kind=13):
+def copy_here(text, kind=13, holding=lambda: None):
     """Put text on the clipboard as a program on the PC does, or with none, empty it.
 
     `kind` is the format it is put there as: CF_UNICODETEXT, or the name of one.
-    Bytes go there as they are."""
+    Bytes go there as they are. `holding` is done with the clipboard open."""
     user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
     kernel.GlobalAlloc.restype = kernel.GlobalLock.restype = ctypes.c_void_p
     kernel.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
@@ -781,6 +781,7 @@ def copy_here(text, kind=13):
         time.sleep(0.02)
     else:
         raise AssertionError("another program holds the clipboard")
+    holding()
     user.EmptyClipboard()
     copied = text is None or user.SetClipboardData(kind, memory)
     user.CloseClipboard()
@@ -860,6 +861,18 @@ def closed_or_hung(control):
         check(look(number).get("unchanged") is True, "what the Mac has is not sent again")
         program.tell("close")
         check(look(number).get("left") is True, "and is known for it once its program is closed")
+    with Copier() as program:
+        program.tell("promise not looked at either")
+        number = ctypes.windll.user32.GetClipboardSequenceNumber()
+
+        def asked_meanwhile():
+            control.send({"cmd": "clipboard", "seq": number})
+            time.sleep(0.1)
+        copy_here(words, holding=asked_meanwhile)
+        answer = control.read()
+        while answer.get("type") != "clipboard":
+            answer = control.read()
+        check(answer.get("text") == words, "what is copied while the host waits to look is given")
 
 
 class DevMode(ctypes.Structure):
