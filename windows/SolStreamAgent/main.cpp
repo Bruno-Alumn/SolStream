@@ -1050,6 +1050,19 @@ HMONITOR MonitorFromDeviceName(const std::wstring& device_name) {
     return search.found;
 }
 
+/// Whether all of `rect` is on the display being captured, as that is now.
+/// True when there is no telling.
+bool IsOnCaptureDisplay(const RECT& rect) {
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    const HMONITOR monitor = MonitorFromDeviceName(CaptureDisplay());
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+        return true;
+    }
+    return rect.left >= info.rcMonitor.left && rect.top >= info.rcMonitor.top
+        && rect.right <= info.rcMonitor.right && rect.bottom <= info.rcMonitor.bottom;
+}
+
 /// ForceForeground's requests, and the one thread that asks for them, so that
 /// a hung app holds one thread rather than one per click, and a request it
 /// finishes late puts the newest window in front; see foreground.h.
@@ -4502,7 +4515,6 @@ void RetryOwedRestoresIfDue();
 /// app put it, for the Mac to follow and ask for a size.
 constexpr ULONGLONG kFullScreenHoldMs = 3000;
 
-/// Tell the Mac when the window in slot `i` goes full screen or comes out of it.
 /// Whether one of the streamed windows looks like an app in full screen now,
 /// however it came to: also one that started out that way, or went before the
 /// Mac connected, which WatchFullScreen has nothing to say about. An app drawn
@@ -4529,6 +4541,7 @@ bool StreamedAppIsFullScreen() {
     return false;
 }
 
+/// Tell the Mac when the window in slot `i` goes full screen or comes out of it.
 /// True while the window is to be left where the app put it, for the Mac to
 /// follow. Nothing here messages the window, so a hung application cannot hold
 /// the watcher.
@@ -6597,11 +6610,14 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // One held somewhere already stays held there. The Mac is told it was
         // not moved, and goes on showing that part of the display: moved later
         // by the watcher, it was cut off there until the Mac placed it again.
+        // Not where the display has moved away from under it, though, as when
+        // a monitor beside it is turned off: nothing would be shown at all.
         const bool answers = AnswersWithin(window, kCommandAnswerMs);
+        const bool stays = was_held && IsOnCaptureDisplay(held);
         EnterCriticalSection(&g_lock_cs);
         if (g_locks[slot].window == window) {
-            g_locks[slot].place_owed = !answers && !fixed_size && !was_held;
-            if (!answers && !fixed_size && was_held) {
+            g_locks[slot].place_owed = !answers && !fixed_size && !stays;
+            if (!answers && !fixed_size && stays) {
                 g_locks[slot].desired = held;
             }
         }

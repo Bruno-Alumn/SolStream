@@ -740,7 +740,7 @@ final class ClipboardBridgeTests: XCTestCase {
         copy(png(), as: .png)
         bridge.syncNow()
         for sent in 1...2 {
-            waitUntil("the picture went \(sent)") { self.bridge.syncNow(); return self.fake.imageWrites.count == sent }
+            waitUntil("the picture went \(sent)") { self.syncNowWithNothingNewer(); return self.fake.imageWrites.count == sent }
             fake.answerImageWrite(sequence: nil)
             settle()
         }
@@ -1750,7 +1750,7 @@ final class ClipboardBridgeTests: XCTestCase {
         settle()
         copyOnTheMac("made while away")
         for _ in 0..<2 {
-            bridge.syncNow()
+            syncNowWithNothingNewer()
             fake.answerWrite(sequence: nil)
             settle()
         }
@@ -1794,7 +1794,7 @@ final class ClipboardBridgeTests: XCTestCase {
     private func refuseTwice(_ text: String) {
         copyOnTheMac(text)
         for _ in 0..<2 {
-            bridge.syncNow()
+            syncNowWithNothingNewer()
             fake.answerWrite(sequence: nil)
             settle()
         }
@@ -1810,7 +1810,7 @@ final class ClipboardBridgeTests: XCTestCase {
             fake.writes = []
             copyOnTheMac(text)
             for _ in 0..<refusals {
-                bridge.syncNow()
+                syncNowWithNothingNewer()
                 fake.answerWrite(sequence: nil)
                 settle()
             }
@@ -1922,7 +1922,7 @@ final class ClipboardBridgeTests: XCTestCase {
         bridge.syncNow()
         fake.answerWrite(sequence: nil)
         settle()
-        bridge.syncNow()
+        syncNowWithNothingNewer()
         bridge.hostCameBack()
         fake.answerWrite(sequence: 5)
         settle()
@@ -1940,7 +1940,7 @@ final class ClipboardBridgeTests: XCTestCase {
         bridge.hostCameBack()
         fake.answerWrite(sequence: nil)
         settle()
-        bridge.syncNow()
+        syncNowWithNothingNewer()
         XCTAssertEqual(fake.writes.count, 4)
         fake.answerWrite(sequence: 9)
         settle()
@@ -1962,9 +1962,12 @@ final class ClipboardBridgeTests: XCTestCase {
         for files in [false, true] {
             bridgeToANamedPC()
             fake.writes = []
+            bridge.syncNow()
+            fake.answerRead(text: "", sequence: files ? 46 : 40)
+            settle()
             refuseTwice("refused \(files)")
             if files {
-                bridge.adopt(remoteSequence: 45)
+                bridge.adopt(remoteSequence: 47)
             } else {
                 bridge.syncNow()
                 fake.answerRead(text: "", sequence: 45)
@@ -1972,9 +1975,10 @@ final class ClipboardBridgeTests: XCTestCase {
             }
             nextBridge()
             bridge.syncNow()
-            XCTAssertEqual(fake.writes.count, 2, "files: \(files)")
             if fake.isWaiting { fake.answerRead(text: "", sequence: 45, unchanged: true) }
             settle()
+            XCTAssertEqual(fake.writes.count, 2, "files: \(files)")
+            XCTAssertFalse(fake.isWaiting)
             bridge.stop()
         }
     }

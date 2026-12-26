@@ -2304,7 +2304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.reconnectTrouble.cameBack()
             // Whatever it answered, or did not, before: this may be another day.
             self.growthAsked = nil
-            self.growingCanvas = false
+            self.canvasChange = nil
             // At an address it moved to, how to wake it there is not known.
             if let there = self.streamHost, WakeOnLAN.targets(for: there).isEmpty {
                 WakeOnLAN.learn(from: agent, host: there)
@@ -2893,7 +2893,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// get no larger is not asked about at every move.
     private var growthAsked: (display: RemoteDisplay, size: CGSize)?
     /// The PC has been asked, and is not done.
-    private(set) var growingCanvas = false
+    private(set) var canvasChange: CanvasChange?
+    enum CanvasChange: Equatable {
+        /// What its display would become, with the picture up: whatever
+        /// happens to the stream meanwhile is dealt with as ever, and the
+        /// question, which has a number, is dropped for it.
+        case asking(Int)
+        /// It is changing its display, with the picture down.
+        case making
+    }
+    private var questionsAsked = 0
     /// A window moved meanwhile.
     private var growthAgain = false
     /// The sizes the display has had in this stream, or was asked to have.
@@ -2928,7 +2937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// moved to, and have it made that where it is worth it; see
     /// `CanvasGrowth`. The picture goes on until that is known.
     private func growCanvas() {
-        guard !growingCanvas else {
+        guard canvasChange == nil else {
             growthAgain = true
             return
         }
@@ -2942,15 +2951,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let growthAsked, growthAsked == (display, size) { return }
         guard mayChangeCanvas else { return screensChanged() }
         growthAsked = (display, size)
-        growingCanvas = true
+        questionsAsked += 1
+        let asking = CanvasChange.asking(questionsAsked)
+        canvasChange = asking
         agent.lookAtCanvas(display: display.name, width: Int(size.width),
                            height: Int(size.height)) { [weak self, weak agent] look in
             DispatchQueue.main.async {
-                guard let self, let agent, self.agent === agent, self.growingCanvas else { return }
-                self.growingCanvas = false
+                guard let self, let agent, self.agent === agent, self.canvasChange == asking else { return }
+                self.canvasChange = nil
                 let again = self.growthAgain
                 self.growthAgain = false
-                defer { if again, !self.growingCanvas { self.screensChanged() } }
+                defer { if again, self.canvasChange == nil { self.screensChanged() } }
                 guard let look else { return }
                 guard !look.isFullScreen else {
                     // Asked again when a window next changes screen.
@@ -2981,8 +2992,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                  + "\(Int(size.width))x\(Int(size.height)) instead of \(display.width)x\(display.height)")
         let status = (title: "Adjusting the picture…",
                       detail: "Restarting it at the new size from \(streamHost.map(pcLabel) ?? "the PC")")
-        canvasesHad += [CanvasGrowth.size(of: display), size]
-        growingCanvas = true
+        canvasesHad.append(CanvasGrowth.size(of: display))
+        canvasChange = .making
         pictureLive = false
         stayAwake.pictureLost()
         stopSession()
@@ -2993,10 +3004,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Whatever it answered, or did not: the list says what it is now.
             agent?.refreshDisplays { _ in
                 DispatchQueue.main.async {
-                    guard let self, let agent, self.agent === agent, self.growingCanvas else { return }
-                    self.growingCanvas = false
-                    // With the connection gone, coming back opens the stream.
+                    guard let self, let agent, self.agent === agent, self.canvasChange == .making else { return }
+                    self.canvasChange = nil
+                    // With the connection gone, coming back opens the stream,
+                    // and the size may be asked for again.
                     guard agent.isConnected, let host = self.streamHost else { return }
+                    self.canvasesHad.append(size)
                     self.mediaRecoveryAttempts = 0
                     self.recoverMedia(host: host, agent: agent, status: status)
                 }
@@ -3048,7 +3061,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // moved.
         let host = streamHost ?? host
         // Nor while the PC changes its display: once it has, this is called.
-        guard !recoveringMedia, !growingCanvas, !appWindows.isEmpty else { return }
+        guard !recoveringMedia, canvasChange != .making, !appWindows.isEmpty else { return }
+        // One that has only been asked about it is asked again when the
+        // picture is back.
+        if canvasChange != nil {
+            canvasChange = nil
+            growthAsked = nil
+            growthAgain = false
+        }
         followDisplay(in: agent.displays, place: true, resized: true)
         guard let display = streamDisplay,
               var request = mediaRequest, let config = streamConfig else { return }
@@ -3337,7 +3357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let request = mediaRequest, let config = streamConfig else { return }
         // A recovery in flight is opening a session with the old request, and
         // a second open would race it. Once it settles, this comes round again.
-        guard !recoveringMedia, !growingCanvas else {
+        guard !recoveringMedia, canvasChange != .making else {
             scheduleMediaRestart()
             return
         }
@@ -3712,7 +3732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// something can. With `target`, for that window in particular.
     private func addRefusal(for target: RemoteWindow?) -> String? {
         guard case .open = currentAddGate, let display = streamDisplay else {
-            return recoveringMedia
+            return recoveringMedia || canvasChange == .making
                 ? "The stream is restarting. Add the app once the picture is back."
                 : "The stream has ended, so nothing can be added to it."
         }
@@ -4612,7 +4632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         growthCheck = nil
         growthAsked = nil
         growthAgain = false
-        growingCanvas = false
+        canvasChange = nil
         canvasesHad = []
         hostNotes = HostNotes()
         clipboard?.stop()

@@ -59,11 +59,11 @@ final class ClipboardStoriesTests: XCTestCase {
         let e = expectation(description: "d"); DispatchQueue.main.async { e.fulfill() }
         wait(for: [e], timeout: 2)
     }
-    func open(_ pc: PC) {
+    func open(_ pc: PC, resuming: Bool = false) {
         bridge?.stop()
         bridge = ClipboardBridge(host: pc.host, pasteboard: board, settleTime: 0, polls: false) {
             [unowned self] in self.keyboard }
-        bridge!.start(resuming: false)
+        bridge!.start(resuming: resuming)
     }
     func sync(_ n: Int = 1) { for _ in 0..<n { bridge?.syncNow(); drain(); drain() } }
     func mac(_ t: String, html: String? = nil) {
@@ -171,5 +171,146 @@ final class ClipboardStoriesTests: XCTestCase {
         bridge?.hostCameBack(); sync(3)
         XCTAssertEqual(office.text, "X")
         XCTAssertEqual(macText, "X")
+    }
+
+    /// Sync turned on in Settings, and the same words copied again on the PC.
+    func testTheSameWordsCopiedAgainComeAfterSyncIsTurnedOn() {
+        mac("mac old"); office.copy("A"); keyboard = true
+        open(office, resuming: true); sync(2)
+        XCTAssertEqual(macText, "mac old", "precondition")
+        office.copy("A"); sync(3); office.copy("A"); sync(3)
+        XCTAssertEqual(macText, "A", "copied twice on the PC since sync came on, never came")
+    }
+
+    /// The same after a password was copied here between two streams.
+    func testTheSameWordsCopiedAgainComeAfterAPassword() {
+        office.copy("A"); keyboard = true
+        open(office); sync(2); bridge?.stop()
+        board.clearContents(); board.setString("pw", forType: .string)
+        board.setString("", forType: .init("org.nspasteboard.ConcealedType"))
+        office.copy("B")
+        open(office); sync(3)
+        XCTAssertEqual(macText, "pw", "precondition")
+        office.copy("B"); sync(3)
+        XCTAssertEqual(macText, "B")
+    }
+
+    /// Refused once, with its other try to come, and then something copied there.
+    func testACopyRefusedOnceDoesNotGoOverSomethingNewer() {
+        office.copy("old"); keyboard = true
+        open(office); sync(2)
+        office.refuses = true; mac("X"); sync(1)
+        XCTAssertEqual(office.writes.count, 1, "precondition")
+        keyboard = false
+        office.copy("Z"); office.refuses = false
+        bridge?.hostCameBack()
+        keyboard = true; sync(3)
+        XCTAssertEqual(office.text, "Z", "a refused copy went over a newer one")
+    }
+
+    /// The same, with its stream closed and opened between.
+    func testACopyRefusedOnceDoesNotGoOverSomethingNewerAtTheNextStream() {
+        office.copy("old"); keyboard = true
+        open(office); sync(2)
+        office.refuses = true; mac("X"); sync(1)
+        XCTAssertEqual(office.writes.count, 1, "precondition")
+        bridge?.stop(); office.refuses = false; office.copy("Z")
+        open(office); sync(3)
+        XCTAssertEqual(office.text, "Z")
+    }
+
+    /// The PC came back without the keyboard here, and then another app was opened.
+    func testACopyMissedDoesNotGoOverSomethingNewerAfterSwitchApp() {
+        office.copy("old"); keyboard = true
+        open(office); sync(2)
+        office.refuses = true; mac("X"); sync(3)
+        keyboard = false; office.refuses = false; office.copy("Z")
+        bridge?.hostCameBack(); sync(1)
+        open(office); keyboard = true; sync(3)
+        XCTAssertEqual(office.text, "Z")
+    }
+
+    /// A host that does not say whose its copy is has an earlier one of this Mac's.
+    func testTheMacsEarlierCopyIsNotNewerThanTheOneRefused() {
+        office.marks = false
+        office.copy("old"); keyboard = true
+        open(office); sync(2)
+        mac("W"); sync(1); sync(2)
+        XCTAssertEqual(office.text, "W")
+        office.refuses = true; mac("X"); sync(3)
+        office.seq += 1 // moves with nothing copied
+        office.refuses = false
+        bridge?.hostCameBack(); sync(3)
+        XCTAssertEqual(macText, "X", "the Mac's own older copy came back over its newer one")
+        XCTAssertEqual(office.text, "X")
+    }
+
+    /// The same, before the PC was read again.
+    func testTheMacsEarlierCopyIsNotNewerBeforeThePCIsReadAgain() {
+        office.marks = false
+        office.copy("old"); keyboard = true
+        open(office); sync(2)
+        mac("W")
+        bridge?.syncNow(); drain()   // written; not read since
+        XCTAssertEqual(office.text, "W")
+        office.refuses = true; mac("X"); sync(3)
+        XCTAssertEqual(macText, "X", "already replaced before hostCameBack")
+        office.refuses = false
+        bridge?.hostCameBack(); sync(3)
+        XCTAssertEqual(macText, "X")
+        XCTAssertEqual(office.text, "X")
+    }
+
+    /// Back while the answer to the copy is still out, which is then a refusal.
+    func testACopyRefusedAsThePCComesBackDoesNotGoOverSomethingNewer() {
+        var pending: [(Int?) -> Void] = [], takes = false
+        let pc = office!
+        pc.copy("old")
+        var h = pc.host
+        h.write = { t, d in if takes { pc.take(t, .init(), d) } else { pending.append(d) } }
+        keyboard = true
+        bridge = ClipboardBridge(host: h, pasteboard: board, settleTime: 0, polls: false) { true }
+        bridge!.start(resuming: false); sync(2)
+        mac("X"); sync(1)
+        XCTAssertEqual(pending.count, 1, "precondition")
+        pc.copy("Z")
+        bridge!.hostCameBack()
+        takes = true
+        pending.removeFirst()(nil); drain(); drain()
+        sync(3)
+        XCTAssertEqual(pc.text, "Z", "a refused copy went over a newer one")
+    }
+
+    /// A picture of this Mac's, whose number moves as the PC's clipboard is
+    /// closed, on a host that does not say whose it is.
+    func testTheMacsPictureIsNotNewerThanTheCopyRefusedAfterIt() {
+        var seq = 100, held = "old", picture = false, refuses = false
+        let pc = ClipboardBridge.Host(
+            read: { since, done in
+                done(.init(text: since == seq || picture ? "" : held, sequence: seq, isUnchanged: since == seq,
+                           wasTruncated: false, isPrivate: false, hasImage: since != seq && picture))
+            },
+            write: { text, done in
+                guard !refuses else { return done(nil) }
+                held = text; picture = false; seq += 2; done(seq); seq += 1
+            },
+            readImage: { _, done in done(Data([1, 2, 3])) },
+            writeImage: { _, done in picture = true; seq += 2; done(seq); seq += 1 },
+            name: "old-host")
+        keyboard = true
+        bridge = ClipboardBridge(host: pc, pasteboard: board, settleTime: 0, polls: false) { true }
+        bridge!.start(resuming: false); sync(2)
+        let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
+                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        board.clearContents()
+        board.setData(image.representation(using: .png, properties: [:])!, forType: .png)
+        bridge?.syncNow(); drain()
+        XCTAssertTrue(picture, "precondition")
+        refuses = true; mac("X"); sync(3)
+        XCTAssertEqual(macText, "X", "its own picture came back over a newer copy")
+        refuses = false; bridge?.hostCameBack(); sync(3)
+        XCTAssertEqual(held, "X")
+        XCTAssertFalse(picture)
     }
 }

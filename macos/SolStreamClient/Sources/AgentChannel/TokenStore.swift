@@ -298,20 +298,26 @@ public enum TokenStore {
         forgotten.remove(token)
     }
 
-    /// Forget the pairing at `host` because the person said so.
+    /// Forget the pairing at `host` because the person said so, and where its
+    /// token is kept for no PC by name (see `retire`): that is this PC too, and
+    /// it stayed paired there.
     public static func forget(host: String) {
         lock.lock()
         let token = stored(host)
-        if let token {
-            forgotten.insert(token)
-            // As much of it as can still be read there.
-            if let damaged = try? Data(contentsOf: damagedURL),
-               damaged.range(of: Data(token.utf8)) != nil {
-                try? FileManager.default.removeItem(at: damagedURL)
-            }
+        if let token { forgotten.insert(token) }
+        // As much of it as can still be read there; with the damage not yet
+        // paired over, the address is all there is to know it by.
+        if let damaged = try? Data(contentsOf: damagedURL),
+           damaged.range(of: Data((token ?? "\"\(host)\"").utf8)) != nil {
+            try? FileManager.default.removeItem(at: damagedURL)
         }
+        let names = defaults.dictionary(forKey: namesKey) as? [String: String] ?? [:]
+        let others = loaded().filter { kept in
+            kept.value == token && !sameHost(kept.key, host)
+                && !names.keys.contains { sameHost($0, kept.key) }
+        }.map(\.key)
         lock.unlock()
-        remove(for: host)
+        ([host] + others).forEach { remove(for: $0) }
     }
 
     /// The token kept for `host` is no good. To forget one, see `forget`.

@@ -7,6 +7,7 @@ import XCTest
 /// another's address, and a token file that cannot be read.
 final class PairingChangesTests: XCTestCase {
     private var folder: URL!
+    private let namesBefore = TokenStore.namesDefaults
     private let old = "00112233445566778899aabbccddeeff"
     private let new = "ffeeddccbbaa99887766554433221100"
 
@@ -23,7 +24,7 @@ final class PairingChangesTests: XCTestCase {
     override func tearDown() {
         AgentConnection.clientIDDefaultsOverride = nil
         TokenStore.directoryOverride = nil
-        TokenStore.namesDefaults = .standard
+        TokenStore.namesDefaults = namesBefore
         try? FileManager.default.removeItem(at: folder)
     }
 
@@ -260,5 +261,33 @@ final class PairingChangesTests: XCTestCase {
         pair("192.0.2.10", "DESK", old)
         forget("192.0.2.10", "DESK")
         XCTAssertFalse(FileManager.default.fileExists(atPath: aside.path), "the token is still on the disk")
+    }
+
+    /// Another PC by its name refused its token, and so its other address was
+    /// not known to be its own any longer.
+    func testAPairingForgottenAfterANamesakeRefusedItIsForgottenEverywhere() {
+        pair("a.invalid", "PC", old)
+        pair("b.invalid", "PC", old)
+        pair("c.invalid", "PC", new)
+        TokenStore.retire(old, forPCNamed: "PC")
+        TokenStore.forget(host: "a.invalid")
+        XCTAssertFalse(TokenStore.hasToken(for: "a.invalid"))
+        XCTAssertFalse(TokenStore.hasToken(for: "b.invalid"), "still paired at its other address")
+        XCTAssertEqual(TokenStore.token(for: "c.invalid"), new)
+    }
+
+    /// Before it was paired again, there is no token to know its own by.
+    func testADamagedFileGoesWithAPCForgottenBeforeItIsPairedAgain() throws {
+        pair("a.invalid", "PC", old)
+        var data = try Data(contentsOf: TokenStore.fileURL)
+        data.append(0x2c)
+        try data.write(to: TokenStore.fileURL)
+        relaunch()
+        XCTAssertFalse(TokenStore.hasToken(for: "a.invalid"))
+        let damaged = folder.appendingPathComponent("pairing-tokens.damaged.json")
+        TokenStore.forget(host: "other.invalid")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: damaged.path), "it says nothing of that PC")
+        TokenStore.forget(host: "a.invalid")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: damaged.path), "its token is still on the disk")
     }
 }
