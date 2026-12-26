@@ -1278,6 +1278,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// Placing the raw tile instead would size the host window to the entire
     /// display while this one is smaller, and the mismatch is drawn as bars.
     func placeAndLock() {
+        lockIsDue = false
+        failedPlacements = 0
         syncGeometry { [weak self] in
             // `isClosing`, or a `place` still in flight when the user closes the
             // window comes back afterwards and locks a window that has already
@@ -1290,7 +1292,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             // SetWindowPos that blocks on the target's message pump, so on an
             // application still starting up the window is easy to close first.
             guard let self, !self.isClosing else { return }
-            self.agent.setResizeLock(windowID: self.remoteWindowID, true)
+            self.lockOnHost()
             if self.requestAgainForStrip {
                 // The card stays one round trip more: until the host window
                 // has grown by the strip, the picture is short of this window.
@@ -1305,6 +1307,51 @@ final class AppWindow: NSObject, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.firstPlacementLanded()
         }
+    }
+
+    /// The PC did not take hold of its window when asked: asked again once it
+    /// has placed it.
+    private var lockIsDue = false
+
+    private func lockOnHost() {
+        lockIsDue = false
+        agent.setResizeLock(windowID: remoteWindowID, true) { [weak self] locked in
+            DispatchQueue.main.async {
+                guard let self, !self.isClosing, !locked else { return }
+                self.lockIsDue = true
+                self.placeLater()
+            }
+        }
+    }
+
+    /// Placements in a row the PC did not carry out, and the one to come.
+    private var failedPlacements = 0
+    private var placementRetry: DispatchWorkItem?
+    /// How long after each of them the next is asked for, and so how many
+    /// there are. An app that shows its window and then loads for a while
+    /// answers nothing meanwhile, and Windows takes five seconds to call it
+    /// hung: until then each try holds up the PC's other answers for two.
+    static var placementRetryDelays: [TimeInterval] = [1, 2, 4, 8, 15, 30]
+
+    /// The PC did not move or hold its window, most often because the app was
+    /// not answering just then: a game loading, a heavy app starting. Asked
+    /// once, it stayed on the PC's own monitor, or loose on the virtual one,
+    /// and what was streamed was bare desktop until somebody resized the
+    /// window here. Not when the connection is what failed: coming back, it
+    /// has everything placed again.
+    private func placeLater() {
+        guard !isClosing, agent.isConnected, placementRetry == nil,
+              failedPlacements < Self.placementRetryDelays.count else { return }
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self, !self.isClosing else { return }
+            self.placementRetry = nil
+            self.requestResize(settle: !(self.window?.inLiveResize ?? false))
+        }
+        placementRetry = retry
+        Log.info("[window] the PC did not place its window; asking again")
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.placementRetryDelays[failedPlacements],
+                                      execute: retry)
+        failedPlacements += 1
     }
 
     /// Set once the first `place` has an answer, or has taken too long; see
@@ -1428,7 +1475,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 self.requestedInFlight = Self.inFlight(self.requestedInFlight, answered: requested)
                 // An answer about where the display was before it moved is
                 // about nothing now; `displayMoved` has asked again.
-                guard let placement, self.display == askedOn else { return }
+                guard let placement else { return self.placeLater() }
+                guard self.display == askedOn else { return }
+                if self.lockIsDue, !self.isClosing {
+                    self.lockOnHost()
+                } else {
+                    self.failedPlacements = 0
+                }
                 // After the rest, so the others work their room out from
                 // where this one ended up.
                 defer { self.onPlaced?() }

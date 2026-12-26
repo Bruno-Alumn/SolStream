@@ -2267,6 +2267,9 @@ struct WindowLock {
     /// A `place` is moving the window: the watcher leaves it alone until it
     /// is done, rather than moving it from a second thread at the same time.
     bool placing = false;
+    /// The last `place` was not carried out, the application not answering:
+    /// `desired` is where the Mac wants the window, not where it is.
+    bool place_owed = false;
     /// Which of kLockedStyleBits the lock removed, and so owes back.
     LONG_PTR removed_style = 0;
     /// Who owned this window when the agent first touched it.
@@ -4988,8 +4991,9 @@ bool LockWindow(HWND window) {
     // to it. A `place` has already said where it belongs; the watcher puts it
     // there on its next pass.
     const RECT& placed = g_locks[slot].desired;
+    // Nor where it is while a `place` it did not answer is still owed.
     const bool has_place = placed.right > placed.left && placed.bottom > placed.top;
-    if (!(was_zoomed && has_place)) {
+    if (!((was_zoomed || g_locks[slot].place_owed) && has_place)) {
         g_locks[slot].desired = ClientAreaInScreen(window);
     }
     g_locks[slot].removed_style |= removing;
@@ -6552,6 +6556,24 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
             }
         } done_placing{slot, window};
         const UINT dpi_before = GetDpiForWindow(window);
+        // An application still starting up, or a game loading, that does not
+        // answer is not moved. What was asked for stays the target, for the
+        // watcher once it answers: put down as where the window happened to be,
+        // the lock then held it there, on the PC's own monitor, with the bare
+        // virtual display streamed. A window that answers and will not move is
+        // another matter, below: holding it to that would be a fight.
+        const bool answers = AnswersWithin(window, kCommandAnswerMs);
+        EnterCriticalSection(&g_lock_cs);
+        if (g_locks[slot].window == window) {
+            g_locks[slot].place_owed = !answers && !fixed_size;
+        }
+        LeaveCriticalSection(&g_lock_cs);
+        if (!answers) {
+            Log("[place] window %llu is not answering; not moved yet",
+                (unsigned long long) IdFromWindow(window));
+            return "{\"type\":\"placed\",\"ok\":false,\"message\":\"this window is not "
+                   "answering; try again shortly\"}";
+        }
         bool ok = fixed_size
             ? MoveClientArea(window, (int) x, (int) y, &client)
             : PlaceClientArea(window, (int) x, (int) y, (int) w, (int) h, &client, &missed);

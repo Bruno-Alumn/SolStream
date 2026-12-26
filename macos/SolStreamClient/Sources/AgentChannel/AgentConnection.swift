@@ -3173,8 +3173,14 @@ public final class AgentConnection {
     /// the macOS window instead, which is the one they are actually looking at.
     /// `place` keeps working: the Mac asking for a size is what the lock exists to
     /// protect, not what it blocks.
-    public func setResizeLock(windowID: UInt64, _ on: Bool) {
-        send(["cmd": "lock", "id": windowID, "on": on ? 1 : 0]) { _ in }
+    /// - Parameter completion: whether the host did it. One whose window is not
+    ///   answering, or is still being given back, does not.
+    public func setResizeLock(windowID: UInt64, _ on: Bool, completion: ((Bool) -> Void)? = nil) {
+        send(["cmd": "lock", "id": windowID, "on": on ? 1 : 0]) { result in
+            guard let completion else { return }
+            guard case .success(let message) = result else { return completion(false) }
+            completion(message["ok"] as? Bool == true)
+        }
     }
 
     /// Ask the host to give this window the keyboard focus.

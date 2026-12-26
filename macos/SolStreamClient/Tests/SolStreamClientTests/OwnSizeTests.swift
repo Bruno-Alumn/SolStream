@@ -33,6 +33,88 @@ extension AppWindow {
     }
 }
 
+/// An app that does not answer the PC just as it is placed: a game loading, a
+/// heavy app starting.
+final class SlowToAnswerTests: XCTestCase {
+    private var delays: [TimeInterval] = []
+
+    override func setUp() {
+        super.setUp()
+        delays = AppWindow.placementRetryDelays
+        AppWindow.placementRetryDelays = [0.05, 0.05, 0.05, 0.05]
+    }
+
+    override func tearDown() {
+        AppWindow.placementRetryDelays = delays
+        super.tearDown()
+    }
+
+    /// What the PC was asked, in order, by a window placed on one that
+    /// answers `place` and `lock` as told, by how many of each came before.
+    private func asked(for seconds: TimeInterval, place: @escaping (Int) -> Bool,
+                       lock: @escaping (Int) -> Bool) throws -> [String] {
+        _ = NSApplication.shared
+        let gate = NSLock()
+        var seen: [String] = []
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 10)) {
+                let command = request["cmd"] as? String ?? ""
+                guard command == "place" || command == "lock" else {
+                    connection.send(#"{"type":"\#(command)","ok":true}"#)
+                    continue
+                }
+                gate.lock()
+                let before = seen.filter { $0 == command }.count
+                seen.append(command)
+                gate.unlock()
+                if command == "lock" {
+                    connection.send(#"{"type":"locked","ok":\#(lock(before)),"on":true}"#)
+                } else {
+                    connection.send(#"{"type":"placed","ok":\#(place(before)),"x":0,"y":0,"w":800,"h":600}"#)
+                }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.connect()
+        func spin(until ready: () -> Bool, _ seconds: TimeInterval) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        spin(until: { agent.isConnected }, 5)
+        XCTAssertTrue(agent.isConnected)
+        let window = AppWindow.unshown(agent: agent)
+        window.placeAndLock()
+        spin(until: { false }, seconds)
+        gate.lock()
+        defer { gate.unlock() }
+        return seen
+    }
+
+    /// It stayed on the PC's monitor, and bare desktop was streamed.
+    func testAWindowThatDidNotAnswerIsPlacedAndHeldOnceItDoes() throws {
+        let seen = try asked(for: 0.9, place: { $0 >= 2 }, lock: { $0 >= 1 })
+        XCTAssertEqual(seen, ["place", "lock", "place", "place", "lock"])
+    }
+
+    /// Placed by the time it is asked, but not when it was to be held.
+    func testAWindowThatWasNotHeldIsHeldLater() throws {
+        let seen = try asked(for: 0.9, place: { _ in true }, lock: { $0 >= 1 })
+        XCTAssertEqual(seen, ["place", "lock", "place", "lock"])
+    }
+
+    /// One that never does is not asked for ever.
+    func testAWindowThatNeverAnswersIsLeftInTheEnd() throws {
+        let places = try asked(for: 0.9, place: { _ in false }, lock: { _ in false })
+        XCTAssertEqual(places.filter { $0 == "place" }.count, 5)
+        let locks = try asked(for: 0.9, place: { _ in true }, lock: { _ in false })
+        XCTAssertEqual(locks.filter { $0 == "lock" }.count, 5)
+    }
+}
+
 /// An app with a fixed size that gives its window another: "Show details",
 /// a sign-in window that becomes the main one.
 final class OwnSizeTests: XCTestCase {
