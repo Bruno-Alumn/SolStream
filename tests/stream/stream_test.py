@@ -1140,7 +1140,7 @@ def held_through_silence(stream, log):
     The host keeps it for six seconds, then lets go, and says so once it hears
     the Mac again; after a gap of between five and six, on hearing it.
     """
-    w = 0x57
+    w, e = 0x57, 0x45
 
     def released():
         # tkinter's 2 is a key pressed and 3 one let go of.
@@ -1156,6 +1156,9 @@ def held_through_silence(stream, log):
     for gap, held_until in ((8, 5), (5.4, 5.2)):
         before = stream.lettings_go
         stream.input(8, struct.pack(">HBB", 0x11, 1, 0))
+        if gap > 7:
+            # And the key where R is, held for the E it is on the Mac.
+            stream.input(8, struct.pack(">HBB", 0x13, 1, 0) + "e".encode("utf-16-be"))
         stream.settle("W was never acknowledged")
         time.sleep(0.2)
         silence(held_until)
@@ -1181,6 +1184,19 @@ def held_through_silence(stream, log):
             stream.run(lambda: len(shortcut()) >= 4, 3, f"Ctrl-C never came whole: {shortcut()}")
             check(shortcut() == [("2", "17"), ("2", "67"), ("3", "17"), ("3", "67")],
                   "a shortcut pressed in the silence is one")
+            # That key again, for a Mac that cannot say what it types by now:
+            # R, and its release is not of the E there was.
+            for down in (1, 0):
+                stream.input(8, struct.pack(">HBB", 0x13, down, 0))
+            stream.settle("R was never acknowledged")
+
+            def pressed_again():
+                return [tuple(line.split()[:2]) for line in
+                        log.read_text(encoding="utf-8").splitlines()[seen:]
+                        if line.split()[1:2] in ([str(e)], ["82"])]
+            stream.run(lambda: len(pressed_again()) >= 2, 3, f"R never came whole: {pressed_again()}")
+            check(pressed_again() == [("2", "82"), ("3", "82")],
+                  "a key let go of in the silence is another one after it")
     # Known to be up: a release of its own changes nothing.
     stream.input(8, struct.pack(">HBB", 0x11, 0, 0))
     stream.settle("W's release was never acknowledged")

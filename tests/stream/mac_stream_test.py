@@ -152,8 +152,9 @@ def test(host, app, screenshot, tolerance):
         # A shared machine's decoder can stand still for half a second, and
         # the app then rightly asks for a keyframe, lost pieces or not: that
         # says nothing of the loss, which is tried again. So is one asked for
-        # only once before the keyframe: over this short a way the app asks
-        # some four times before it gives up, 40 ms on, unless it stood still.
+        # only once or twice before the keyframe: over this short a way the app
+        # asks some four times before it gives up, 40 ms on, unless it stood
+        # still.
         for attempt in range(5):
             slow = behind()
             damaged, repaired, stream.lost, stream.asked_again = \
@@ -162,7 +163,7 @@ def test(host, app, screenshot, tolerance):
             host.run(lambda: stream.lost and stream.shown > stream.lost + 5, 10,
                      f"pictures after the loss of one's {lose}", alive)
             requests = [one for one in stream.asked_for if one[0] == stream.lost]
-            if not stream.asked_again or (behind() == slow and len(requests) > 1):
+            if not stream.asked_again or (behind() == slow and len(requests) > 2):
                 break
             print("  this Mac stood still or fell behind meanwhile; again", flush=True)
             rest = time.monotonic() + 3

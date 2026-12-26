@@ -668,6 +668,9 @@ public final class InputCapture {
                 guard let self else { return }
                 self.sensitivity = CGFloat(Self.gamingSensitivity)
                 self.readMouseSettings()
+                // From here on the keys go past the input method: a word half
+                // made is typed before them.
+                if self.mode == .gaming { self.settleComposition(under: self.modifierFlagsNow()) }
                 // Desktop gives the mouse back; following switched on in a
                 // menu does too. Asked of the pointer as it is, which is over
                 // whatever control changed the setting, not the picture.
@@ -945,7 +948,10 @@ public final class InputCapture {
             // itself. Sent by position, the PC would have composed with the
             // accent at that place on its own layout -- or typed a quote.
             if swallowedDeadKeys.contains(event.keyCode) {
-                if event.isARepeat { return true }
+                if event.isARepeat {
+                    repeatDeadKey(event)
+                    return true
+                }
                 swallowedDeadKeys.remove(event.keyCode)
                 // A press anew is one of its own: under ⌘ macOS may never
                 // deliver the release, and it would be swallowed too.
@@ -992,7 +998,9 @@ public final class InputCapture {
                 // A dead key after another types the first one's accent, and
                 // its own waits, if the layout has it so.
                 accentWaits = accentWaited && isDead && left?.accentWaits ?? true
-                accentState = left?.state ?? 0
+                // Held, one that went to the PC goes on composing here.
+                accentState = held != nil && followsDeadKey
+                    ? pressAfter(event, accentState)?.state ?? 0 : left?.state ?? 0
                 if accentWaited, held == nil, event.keyCode == 0x33,
                    event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
                     keysSentAsText.insert(event.keyCode)
@@ -1009,7 +1017,8 @@ public final class InputCapture {
             // except the key after a dead key, see `followsDeadKey`.
             let afterDeadKey = followsDeadKey && !fromProgram
             if event.type == .keyDown {
-                followsDeadKey = isDead && !accentWaits && !accentWaited
+                // Its repeats leave an accent on the next key as it does.
+                followsDeadKey = (isDead && !accentWaits && !accentWaited) || (followsDeadKey && held != nil)
             }
             var keyCode = event.keyCode
             // Space typed while ⌥ is still down from the dead key before it:
@@ -1063,6 +1072,12 @@ public final class InputCapture {
                 if held != nil {
                     character = keyCharacters[event.keyCode]
                     letter = keyLetters[event.keyCode]
+                    // What it types by now: ´ and then E held is "éee".
+                    if character != nil, !afterDeadKey,
+                       event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
+                        character = Self.characterToSend(characters: characters, flags: event.modifierFlags,
+                                                         isOptionLetter: { _ in false }) ?? character
+                    }
                 } else if typesMacCharacters {
                     // By position, an accent no ASCII has would be Alt+Space,
                     // which opens the window's own menu on the PC.
@@ -1159,6 +1174,11 @@ public final class InputCapture {
             // Put back after text that was typed without it, by another
             // modifier: there may be nothing under it before it comes up.
             if !isOptions, !hadOption { maskAltTap() }
+            // ⌘ may have been let go of on the PC before, for text typed
+            // meanwhile, and a key let go of since was not said to be.
+            if event.keyCode == 0x37 || event.keyCode == 0x36, !flags.contains(.command) {
+                releaseChordKeys()
+            }
             // Never swallowed: AppKit tracks modifier state from these, and a
             // window that stops seeing them is one that thinks ⌘ is still down
             // long after it was let go.
@@ -1213,8 +1233,26 @@ public final class InputCapture {
         characters?.count == 1 && characters?.utf8.allSatisfy { $0 < 0x80 } == false
     }
 
+    /// A dead key held down that waits here: from the second on it types the
+    /// accent before it, and one may be left waiting.
+    private func repeatDeadKey(_ event: NSEvent) {
+        guard typesMacCharacters, event.modifierFlags.isDisjoint(with: [.command, .control]) else { return }
+        let left = pressAfter(event, accentWaits ? accentState : 0)
+        accentWaits = left?.accentWaits ?? (event.characters ?? "").isEmpty
+        accentState = left?.state ?? 0
+        guard let typed = event.characters, !typed.isEmpty else { return }
+        sendText(typed)
+        if event.modifierFlags.contains(.option) {
+            syncModifiers(to: event.modifierFlags)
+            maskAltTap()
+        }
+    }
+
     /// What a key types with no dead key before it.
     private func withoutAccent(_ event: NSEvent) -> String? {
+        // A program's own, where its key would have typed the accent as well.
+        if let typed = event.characters, typed == event.charactersIgnoringModifiers,
+           pressAfter(event, accentState)?.types != typed { return typed }
         if let alone = pressAlone(event) { return alone.types }
         let plain = event.charactersIgnoringModifiers
         // Shift is in it already, and Caps Lock is not.

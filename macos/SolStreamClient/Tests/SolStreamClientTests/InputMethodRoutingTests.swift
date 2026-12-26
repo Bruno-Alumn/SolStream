@@ -108,6 +108,17 @@ final class InputMethodRoutingTests: XCTestCase {
         XCTAssertEqual(rig.toPC.map(\.pressed), [true, false])
     }
 
+    /// ⌃⌘G in the middle of a word: in gaming mode the keys go past the input
+    /// method, and what was composed was typed after them, or never.
+    func testGoingToGamingModeTypesTheWordFirst() {
+        let rig = Rig()
+        rig.compose()
+        InputCapture.pointerMode = .gaming
+        XCTAssertEqual(rig.sent, ["text"])
+        rig.press(kKey, "k")
+        XCTAssertEqual(rig.sent, ["text", "+4b", "-4b"])
+    }
+
     func testATypingKeyAndItsReleaseGoToTheInputMethod() {
         let rig = Rig()
         rig.press(kKey, "k")
