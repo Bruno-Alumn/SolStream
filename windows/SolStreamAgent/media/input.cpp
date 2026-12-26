@@ -1,4 +1,7 @@
 #include "input.h"
+
+#include "../integrity.h"
+#include "release_doubts.h"
 #include "keys.h"
 #include "pointer_math.h"
 #include "log.h"
@@ -15,6 +18,10 @@ namespace {
 static_assert(kInputButton == 3 && kInputKey == 6 && kInputKeyScan == 8,
               "HoldTarget in keys.cpp names the kinds by number");
 
+/// What was let go of and may still be down; see release_doubts.h. Outlives a
+/// session, whose last releases may be the ones that were dropped.
+ReleaseDoubts g_doubts;
+
 /// SendInput, with every event marked as the Mac's, so the host can tell it
 /// from the PC's own hand however that hand types or points: see follow.h.
 UINT SendTagged(UINT count, INPUT* inputs, int size) {
@@ -25,7 +32,13 @@ UINT SendTagged(UINT count, INPUT* inputs, int size) {
             inputs[i].ki.dwExtraInfo = kMacInputSignature;
         }
     }
-    return SendInput(count, inputs, size);
+    if (!g_doubts.Sending(inputs, count)) {
+        return SendInput(count, inputs, size);
+    }
+    const Reach before = ReachOfFront();
+    const UINT sent = SendInput(count, inputs, size);
+    g_doubts.Sent(inputs, count, sent, before, ReachOfFront());
+    return sent;
 }
 
 int16_t ReadBE16s(const unsigned char* p) {
@@ -456,6 +469,18 @@ void InputInjector::Reset() {
     // the PC since the last one.
     capsLock_ = CapsLockBelief{};
     for (uint32_t& key : charKeys_) { key = 0; }
+}
+
+bool AnyReleaseInDoubt() { return g_doubts.Any(); }
+
+void LookAtReleasesInDoubt(const std::function<bool()>& reaches) {
+    const int again = g_doubts.Look(
+        [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; },
+        // Not SendTagged: the lock is held.
+        [](INPUT up) { SendInput(1, &up, sizeof(INPUT)); }, reaches);
+    if (again > 0) {
+        Log("[input] let go of %d key(s) or button(s) again that Windows had kept down", again);
+    }
 }
 
 int InputInjector::CharSlot(uint16_t code) {

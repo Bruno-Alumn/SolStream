@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "follow.h"
 
@@ -43,6 +44,30 @@ inline std::string ListenAddress(bool installed, bool bind_given, const std::str
 /// for this one's window (20 s, main.cpp), or that press did nothing.
 inline int PortPatience(bool after_crash, bool start_hidden) {
     return after_crash ? 150 : start_hidden ? 15 : 0;
+}
+
+/// What a host started with `arguments` is started with again after an
+/// installer closed it: the same, into the tray, and with nothing said of a
+/// crash that is long over.
+inline std::wstring RestartArguments(const std::vector<std::wstring>& arguments) {
+    std::wstring line;
+    const auto add = [&line](const std::wstring& argument) {
+        const bool quoted = argument.find(L' ') != std::wstring::npos;
+        line += (line.empty() ? L"" : L" ") + (quoted ? L"\"" + argument + L"\"" : argument);
+    };
+    bool hidden = false;
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        if (arguments[i] == L"--after-crash") {
+            ++i;   // and the process it names
+            continue;
+        }
+        hidden = hidden || arguments[i] == L"--background";
+        add(arguments[i]);
+    }
+    if (!hidden) {
+        add(L"--background");
+    }
+    return line;
 }
 
 /// Whether the host answers a discovery question, given the address it

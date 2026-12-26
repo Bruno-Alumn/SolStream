@@ -77,6 +77,7 @@
 #include "foreground.h"
 #include "full_screen.h"
 #include "own_size.h"
+#include "held_place.h"
 #include "keyboard_holder.h"
 #include "left_down.h"
 #include "mouse_fence.h"
@@ -98,6 +99,7 @@
 #include "window_restore.h"
 #include "crash_report.h"
 #include "updater.h"
+#include "integrity.h"
 #include "util.h"
 #include "wire_fields.h"
 
@@ -112,6 +114,7 @@
 #include "media/capture.h"
 #include "media/channel.h"
 #include "media/session.h"
+#include "media/input.h"
 #endif
 #include "vdd.h"
 #include "app_ids.h"
@@ -313,29 +316,47 @@ thread_local std::string t_peer = "an unknown address";
 /// seconds, and the rest counted. Each one used to be written, and a loop of
 /// connects from anywhere on the network rolled the whole log away in
 /// seconds -- what the accept loop's own failure line was already limited for.
-void LogArrival(const char* fmt, ...) {
-    static std::mutex lock;
-    static solstream::LogBudget budget;
-    char line[512];
-    va_list args;
-    va_start(args, fmt);
-    const int written = std::vsnprintf(line, sizeof(line), fmt, args);
-    va_end(args);
-    if (written < 0) {
-        return;
-    }
-    unsigned missed = 0;
-    {
-        std::lock_guard<std::mutex> guard(lock);
-        if (!budget.Spend(GetTickCount64(), missed)) {
+struct LimitedLog {
+    const char* about;
+    std::mutex lock;
+    solstream::LogBudget budget;
+
+    void Write(const char* fmt, va_list args) {
+        char line[512];
+        if (std::vsnprintf(line, sizeof(line), fmt, args) < 0) {
             return;
         }
+        unsigned missed = 0;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (!budget.Spend(GetTickCount64(), missed)) {
+                return;
+            }
+        }
+        if (missed != 0) {
+            Log("[agent] %u lines about %s were left out before this one", missed, about);
+        }
+        Log("%s", line);
     }
-    if (missed != 0) {
-        Log("[agent] %u lines about connections arriving were left out before this one",
-            missed);
-    }
-    Log("%s", line);
+};
+
+void LogArrival(const char* fmt, ...) {
+    static LimitedLog log{"connections arriving", {}, {}};
+    va_list args;
+    va_start(args, fmt);
+    log.Write(fmt, args);
+    va_end(args);
+}
+
+/// The same for what a client is refused, which one that has proved nothing
+/// can bring about as fast as it can send. Counted apart, or it would leave
+/// out who arrived.
+void LogRefusal(const char* fmt, ...) {
+    static LimitedLog log{"refusals", {}, {}};
+    va_list args;
+    va_start(args, fmt);
+    log.Write(fmt, args);
+    va_end(args);
 }
 
 /// The local address a datagram to `peer` would leave from, or empty when
@@ -3558,10 +3579,12 @@ std::atomic<bool> g_displays_said_changed{false};
 
 /// What the displays were at the last look. Watcher thread only.
 solstream::LayoutWatch g_layout_watch;
+solstream::HdrWatch g_hdr_watch;
 
 /// Look at the displays once, and answer the questions they settle: whether
 /// the capture display has to be chosen again, whether the Mac has to be told
-/// they changed, and whether the display chosen is one nobody can see. Watcher
+/// they changed, and whether the display chosen is one nobody can see. And
+/// keep HDR off on the virtual display while a Mac is connected. Watcher
 /// thread only, which runs in every host, headless and session 0 included.
 void LookAtDisplays() {
     const std::vector<Display> displays = EnumerateDisplays();
@@ -3579,6 +3602,21 @@ void LookAtDisplays() {
         const bool told = PushFeature(solstream::kPushDisplaysChanged,
                                       "{\"type\":\"displaysChanged\"}");
         Log("[agent] the displays changed%s", told ? "; told the Mac" : "");
+    }
+    std::string hdr;
+    // Only then: with no Mac here it may be in use for something else, and
+    // whoever turned HDR on would see it go off again and again.
+    std::wstring ours;
+    if (g_clients_connected.load() > 0
+        && InterlockedCompareExchange(&g_push_authorised, 0, 0) != 0) {
+        ours = solstream::VirtualDisplayDevice();
+        if (ours != CaptureDisplay()) {
+            ours.clear();
+        }
+    }
+    solstream::KeepHdrOff(ours, g_hdr_watch, hdr);
+    if (!hdr.empty()) {
+        Log("[display] %s", hdr.c_str());
     }
     g_capture_visibility.invisible = WorkOutCaptureDisplayIsInvisible(
         displays, g_capture_visibility.capture, g_capture_visibility.rescue_to);
@@ -4649,6 +4687,8 @@ void WaitForWatcher(HWND window) {
         (unsigned long long) IdFromWindow(window));
 }
 
+std::string InputBlockedReason(std::string& app);
+
 /// Put a locked window back if anything moved or resized it, and everything
 /// else that has to notice the desktop changing. Runs for the life of the host.
 DWORD WINAPI WatcherProc(LPVOID) {
@@ -4656,6 +4696,7 @@ DWORD WINAPI WatcherProc(LPVOID) {
     ULONGLONG rescued_at = 0;
     bool looked = false;
     ULONGLONG looked_at = 0;
+    [[maybe_unused]] ULONGLONG released_at = 0;
     for (;;) {
         if (g_watcher_wake) {
             WaitForSingleObject(g_watcher_wake, interval);
@@ -4789,6 +4830,18 @@ DWORD WINAPI WatcherProc(LPVOID) {
         UpdateMouseFence(holding);
         UpdatePcInputWatch(holding);
         const ULONGLONG now = GetTickCount64();
+#ifdef SOLSTREAM_MEDIA
+        if (now - released_at >= 200 && solstream::media::AnyReleaseInDoubt()) {
+            released_at = now;
+            const auto reaches = [] {
+                std::string app;
+                return InputBlockedReason(app).empty();
+            };
+            if (reaches()) {
+                solstream::media::LookAtReleasesInDoubt(reaches);
+            }
+        }
+#endif
         const bool said_changed = g_displays_said_changed.exchange(false);
         if (said_changed || now - rescued_at >= kRescueIntervalMs) {
             rescued_at = now;
@@ -4804,6 +4857,11 @@ DWORD WINAPI WatcherProc(LPVOID) {
         NotifyStreamedWindows();
         FollowNewWindows();
         interval = holding || g_window_set_dirty.load() ? kWatchActiveMs : kWatchIdleMs;
+#ifdef SOLSTREAM_MEDIA
+        if (solstream::media::AnyReleaseInDoubt()) {
+            interval = kWatchActiveMs;
+        }
+#endif
     }
 }
 
@@ -5017,12 +5075,11 @@ bool LockWindow(HWND window) {
     // Firefox at 16,3 on the real monitor while the Mac streamed an empty
     // virtual display: the watcher kept it there and every later `place` lost
     // to it. A `place` has already said where it belongs; the watcher puts it
-    // there on its next pass.
+    // there on its next pass. See HoldsWherePlaced for when else.
     const RECT& placed = g_locks[slot].desired;
-    // Nor where it is while a `place` it did not answer is still owed, or
-    // while it is minimised, which is a place off every display.
     const bool has_place = placed.right > placed.left && placed.bottom > placed.top;
-    if (!((was_zoomed || g_locks[slot].place_owed || IsIconic(window)) && has_place)) {
+    if (!solstream::HoldsWherePlaced(has_place, was_zoomed, g_locks[slot].place_owed,
+                                     IsIconic(window) != FALSE)) {
         g_locks[slot].desired = ClientAreaInScreen(window);
     }
     g_locks[slot].removed_style |= removing;
@@ -5864,7 +5921,7 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
 #endif  // SOLSTREAM_MEDIA
         }
         ++auth_failures;
-        Log("[agent] rejected a bad auth proof from %s (%d on this connection)",
+        LogRefusal("[agent] rejected a bad auth proof from %s (%d on this connection)",
             t_peer.c_str(), auth_failures);
         return "{\"type\":\"auth\",\"ok\":false,\"message\":\"bad token\"}";
     }
@@ -5875,7 +5932,7 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
     // `channelCrypto` is only negotiated in the v2 branch above.
     if (std::string ignored; FieldString(line, "token", ignored)) {
         ++auth_failures;
-        Log("[agent] refused a cleartext token from %s: this host authenticates with a "
+        LogRefusal("[agent] refused a cleartext token from %s: this host authenticates with a "
             "v2 proof only (%d refusal%s on this connection)",
             t_peer.c_str(), auth_failures, auth_failures == 1 ? "" : "s");
         return "{\"type\":\"auth\",\"ok\":false,\"message\":\"this host needs a "
@@ -5885,7 +5942,7 @@ std::string HandleAuth(const std::string& line, bool& authenticated,
     // shut against the paired Mac, which is the attacker's goal rather than
     // his cost. See kMaxAuthFailures.
     ++auth_failures;
-    Log("[agent] rejected a bad token from %s (%d refusal%s on this connection)",
+    LogRefusal("[agent] rejected a bad token from %s (%d refusal%s on this connection)",
         t_peer.c_str(), auth_failures, auth_failures == 1 ? "" : "s");
     return "{\"type\":\"auth\",\"ok\":false,\"message\":\"bad token\"}";
 }
@@ -6610,15 +6667,14 @@ std::string HandleCommand(const std::string& line, bool& authenticated,
         // One held somewhere already stays held there. The Mac is told it was
         // not moved, and goes on showing that part of the display: moved later
         // by the watcher, it was cut off there until the Mac placed it again.
-        // Not where the display has moved away from under it, though, as when
-        // a monitor beside it is turned off: nothing would be shown at all.
         const bool answers = AnswersWithin(window, kCommandAnswerMs);
-        const bool stays = was_held
-            && IsOnTheDisplayOf(held, RECT{(LONG) x, (LONG) y, (LONG) (x + w), (LONG) (y + h)});
+        const solstream::UnansweredPlace unanswered = solstream::WhenUnanswered(
+            answers, fixed_size, was_held,
+            IsOnTheDisplayOf(held, RECT{(LONG) x, (LONG) y, (LONG) (x + w), (LONG) (y + h)}));
         EnterCriticalSection(&g_lock_cs);
         if (g_locks[slot].window == window) {
-            g_locks[slot].place_owed = !answers && !fixed_size && !stays;
-            if (!answers && !fixed_size && stays) {
+            g_locks[slot].place_owed = unanswered == solstream::UnansweredPlace::Owed;
+            if (unanswered == solstream::UnansweredPlace::Stays) {
                 g_locks[slot].desired = held;
             }
         }
@@ -7036,27 +7092,6 @@ bool OnUserDesktop() {
     return _wcsicmp(InputDesktopName().c_str(), L"Default") == 0;
 }
 
-/// A process's mandatory integrity level (SECURITY_MANDATORY_*_RID); 0 when
-/// it cannot be read, and MAXDWORD when the token is refused us -- another
-/// user's elevated app, or SYSTEM's: either way above this host.
-DWORD IntegrityOf(HANDLE process) {
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) {
-        return GetLastError() == ERROR_ACCESS_DENIED ? MAXDWORD : 0;
-    }
-    DWORD level = 0;
-    DWORD size = 0;
-    GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &size);
-    std::vector<unsigned char> buffer(size);
-    if (size > 0 && GetTokenInformation(token, TokenIntegrityLevel, buffer.data(), size, &size)) {
-        const auto* label = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buffer.data());
-        const DWORD count = *GetSidSubAuthorityCount(label->Label.Sid);
-        level = count > 0 ? *GetSidSubAuthority(label->Label.Sid, count - 1) : 0;
-    }
-    CloseHandle(token);
-    return level;
-}
-
 /// What InputBlockedReason says when it cannot tell: no window in front for
 /// a moment, a process gone. The last answer stands.
 constexpr const char* kBlockedUnknown = "?";
@@ -7080,7 +7115,7 @@ std::string InputBlockedReason(std::string& app) {
     // the life of the host.
     static DWORD own = 0;
     if (own == 0) {
-        own = IntegrityOf(GetCurrentProcess());
+        own = solstream::IntegrityOf(GetCurrentProcess());
         if (own == 0 || own == MAXDWORD) {
             own = 0;
             return kBlockedUnknown;
@@ -7098,7 +7133,7 @@ std::string InputBlockedReason(std::string& app) {
     if (!process) {
         return kBlockedUnknown;
     }
-    const DWORD theirs = IntegrityOf(process);
+    const DWORD theirs = solstream::IntegrityOf(process);
     std::string reason;
     if (theirs == 0) {
         reason = kBlockedUnknown;
@@ -7767,6 +7802,9 @@ void ServeClient(SOCKET client) {
                 FieldString(line, "pushes", pushes);
                 InterlockedExchange(&g_push_features, solstream::PushFeaturesFrom(pushes));
                 InterlockedExchange(&g_push_authorised, 1);
+                // HDR may have been turned on while no Mac was here.
+                g_displays_said_changed = true;
+                if (g_watcher_wake) { SetEvent(g_watcher_wake); }
                 if (!SendLine(client, DisplaysJson(EnumerateDisplays()))) {
                     return;
                 }
@@ -7775,7 +7813,7 @@ void ServeClient(SOCKET client) {
             // wrong has to be told so, or the Mac shows a token sheet that never
             // says the token was refused and the person retypes the same thing.
             if (!authenticated && auth_failures >= kMaxAuthFailures) {
-                Log("[agent] dropping the client at %s after %d refused proofs",
+                LogRefusal("[agent] dropping the client at %s after %d refused proofs",
                     t_peer.c_str(), auth_failures);
                 return;
             }
@@ -7815,7 +7853,7 @@ void ServeClient(SOCKET client) {
                 return;
             }
 #endif
-            Log("[agent] request over %zu bytes, skipping it", limit);
+            LogRefusal("[agent] request over %zu bytes, skipping it", limit);
             buffer.clear();
             scanned = 0;
             discarding = true;
@@ -9028,7 +9066,9 @@ int wmain(int argc, wchar_t** argv) {
         if (after_crash != 0) {
             // The copy that crashed still holds the name until it is gone.
             Log("[agent] starting again after a crash of process %lu", after_crash);
-            solstream::WaitForCrashedCopy(after_crash);
+            if (solstream::WaitForCrashedCopy(after_crash)) {
+                Log("[agent] it had stopped answering in its own crash; ended it");
+            }
             std::vector<INPUT> ups = solstream::LetGoOfLeftDown(
                 [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; });
             if (!ups.empty()) {
@@ -9107,6 +9147,20 @@ int wmain(int argc, wchar_t** argv) {
     // comes back -- except a --headless copy, which somebody started by hand
     // and is watching.
     solstream::InstallCrashReport(!headless);
+    // And after an installer that closes whatever uses a file it replaces,
+    // through Windows' Restart Manager: only a program registered like this
+    // is started again, and the logon task runs at logon alone. Crashes are
+    // the line above's, and a restart of the PC the logon task's.
+    if (!headless) {
+        const std::wstring arguments =
+            solstream::RestartArguments(std::vector<std::wstring>(argv + 1, argv + argc));
+        const HRESULT registered = RegisterApplicationRestart(
+            arguments.c_str(), RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT);
+        if (FAILED(registered)) {
+            Log("[agent] Windows will not start SolStream again after an installer closes it "
+                "(0x%08lX)", (unsigned long) registered);
+        }
+    }
 
     // Normal priority, however this copy was started, and before anything that
     // captures, encodes or starts an application: see RaiseToNormalPriority.

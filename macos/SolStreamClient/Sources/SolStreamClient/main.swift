@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Every pairing was forgotten this run: nothing is saved to reopen.
     private var forgotPairings = false
     /// The display stays on while a stream is open; see StayAwake.
-    private let stayAwake = StayAwake()
+    let stayAwake = StayAwake()
     private var connectWindow: ConnectWindow?
     var agent: AgentConnection?
     /// Files sent from the PC with Send to Mac; one per connection.
@@ -47,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The stream window showing files from the PC coming in, until the last
     /// report.
     private weak var receivingWindow: AppWindow?
-    private var session: StreamSession?
+    var session: StreamSession?
     var appWindows: [AppWindow] = []
     private(set) var picker: AppPicker?
     private var clipboard: ClipboardBridge?
@@ -4621,8 +4621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   left (`showPicker`'s cancel, `leaveHost`). One not downloaded yet is
     ///   downloaded meanwhile.
     private func endStream(keepsSession: Bool = false, closing: () -> Void = {}) {
-        session?.stop()
-        session = nil
+        stopSession()
         mediaRequest = nil
         streamLink = nil
         linkedWindowID = nil

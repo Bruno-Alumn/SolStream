@@ -192,6 +192,14 @@ private:
     uint64_t since_ = 0;
 };
 
+/// Whether there is an output device, from an open of it that ended with
+/// `opened`. Not opened is not the same as not there: an app playing to it
+/// alone keeps everybody else out. So one that failed is looked for, by `look`.
+template <typename Look>
+bool OutputDeviceThere(HRESULT opened, Look look) {
+    return SUCCEEDED(opened) || look();
+}
+
 /// Whether another output device has become the default since the one being
 /// captured, whose id is `opened`, was opened. No answer -- an empty `current`,
 /// because there is no default device at all or the question failed -- is not

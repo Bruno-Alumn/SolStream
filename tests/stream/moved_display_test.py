@@ -21,7 +21,7 @@ import tempfile
 import time
 
 from smt1 import CONTROL_PORT, Failed, check
-from stream_test import (TARGET_COLOUR, Control, DevMode, Stream, close_to, pixel, save_png,
+from stream_test import (CSC, TARGET_COLOUR, Control, DevMode, Stream, close_to, pixel, save_png,
                          target_window)
 
 DM_POSITION, CDS_UPDATEREGISTRY, CDS_NORESET = 0x20, 0x1, 0x10000000
@@ -139,6 +139,131 @@ def enlarged(control, address, window, artifacts):
         control.ask({"cmd": "media", "op": "stop"}, "media")
 
 
+# An app that stops answering for as long as the file it is given is there.
+HANGS = """
+using System; using System.Drawing; using System.IO; using System.Threading; using System.Windows.Forms;
+class Hangs : Form {
+    [STAThread] static void Main(string[] args) {
+        var game = new Hangs { Text = "A Game", ClientSize = new Size(500, 300) };
+        var timer = new System.Windows.Forms.Timer { Interval = 50 };
+        timer.Tick += (s, e) => { while (File.Exists(args[0])) Thread.Sleep(50); };
+        game.Shown += (s, e) => timer.Start();
+        Application.Run(game);
+    }
+}
+"""
+
+
+def left_behind(control, first, below, artifacts):
+    """The display moves away from under a window that is held on it and does not
+    answer: it follows once it does. Asked for elsewhere on the same display, it
+    stays where the Mac was last told it is."""
+    source, program, hang = (artifacts / name for name in ("hangs.cs", "Hangs.exe", "hang"))
+    source.write_text(HANGS)
+    subprocess.run([str(CSC), "/nologo", "/target:winexe", f"/out:{program}",
+                    "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", str(source)], check=True)
+    process = subprocess.Popen([str(program), str(hang)])
+
+    def game():
+        return next((w for w in control.ask({"cmd": "windows"}, "windows")["windows"]
+                     if w["title"] == "A Game"), None)
+
+    def where():
+        window = game()
+        return window and tuple(window[side] for side in "xywh")
+
+    def until(holds, seconds, what):
+        deadline = time.monotonic() + seconds
+        while not holds() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        check(holds(), what)
+
+    def place(x, y):
+        return control.ask({"cmd": "place", "id": window["id"], "x": x, "y": y,
+                            "w": SIZE[0], "h": SIZE[1]}, "placed")
+
+    try:
+        until(game, 15, "a window that can stop answering is listed")
+        window = game()
+        x, y = first["x"] + AT[0], first["y"] + AT[1]
+        placed = place(x, y)
+        check(placed.get("ok"), f"it is placed on the display: {placed}")
+        check(control.ask({"cmd": "lock", "on": 1, "id": window["id"]}, "locked").get("ok"), "and held")
+        hang.touch()
+        time.sleep(1)
+        check(place(x + 40, y).get("ok") is False, "not answering, it is not moved")
+        hang.unlink()
+        time.sleep(3)
+        check(where() == (x, y, *SIZE), f"and stays where it was: {where()}")
+
+        hang.touch()
+        time.sleep(1)
+        put_display(first["name"], 0, below)
+        until(lambda: (virtual(control)["x"], virtual(control)["y"]) == (0, below), 12,
+              "the display is moved from under it")
+        x, y = AT[0], below + AT[1]
+        check(place(x, y).get("ok") is False, "not answering, it is not moved")
+        hang.unlink()
+        until(lambda: where() == (x, y, *SIZE), 10, "and goes to where the display is, once it answers")
+        time.sleep(2)
+        check(where() == (x, y, *SIZE), f"and stays there: {where()}")
+    finally:
+        process.kill()
+        put_display(first["name"], first["x"], first["y"])
+    until(lambda: (virtual(control)["x"], virtual(control)["y"]) == (first["x"], first["y"]), 12,
+          "the display is back")
+
+
+class ColourInfo(ctypes.Structure):
+    """DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, and in its first five members the
+    header of every such question."""
+    _fields_ = [("type", ctypes.c_int), ("size", ctypes.c_uint), ("adapter", ctypes.c_uint * 2),
+                ("id", ctypes.c_uint), ("flags", ctypes.c_uint), ("encoding", ctypes.c_uint),
+                ("bits", ctypes.c_uint)]
+
+
+def colour_target(name):
+    """The adapter and target of the display called `name`, as Windows' display
+    configuration has them."""
+    user32 = ctypes.windll.user32
+    paths, modes = ctypes.c_uint(), ctypes.c_uint()
+    user32.GetDisplayConfigBufferSizes(2, ctypes.byref(paths), ctypes.byref(modes))
+    path, mode = (ctypes.c_uint * 18 * paths.value)(), (ctypes.c_byte * 64 * modes.value)()
+    check(user32.QueryDisplayConfig(2, ctypes.byref(paths), path, ctypes.byref(modes), mode, None) == 0,
+          "the display configuration is read")
+    for one in path[:paths.value]:
+        source = (ctypes.c_uint * 21)(1, 84, one[0], one[1], one[2])
+        if (user32.DisplayConfigGetDeviceInfo(source) == 0
+                and bytes(source)[20:].decode("utf-16-le").split("\0")[0] == name):
+            return (ctypes.c_uint * 2)(one[5], one[6]), one[7]
+    raise Failed(f"{name} is not in the display configuration")
+
+
+def high_colour(name):
+    """HDR turned on for the display while the host runs is turned off again."""
+    user32 = ctypes.windll.user32
+    adapter, target = colour_target(name)
+
+    def info():
+        colour = ColourInfo(9, ctypes.sizeof(ColourInfo), adapter, target)
+        result = user32.DisplayConfigGetDeviceInfo(ctypes.byref(colour))
+        return colour.flags if result == 0 else None
+
+    print("  advanced colour:", info(), flush=True)
+    if not (info() or 0) & 1:
+        print("  skipped: Windows offers no HDR on it here", flush=True)
+        return
+    for time_round in ("once", "and again"):
+        state = (ctypes.c_uint * 6)(10, 24, adapter[0], adapter[1], target, 1)
+        check(user32.DisplayConfigSetDeviceInfo(state) == 0, f"HDR is turned on, {time_round}")
+        check(info() & 2, "Windows says it is on")
+        deadline = time.monotonic() + 12
+        while info() & 2 and time.monotonic() < deadline:
+            time.sleep(0.3)
+        check(not info() & 2, "and the host turns it off")
+        time.sleep(4)
+
+
 def test(address, token, artifacts):
     control = Control(address, token)
     check(control.authenticate(pushes="title displaysChanged").get("ok"), "pairs")
@@ -169,6 +294,13 @@ def test(address, token, artifacts):
             check(not stream.said_goodbye, "in the same stream")
     finally:
         control.ask({"cmd": "media", "op": "stop"}, "media")
+    print("Moved from under a window that does not answer", flush=True)
+    # Off every display for that long, as a Mac never leaves it, a window held
+    # there loses what it has drawn.
+    control.ask({"cmd": "lock", "on": 0, "id": window["id"]}, "locked")
+    left_behind(control, first, below, artifacts)
+    print("HDR", flush=True)
+    high_colour(first["name"])
     print("Made larger", flush=True)
     enlarged(control, address, window, artifacts)
     control.close()

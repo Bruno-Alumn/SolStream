@@ -213,10 +213,35 @@ public final class InputCapture {
         $0.characters(byApplyingModifiers: .command)
     }
 
+    /// What an event's key does on the layout with the modifiers held, when no
+    /// accent waits for it; nil when the layout cannot be asked. Replaceable
+    /// for the tests, as `keyTypes` is.
+    var pressAlone: (NSEvent) -> (types: String, isDead: Bool)? = { event in
+        InputCapture.layout(for: event)?.press(event.keyCode,
+                                               InputCapture.layoutModifiers(event.modifierFlags))
+    }
+
+    /// `MacLayout.press(_:_:after:)` for an event's key.
+    var pressAfter: (NSEvent, UInt32) -> (types: String, state: UInt32, accentWaits: Bool)? = { event, state in
+        InputCapture.layout(for: event)?.press(event.keyCode, InputCapture.layoutModifiers(event.modifierFlags),
+                                               after: state)
+    }
+
+    /// The modifiers a layout types by, as `MacLayout` takes them.
+    static func layoutModifiers(_ flags: NSEvent.ModifierFlags) -> Int {
+        (flags.contains(.shift) ? shiftKey : 0) | (flags.contains(.option) ? optionKey : 0)
+            | (flags.contains(.capsLock) ? alphaLock : 0)
+    }
+
     /// Dead keys pressed while characters go with keys: this Mac composes the
     /// accent with the next key itself, so neither half of one goes to the
     /// host.
     private var swallowedDeadKeys: Set<UInt16> = []
+    /// The last key pressed was one of them: its accent waits, on this Mac
+    /// alone.
+    private var accentWaits = false
+    /// That accent, as the layout has it.
+    private var accentState: UInt32 = 0
     /// Keys whose press went as text, to swallow the release of.
     private var keysSentAsText: Set<UInt16> = []
 
@@ -277,7 +302,8 @@ public final class InputCapture {
     /// The character to send with a key press, or nil to send the key by
     /// position alone.
     ///
-    /// One character a key typed: not with ⌘ or ⌃, which are shortcuts and go
+    /// One code point a key typed, which is what a press can carry; a key that
+    /// types several goes as text. Not with ⌘ or ⌃, which are shortcuts and go
     /// by position, or by `shortcutLetter`; not a plain space, Return, Tab, the arrows or
     /// anything else that is a key rather than a character -- though Space
     /// after a dead key types the accent itself, and that goes; not the
@@ -290,7 +316,7 @@ public final class InputCapture {
     static func characterToSend(characters: String?, flags: NSEvent.ModifierFlags,
                                 isOptionLetter: (String) -> Bool = { _ in false }) -> String? {
         guard flags.isDisjoint(with: [.command, .control, .numericPad]),
-              let characters, characters != " ", characters.count == 1, characters.utf16.count <= 2,
+              let characters, characters != " ", characters.unicodeScalars.count == 1,
               let scalar = characters.unicodeScalars.first,
               !isControl(scalar), !(0xF700...0xF8FF).contains(scalar.value) else { return nil }
         if flags.contains(.option), scalar != "€",
@@ -781,6 +807,7 @@ public final class InputCapture {
         keysAtInputMethod.insert(event.keyCode)
         // The input method had the key, so no dead key is waiting for it.
         followsDeadKey = false
+        accentWaits = false
         return true
     }
 
@@ -828,11 +855,7 @@ public final class InputCapture {
     /// modifiers, which the PC has by now: with either held, a character is no
     /// longer text there. What comes next puts them down again.
     private func liftForText(from flags: NSEvent.ModifierFlags) {
-        // Ctrl and Shift with nothing pressed under them switch the PC to its
-        // next keyboard layout, where it has several.
-        if lastDeviceFlags & Self.controlOrCommandBits != 0, lastDeviceFlags & Self.shiftBits != 0 {
-            pressMaskKey(under: [.control, .shift])
-        }
+        maskLayoutSwitch()
         syncModifiers(to: flags.subtracting([.command, .control, .option]))
     }
 
@@ -932,19 +955,51 @@ public final class InputCapture {
             }
             // With ⌥ only where that is how the layout types a symbol: a
             // German Mac's ⌥N is '~', but on a US Mac ⌥E is the PC's Alt+E.
-            if held == nil, event.type == .keyDown, typesMacCharacters,
+            let isDead = held == nil && event.type == .keyDown && isDeadKey(event)
+            //
+            // After an ⌥ dead key that went to the PC it has that one's accent
+            // on it. After one that waits here it types that, and with ⌥ held
+            // it cannot do so as a key.
+            var left = isDead ? pressAfter(event, accentWaits ? accentState : 0) : nil
+            // The accent before it would have been typed: gone, with the layout
+            // it was pressed on.
+            if left?.types.isEmpty == false, (event.characters ?? "").isEmpty { left = pressAfter(event, 0) }
+            let typesAccent = accentWaits && event.modifierFlags.contains(.option)
+            if isDead, typesMacCharacters,
+               (event.characters ?? "").isEmpty || followsDeadKey || typesAccent,
                event.modifierFlags.isDisjoint(with: [.command, .control]),
-               Self.isDeadKeyPress(characters: event.characters,
-                                   ignoringModifiers: event.charactersIgnoringModifiers),
                !event.modifierFlags.contains(.option) || isOptionSymbolKey(event) {
+                if typesAccent, let accent = event.characters { sendText(accent) }
                 if event.modifierFlags.contains(.option) {
                     // The PC has Alt down and would see it come up alone.
                     syncModifiers(to: event.modifierFlags)
                     maskAltTap()
                 }
                 swallowedDeadKeys.insert(event.keyCode)
+                // One that typed nothing left its accent, also where the layout,
+                // switched since, has it type something.
+                accentWaits = left.map {
+                    $0.accentWaits || ((event.characters ?? "").isEmpty && !$0.types.isEmpty)
+                } ?? true
+                accentState = left?.state ?? 0
                 followsDeadKey = false
                 return true
+            }
+            let isOther = followsDeadKey && isNotOfItsKey(event)
+            let fromProgram = isOther && !Self.mayBeComposed(event.characters)
+            // Delete takes the waiting accent back. The PC never had it, and
+            // would delete what was typed before.
+            let accentWaited = accentWaits
+            if event.type == .keyDown {
+                // A dead key after another types the first one's accent, and
+                // its own waits, if the layout has it so.
+                accentWaits = accentWaited && isDead && left?.accentWaits ?? true
+                accentState = left?.state ?? 0
+                if accentWaited, held == nil, event.keyCode == 0x33,
+                   event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
+                    keysSentAsText.insert(event.keyCode)
+                    return true
+                }
             }
             // One that went as text was never down on the PC. Its release put
             // Alt down there again, for ⌥ to let go of with nothing under it.
@@ -954,27 +1009,44 @@ public final class InputCapture {
             // A key already down on the host is let go of as it was pressed.
             // Anything else is first asked whether a key typed it at all --
             // except the key after a dead key, see `followsDeadKey`.
-            let afterDeadKey = followsDeadKey
+            let afterDeadKey = followsDeadKey && !fromProgram
             if event.type == .keyDown {
-                followsDeadKey = Self.isDeadKeyPress(characters: event.characters,
-                                                     ignoringModifiers: event.charactersIgnoringModifiers)
+                followsDeadKey = isDead && !accentWaits && !accentWaited
             }
             var keyCode = event.keyCode
             // Space typed while ⌥ is still down from the dead key before it:
             // the accent, and the no-break space ⌥Space is. Only the first of
             // them was meant, and goes as a key does, with Alt lifted for it.
-            var characters = event.characters
+            //
+            // A dead key that went to the PC left no accent here, though macOS
+            // puts one on the next key all the same: on a US Mac ⌥N, P is
+            // Alt+N, P, not "˜p".
+            var characters = afterDeadKey && !isOther ? withoutAccent(event) : event.characters
             var isAccentAlone = false
             if event.modifierFlags.contains(.option), characters?.count == 2,
                characters?.last == "\u{A0}" {
                 characters?.removeLast()
                 isAccentAlone = true
             }
+            // Return, Tab or an arrow types the accent, and does what it does.
+            // Escape is to be rid of it.
+            if accentWaited, held == nil, event.type == .keyDown, typesMacCharacters, event.keyCode != 0x35,
+               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+               let typed = event.characters, typed.unicodeScalars.count > 1,
+               let last = typed.unicodeScalars.last,
+               Self.isControl(last) || (0xF700...0xF8FF).contains(last.value) {
+                sendText(String(typed.unicodeScalars.dropLast()))
+                characters = String(last)
+            }
             // An accent that did not combine with the key after it -- ´ then k
-            // -- is two characters, which no one key types: they go as text.
+            // -- is two characters, and one key of a Hindi or Hebrew layout can
+            // type a letter of two or three code points: a press carries one,
+            // so they go as text. Not such a letter with ⌥, which is Alt and
+            // the key, as ever: a Hebrew Mac's ⌥H.
             if held == nil, event.type == .keyDown, typesMacCharacters,
                event.modifierFlags.isDisjoint(with: [.command, .control]),
-               let typed = characters, typed.count > 1,
+               let typed = characters, typed.count > 1
+                || (typed.unicodeScalars.count > 1 && !event.modifierFlags.contains(.option)),
                typed.unicodeScalars.allSatisfy({ !Self.isControl($0)
                                                  && !(0xF700...0xF8FF).contains($0.value) }) {
                 // Alt up first: ^[ is typed with ⌥ on a Spanish Mac, and under
@@ -1002,7 +1074,9 @@ public final class InputCapture {
                                                isOptionLetter: { isOptionLetter($0, event) })
                     if sendsShortcutLetters {
                         letter = Self.shortcutLetter(
-                            characters: event.characters,
+                            // Not with an accent from before on it.
+                            characters: afterDeadKey || accentWaited
+                                ? charactersUnderCommand(event) : event.characters,
                             ignoringModifiers: event.charactersIgnoringModifiers,
                             flags: event.modifierFlags,
                             underCommand: { charactersUnderCommand(event) })
@@ -1029,9 +1103,13 @@ public final class InputCapture {
             }
             // The modifiers this key is typed with, as the event says they
             // are, before the key itself: see `syncModifiers`.
+            let hadOption = lastDeviceFlags & Self.optionBits != 0
             syncModifiers(to: event.modifierFlags)
             let pressed = event.type == .keyDown
+            // A release puts nothing under an Alt that goes down for it.
+            if !pressed, !hadOption { maskAltTap() }
             if pressed {
+                modifiersAlone = false
                 if isKeyPhysicallyDown(event.keyCode) {
                     keyStateAnswers = true
                     keysSeenDown.insert(event.keyCode)
@@ -1077,7 +1155,12 @@ public final class InputCapture {
                 apply(policy.wantsCapture(after: .releaseChord, moment(pointerInside: true)),
                       because: "⌃⌥")
             }
-            syncModifiers(to: flags, optionsOwnEvent: event.keyCode == 0x3A || event.keyCode == 0x3D)
+            let isOptions = event.keyCode == 0x3A || event.keyCode == 0x3D
+            let hadOption = lastDeviceFlags & Self.optionBits != 0
+            syncModifiers(to: flags, optionsOwnEvent: isOptions)
+            // Put back after text that was typed without it, by another
+            // modifier: there may be nothing under it before it comes up.
+            if !isOptions, !hadOption { maskAltTap() }
             // Never swallowed: AppKit tracks modifier state from these, and a
             // window that stops seeing them is one that thinks ⌘ is still down
             // long after it was let go.
@@ -1108,6 +1191,38 @@ public final class InputCapture {
     /// position, as the A key.
     static func isDeadKeyPress(characters: String?, ignoringModifiers: String?) -> Bool {
         (characters ?? "").isEmpty && !(ignoringModifiers ?? "").isEmpty
+    }
+
+    /// Whether a press is a dead key's. The layout is asked where the event
+    /// does not say: with another accent waiting a dead key types that one, and
+    /// an event may come without the name of its key.
+    private func isDeadKey(_ event: NSEvent) -> Bool {
+        if Self.isDeadKeyPress(characters: event.characters,
+                               ignoringModifiers: event.charactersIgnoringModifiers) { return true }
+        guard (event.characters ?? "").isEmpty || followsDeadKey || accentWaits else { return false }
+        return pressAlone(event)?.isDead ?? false
+    }
+
+    /// Whether what comes after a dead key is not what its key types, with the
+    /// accent on it or without: a program's, most often.
+    private func isNotOfItsKey(_ event: NSEvent) -> Bool {
+        keyOrigin(of: event) != .key && pressAfter(event, accentState)?.types != event.characters
+    }
+
+    /// Or a letter that the layout, switched since, does not compose any more.
+    /// It goes with its key either way.
+    private static func mayBeComposed(_ characters: String?) -> Bool {
+        characters?.count == 1 && characters?.utf8.allSatisfy { $0 < 0x80 } == false
+    }
+
+    /// What a key types with no dead key before it.
+    private func withoutAccent(_ event: NSEvent) -> String? {
+        if let alone = pressAlone(event) { return alone.types }
+        let plain = event.charactersIgnoringModifiers
+        // Shift is in it already, and Caps Lock is not.
+        guard event.modifierFlags.contains(.capsLock), let upper = plain?.uppercased(),
+              upper.unicodeScalars.count == 1 else { return plain }
+        return upper
     }
 
     /// Where a key event's character came from.
@@ -1232,11 +1347,15 @@ public final class InputCapture {
     /// its layout -- the way every host on SMT/1 has taken them. A line break
     /// and a tab go as Return and Tab instead, since a Windows application
     /// acts on those keys and may ignore the bare characters; other control
-    /// characters are dropped. Nothing about the modifiers is sent: a
-    /// character comes complete, and Alt held under one could make a menu of
-    /// it.
+    /// characters are dropped. A character comes complete, and under Ctrl or Alt
+    /// it is a shortcut or a menu's, so the PC lets go of those first. It can
+    /// have them still: the Character Viewer takes the release of the ⌃⌘Space
+    /// that opened it.
     public func sendText(_ text: String) {
         guard isCapturing, onInput != nil else { return }
+        if lastDeviceFlags & (Self.controlOrCommandBits | Self.optionBits) != 0 {
+            liftForText(from: modifierFlagsNow())
+        }
         let send = emit
         var run = String.UnicodeScalarView()
         func flush() {
@@ -1529,10 +1648,17 @@ public final class InputCapture {
     private func syncModifiers(to flags: NSEvent.ModifierFlags, optionsOwnEvent: Bool = false) {
         let held = Self.heldModifierBits(flags.rawValue, last: lastDeviceFlags)
         if !optionsOwnEvent, held & Self.optionBits == 0 { maskAltTap() }
+        // Not ⌃⇧, which may be meant to switch it, nor in a game. With ⌘ gone
+        // from ⌃⇧⌘, what is left is ⌃⇧ all the same.
+        if held & Self.commandBits == 0 || held & Self.shiftBits == 0,
+           lastDeviceFlags & Self.commandBits != 0, Self.pointerMode != .gaming, !isPointerCaptured {
+            maskLayoutSwitch()
+        }
         if held != lastDeviceFlags {
             let modifiers = Self.modifiers(from: flags)
             for change in Self.modifierChanges(from: lastDeviceFlags, to: held,
                                                among: Self.modifierKeys) {
+                if change.pressed { modifiersAlone = true }
                 emit(keyPacket(change.key.hostKey, pressed: change.pressed,
                                    modifiers: modifiers))
             }
@@ -1558,7 +1684,20 @@ public final class InputCapture {
         if lastDeviceFlags & Self.optionBits != 0 { pressMaskKey(under: .alt) }
     }
 
+    /// The same for Ctrl and Shift, which with nothing pressed under them
+    /// switch the PC to its next keyboard layout, where it has several. macOS
+    /// keeps the 4 of ⇧⌘4 and the Tab of ⇧⌘⇥, so that is what the PC saw.
+    private func maskLayoutSwitch() {
+        if modifiersAlone, lastDeviceFlags & Self.controlOrCommandBits != 0, lastDeviceFlags & Self.shiftBits != 0 {
+            pressMaskKey(under: [.control, .shift])
+        }
+    }
+
+    /// No key has gone to the PC since a modifier last went down there.
+    private var modifiersAlone = false
+
     private func pressMaskKey(under modifiers: SMTInput.Modifiers) {
+        modifiersAlone = false
         for pressed in [true, false] {
             emit(SMTInput.key(code: Self.maskKey, pressed: pressed, modifiers: modifiers))
         }
@@ -1608,6 +1747,7 @@ public final class InputCapture {
             emit(SMTInput.mouseButton(button, pressed: false))
         }
         maskAltTap()
+        maskLayoutSwitch()
         // Deduplicated: Control and Command share a Windows key code, so a hand
         // holding both would otherwise send two ups for it.
         var released: Set<UInt16> = []
@@ -1630,6 +1770,8 @@ public final class InputCapture {
         heldButtons.removeAll()
         lastDeviceFlags = 0
         followsDeadKey = false
+        accentWaits = false
+        modifiersAlone = false
     }
 
     /// The modifier bitmask that rides along with a key event.
@@ -1756,7 +1898,7 @@ public final class InputCapture {
             return buttonsHeldBack.contains(event.buttonNumber)
         case .rightMouseUp, .otherMouseUp:
             return buttonsHeldBack.remove(event.buttonNumber) != nil
-        case .scrollWheel, .swipe:
+        case .scrollWheel, .swipe, .magnify:
             return isOverOwnUI?(event.locationInWindow) == true
         default:
             return false

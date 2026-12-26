@@ -68,6 +68,26 @@ struct MacLayout {
         return typed(keyCode, modifiers, accent: &none)
     }
 
+    /// What a press of a key does with `modifiers` when no accent waits for it:
+    /// the text it types, or nothing, the key being dead.
+    func press(_ keyCode: UInt16, _ modifiers: Int) -> (types: String, isDead: Bool) {
+        var accent: UInt32? = 0
+        let types = typed(keyCode, modifiers, accent: &accent)
+        return (types, types.isEmpty && accent != 0)
+    }
+
+    /// What a press types and leaves for the next key when `state` is what the
+    /// ones before it left, and whether there is an accent in it: a second dead key
+    /// types the first one's, and leaves its own on some layouts only.
+    func press(_ keyCode: UInt16, _ modifiers: Int, after state: UInt32)
+        -> (types: String, state: UInt32, accentWaits: Bool) {
+        var left: UInt32? = state
+        let types = typed(keyCode, modifiers, accent: &left)
+        // Not by whether it is 0: it can have flags alone in it.
+        var probe = left
+        return (types, left ?? 0, typed(UInt16(kVK_Delete), 0, accent: &probe) != "\u{8}")
+    }
+
     /// Everything a key types, with each state of Shift, Caps Lock and Option.
     func characters(_ keyCode: UInt16) -> Set<String> {
         var all: Set<String> = []

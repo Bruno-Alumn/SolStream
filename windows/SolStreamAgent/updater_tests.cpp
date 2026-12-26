@@ -54,8 +54,10 @@
 #include "foreground.h"
 #include "full_screen.h"
 #include "own_size.h"
+#include "held_place.h"
 #include "host_theme.h"
 #include "media/audio_reopen.h"
+#include "media/conversion_failures.h"
 #include "media/audio_source.h"
 #include "media/audio_downmix.h"
 #include "media/resampler.h"
@@ -66,6 +68,7 @@
 #include "media/media_foundation.h"
 #include "media/overflow_gate.h"
 #include "media/receive_errors.h"
+#include "media/release_doubts.h"
 #include "media/silent_client.h"
 #include "media/smt.h"
 #include "media/video_codec.h"
@@ -3135,6 +3138,52 @@ void TestSoundDeviceAbsence() {
     }
 }
 
+/// An app that has the output to itself is not a PC without one: the open fails
+/// for as long as it plays.
+void TestSoundDeviceTaken() {
+    using media::DeviceAbsence;
+    using media::kNoDeviceMs;
+    using media::OutputDeviceThere;
+
+    const auto told = [](HRESULT opened, bool there) {
+        DeviceAbsence absence;
+        bool missing = false;
+        for (uint64_t at = 0; at <= 2 * kNoDeviceMs; at += 500) {
+            missing = absence.Looked(OutputDeviceThere(opened, [&] { return there; }), at);
+        }
+        return missing;
+    };
+    CHECK(!told(AUDCLNT_E_DEVICE_IN_USE, true));
+    CHECK(told(HRESULT_FROM_WIN32(ERROR_NOT_FOUND), false));
+    // One that opened is there, and not looked for.
+    int looks = 0;
+    CHECK(OutputDeviceThere(S_OK, [&] { ++looks; return false; }) && looks == 0);
+}
+
+/// Pictures that will not convert, one after another, are the encoder's
+/// failure, said once; now and then one is not.
+void TestConversionFailures() {
+    using media::ConversionFailures;
+    using media::kUnconvertedFrames;
+
+    const auto failures = [](ConversionFailures& run, int frames) {
+        int said = 0;
+        for (int i = 0; i < frames; ++i) {
+            said += run.Failed() ? 1 : 0;
+        }
+        return said;
+    };
+    ConversionFailures run;
+    CHECK(failures(run, kUnconvertedFrames - 1) == 0);
+    run.Worked();
+    CHECK(failures(run, kUnconvertedFrames - 1) == 0);
+    CHECK(run.Failed());
+    CHECK(failures(run, 1000) == 0);
+    // Rebuilt, and no better.
+    run.Worked();
+    CHECK(failures(run, 1000) == 1);
+}
+
 /// The report to the Mac, byte for byte: every Mac released reads the
 /// acknowledgement at 4, and SMTTests.swift reads these same bytes.
 void TestHostStat() {
@@ -5673,6 +5722,30 @@ void TestCaptureDisplayIsStale() {
     CHECK(!CaptureDisplayIsStale(L"", {}, L""));
 }
 
+/// HDR is turned off each time it goes on, and not at every look while it
+/// stays on.
+void TestHdrWatch() {
+    HdrWatch watch;
+    CHECK(!watch.TurnOff(false));
+    CHECK(watch.TurnOff(true));
+    CHECK(!watch.TurnOff(true));   // Windows refused
+    CHECK(!watch.TurnOff(false));
+    CHECK(watch.TurnOff(true));
+    HdrWatch attached;             // on before the host first looked
+    CHECK(attached.TurnOff(true));
+}
+
+/// A host closed by an installer comes back as it was started, in the tray.
+void TestRestartArguments() {
+    CHECK(RestartArguments({}) == L"--background");
+    CHECK(RestartArguments({L"--listen-all", L"--background"}) == L"--listen-all --background");
+    CHECK(RestartArguments({L"--bind", L"10.0.0.2"}) == L"--bind 10.0.0.2 --background");
+    CHECK(RestartArguments({L"--listen-all", L"--background", L"--after-crash", L"4711",
+                            L"--after-crash", L"815"})
+          == L"--listen-all --background");
+    CHECK(RestartArguments({L"--log", L"C:\\a b"}) == L"--log \"C:\\a b\" --background");
+}
+
 /// The Mac is told when the displays have moved, and only then.
 void TestLayoutWatch() {
     const DisplayPlace monitor{L"\\\\.\\DISPLAY1", 0, 0, 2560, 1440};
@@ -7040,8 +7113,31 @@ void TestOcclusion() {
     CHECK(said(fresh, nullptr, 50) == 0 && said(fresh, nullptr, 50) == 0);
 }
 
-/// A window that takes the keyboard is said once it has kept it, taken back at
-/// once, and said again to a Mac that has just connected.
+/// A window is held where it is, unless that is no place to hold it at; and one
+/// that does not answer goes where the Mac asked only if it is held nowhere yet,
+/// or its display has moved away from under it.
+void TestHeldPlace() {
+    CHECK(!HoldsWherePlaced(true, false, false, false));
+    CHECK(HoldsWherePlaced(true, true, false, false));
+    CHECK(HoldsWherePlaced(true, false, true, false));
+    CHECK(HoldsWherePlaced(true, false, false, true));
+    // Never placed: there is only where it is.
+    CHECK(!HoldsWherePlaced(false, true, true, true));
+
+    using enum UnansweredPlace;
+    CHECK(WhenUnanswered(false, false, false, false) == Owed);
+    CHECK(WhenUnanswered(false, false, false, true) == Owed);
+    CHECK(WhenUnanswered(false, false, true, true) == Stays);
+    CHECK(WhenUnanswered(false, false, true, false) == Owed);
+    // One that answers is placed, and one of one size is only moved.
+    for (const bool held : {false, true}) {
+        for (const bool there : {false, true}) {
+            CHECK(WhenUnanswered(true, false, held, there) == Nothing);
+            CHECK(WhenUnanswered(false, true, held, there) == Nothing);
+        }
+    }
+}
+
 /// What a crash left held is let go of, and nothing else is touched.
 void TestLeftDown() {
     CHECK(LetGoOfLeftDown([](int) { return false; }).empty());
@@ -7064,6 +7160,240 @@ void TestLeftDown() {
     }
 }
 
+/// A key let go of over a window that Windows keeps input from is let go of
+/// again once it is found down, and one that is held is not.
+void TestReleaseDoubts() {
+    using media::ReleaseDoubts;
+    using media::VirtualKeyOf;
+    constexpr Reach kNo = Reach::kNo, kYes = Reach::kYes, kUnknown = Reach::kUnknown;
+
+    const auto scan = [](WORD code, bool extended, bool up) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wScan = code;
+        input.ki.dwFlags = KEYEVENTF_SCANCODE | (extended ? KEYEVENTF_EXTENDEDKEY : 0)
+                         | (up ? KEYEVENTF_KEYUP : 0);
+        return input;
+    };
+    const auto mouse = [](DWORD flags, DWORD data) {
+        INPUT input{};
+        input.type = INPUT_MOUSE;
+        input.mi.dwFlags = flags;
+        input.mi.mouseData = data;
+        return input;
+    };
+    bool up = false;
+    CHECK(VirtualKeyOf(scan(0x1D, false, true), &up) == VK_LCONTROL && up);
+    CHECK(VirtualKeyOf(scan(0x1D, true, false), &up) == VK_RCONTROL && !up);
+    CHECK(VirtualKeyOf(scan(0x36, false, true), &up) == VK_RSHIFT && up);
+    CHECK(VirtualKeyOf(mouse(MOUSEEVENTF_RIGHTUP, 0), &up) == VK_RBUTTON && up);
+    CHECK(VirtualKeyOf(mouse(MOUSEEVENTF_XDOWN, XBUTTON2), &up) == VK_XBUTTON2 && !up);
+    CHECK(VirtualKeyOf(mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 0), &up) == 0);
+    INPUT typed{};
+    typed.type = INPUT_KEYBOARD;
+    typed.ki.wScan = 0x1D;
+    typed.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+    CHECK(VirtualKeyOf(typed, &up) == 0);
+
+    // What Windows has down, and what it is sent.
+    std::set<int> down;
+    int sends = 0;
+    bool drops = false;
+    const auto is_down = [&](int key) { return down.count(key) != 0; };
+    const auto send = [&](const INPUT& input) {
+        ++sends;
+        bool lets_go = false;
+        const int key = VirtualKeyOf(input, &lets_go);
+        CHECK(lets_go);
+        if (!drops) { down.erase(key); }
+    };
+    const INPUT press = scan(0x1D, false, false), release = scan(0x1D, false, true);
+    ReleaseDoubts doubts;
+    bool reaches = true;
+    const auto look = [&] { return doubts.Look(is_down, send, [&] { return reaches; }); };
+    const auto sent = [&](const INPUT& input, Reach before, Reach after) {
+        CHECK(doubts.Sending(&input, 1));
+        doubts.Sent(&input, 1, 1, before, after);
+    };
+    const INPUT moved = mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 0);
+    CHECK(!doubts.Sending(&moved, 1));
+
+    // With nothing in the way there is no doubt.
+    sent(press, kYes, kYes);
+    sent(release, kYes, kYes);
+    CHECK(!doubts.Any());
+
+    // Dropped over a window out of reach: let go of again, and then believed.
+    sent(press, kYes, kYes);
+    sent(release, kNo, kNo);
+    CHECK(doubts.Any());
+    down = {VK_LCONTROL};
+    CHECK(look() == 1 && sends == 1 && down.empty() && !doubts.Any());
+
+    // Such a window came in front again during the look: nothing is known.
+    sent(press, kYes, kYes);
+    sent(release, kNo, kNo);
+    reaches = false;
+    CHECK(look() == 0 && doubts.Any());
+    CHECK(look() == 0 && doubts.Any());
+    reaches = true;
+    down = {VK_LCONTROL};
+    CHECK(look() == 1 && down.empty() && !doubts.Any());
+
+    // Settled, it is the PC's own: pressed over such a window right after, and
+    // then held by a hand there.
+    sends = 0;
+    sent(press, kNo, kNo);
+    sent(release, kNo, kNo);
+    down = {VK_LCONTROL};
+    CHECK(!doubts.Any() && look() == 0 && sends == 0);
+
+    // The window came in front, or went, just then: it may have arrived.
+    for (const Reach before : {kNo, kYes}) {
+        const Reach after = before == kNo ? kYes : kNo;
+        sent(press, before, after);
+        sent(release, before, after);
+        CHECK(doubts.Any());
+        down.clear();
+        CHECK(look() == 0 && !doubts.Any());
+    }
+
+    // Pressed over it as well, it never went down: what is down later is a
+    // hand's at the PC. The next time counts anew.
+    sends = 0;
+    sent(press, kNo, kNo);
+    sent(release, kNo, kNo);
+    CHECK(!doubts.Any());
+    sent(press, kYes, kYes);
+    sent(release, kNo, kNo);
+    CHECK(doubts.Any());
+
+    // Pressed again since: held, and left alone, from before it is sent.
+    down = {VK_LCONTROL};
+    CHECK(doubts.Sending(&press, 1));
+    CHECK(!doubts.Any() && look() == 0 && sends == 0);
+
+    // Held by a hand at the PC by the time of the look: not fought over.
+    drops = true;
+    for (const bool sure : {true, false}) {
+        sent(press, kYes, kYes);
+        sent(release, kNo, kNo);
+        sends = 0;
+        reaches = sure;
+        for (int i = 0; i < 20; ++i) { look(); }
+        CHECK(sends == (sure ? 1 : ReleaseDoubts::kTries) && !doubts.Any());
+    }
+    reaches = true;
+
+    // Refused, and so owed elsewhere: only what was sent is in doubt.
+    CHECK(doubts.Sending(&release, 1));
+    doubts.Sent(&release, 1, 0, kNo, kNo);
+    CHECK(!doubts.Any());
+    // A key pressed and let go of over and over is one doubt, and one that
+    // ends pressed is none.
+    const INPUT chord[] = {press, release, press, release};
+    CHECK(doubts.Sending(chord, 4));
+    doubts.Sent(chord, 4, 4, kYes, kNo);
+    drops = false;
+    sends = 0;
+    CHECK(look() == 1 && sends == 1);
+    doubts.Sent(chord, 3, 3, kYes, kNo);
+    CHECK(!doubts.Any());
+
+    // Down, let go of in vain, and then pressed in vain as well: still down.
+    const auto stuck = [&] {
+        sent(press, kYes, kYes);
+        sent(release, kNo, kNo);
+        down = {VK_LCONTROL};
+        drops = false;
+        sends = 0;
+    };
+    const auto comes_up = [&] {
+        CHECK(look() == 1 && sends == 1 && down.empty() && !doubts.Any());
+    };
+    stuck();
+    sent(press, kNo, kNo);
+    CHECK(!doubts.Any() && look() == 0);
+    sent(release, kNo, kNo);
+    comes_up();
+    // Let go of once the window has gone: that one arrived.
+    stuck();
+    sent(press, kNo, kNo);
+    sent(release, kYes, kYes);
+    CHECK(!doubts.Any());
+    // A press that the lock screen refused.
+    stuck();
+    CHECK(doubts.Sending(&press, 1));
+    doubts.Sent(&press, 1, 0, kYes, kYes);
+    comes_up();
+    // A key held down goes on being pressed.
+    sent(press, kYes, kYes);
+    for (int i = 0; i < 3; ++i) { sent(press, kNo, kNo); }
+    sent(release, kNo, kNo);
+    down = {VK_LCONTROL};
+    sends = 0;
+    comes_up();
+    // A program that does not say: the press may have arrived there, and the
+    // release may not.
+    sent(press, kUnknown, kUnknown);
+    sent(release, kNo, kNo);
+    CHECK(doubts.Any() && look() == 0);
+    sent(press, kYes, kYes);
+    sent(release, kUnknown, kUnknown);
+    CHECK(doubts.Any() && look() == 0);
+
+    // A character typed whole with the key it needs, in vain: what the Mac
+    // holds stays held, and what was in doubt stays so.
+    const auto typed_whole = [&](UINT arrives) {
+        CHECK(doubts.Sending(chord, 2));
+        doubts.Sent(chord, 2, arrives, kNo, kNo);
+    };
+    sent(press, kYes, kYes);
+    typed_whole(2);
+    CHECK(!doubts.Any());
+    typed_whole(0);
+    CHECK(!doubts.Any());
+    stuck();
+    typed_whole(2);
+    comes_up();
+
+    // Lifted for a character and put back, arriving or not: held as before,
+    // and in doubt as before.
+    const INPUT lifted[] = {release, press};
+    const auto lift = [&](Reach reach) {
+        CHECK(doubts.Sending(lifted, 2));
+        doubts.Sent(lifted, 2, 2, reach, reach);
+    };
+    for (const Reach reach : {kNo, kUnknown, kYes}) {
+        sent(press, kYes, kYes);
+        lift(reach);
+        CHECK(!doubts.Any());
+        sent(release, kNo, kNo);
+        CHECK(doubts.Any());
+        lift(reach);
+        down = {VK_LCONTROL};
+        sends = 0;
+        comes_up();
+    }
+
+    // Let go of in vain, pressed in vain, and that release refused.
+    stuck();
+    sent(press, kNo, kNo);
+    CHECK(doubts.Sending(&release, 1));
+    doubts.Sent(&release, 1, 0, kYes, kYes);
+    comes_up();
+    // Held after a press in vain, and pressed again where that is refused.
+    stuck();
+    sent(press, kNo, kNo);
+    CHECK(doubts.Sending(&press, 1));
+    doubts.Sent(&press, 1, 0, kYes, kYes);
+    CHECK(!doubts.Any());
+    sent(release, kNo, kNo);
+    comes_up();
+}
+
+/// A window that takes the keyboard is said once it has kept it, taken back at
+/// once, and said again to a Mac that has just connected.
 void TestKeyboardHolder() {
     const HWND thief = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x100));
     const HWND other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x200));
@@ -7435,6 +7765,8 @@ int wmain(int argc, wchar_t** argv) {
     TestSoundReopener();
     TestSoundDefaultDevice();
     TestSoundDeviceAbsence();
+    TestSoundDeviceTaken();
+    TestConversionFailures();
     TestHostStat();
     TestSilentClient();
     TestLostModifiers();
@@ -7477,6 +7809,8 @@ int wmain(int argc, wchar_t** argv) {
     TestVideoCodecs();
     TestReceiveFailures();
     TestCaptureDisplayIsStale();
+    TestHdrWatch();
+    TestRestartArguments();
     TestLayoutWatch();
     TestRestorePlacement();
     TestWaitForRestore();
@@ -7491,7 +7825,9 @@ int wmain(int argc, wchar_t** argv) {
     TestFullScreen();
     TestOcclusion();
     TestKeyboardHolder();
+    TestHeldPlace();
     TestLeftDown();
+    TestReleaseDoubts();
     TestResampler();
     TestAudioTree();
     TestDownmix();

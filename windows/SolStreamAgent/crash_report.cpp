@@ -188,11 +188,25 @@ void DisableCrashRestart() {
     g_restart = false;
 }
 
-void WaitForCrashedCopy(unsigned long pid) {
-    if (HANDLE crashed = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
-        WaitForSingleObject(crashed, 15000);
-        CloseHandle(crashed);
+bool WaitForCrashedCopy(unsigned long pid) {
+    HANDLE crashed = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                                 FALSE, pid);
+    if (!crashed) {
+        return false;
     }
+    bool ended = false;
+    if (WaitForSingleObject(crashed, 15000) == WAIT_TIMEOUT) {
+        // This program, and not another that was given the number since.
+        wchar_t theirs[MAX_PATH * 2] = {}, own[MAX_PATH * 2] = {};
+        DWORD length = MAX_PATH * 2, own_length = MAX_PATH * 2;
+        ended = QueryFullProcessImageNameW(crashed, 0, theirs, &length)
+                && QueryFullProcessImageNameW(GetCurrentProcess(), 0, own, &own_length)
+                && _wcsicmp(theirs, own) == 0
+                && TerminateProcess(crashed, ERROR_UNHANDLED_EXCEPTION)
+                && WaitForSingleObject(crashed, 5000) == WAIT_OBJECT_0;
+    }
+    CloseHandle(crashed);
+    return ended;
 }
 
 }  // namespace solstream

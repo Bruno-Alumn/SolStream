@@ -97,4 +97,22 @@ private:
     std::vector<DisplayPlace> last_;
 };
 
+/// Notices "Use HDR" being turned on for the virtual display while the host
+/// runs, or being on when the display attaches. SolStream streams SDR, and a
+/// window's middle tones arrive nearly black from a display left in HDR.
+class HdrWatch {
+public:
+    /// Whether to turn it off now, given that it is `on` at this look. Once for
+    /// each time it goes on: where Windows refuses, asking again at every look
+    /// would only fill the log.
+    bool TurnOff(bool on) {
+        const bool news = on && !was_on_;
+        was_on_ = on;
+        return news;
+    }
+
+private:
+    bool was_on_ = false;
+};
+
 }  // namespace solstream

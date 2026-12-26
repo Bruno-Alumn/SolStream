@@ -615,6 +615,7 @@ final class ClipboardBridgeTests: XCTestCase {
         XCTAssertEqual(fake.reads.last, 5)
         fake.answerRead(sequence: 5, unchanged: true)
         settle()
+        settle()   // it is asked for its mark, to be known by later
 
         // Copied again unchanged, it does not go again: the PC holds it.
         pasteboard.clearContents()
@@ -649,6 +650,7 @@ final class ClipboardBridgeTests: XCTestCase {
         bridge.syncNow()
         fake.answerRead(sequence: 4, unchanged: true)
         settle()
+        settle()   // it is asked for its mark, to be known by later
 
         bridge.syncNow()
         fake.answerRead(sequence: 5, hasImage: true)

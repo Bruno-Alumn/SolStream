@@ -595,6 +595,23 @@ def minimised(control, window):
     finally:
         control.ask({"cmd": "lock", "on": 0, **this}, "locked")
 
+    # Minimised between being placed and being held, it has no place of its own
+    # to be held at but one off every display.
+    try:
+        placed = control.ask({"cmd": "place", "x": 90, "y": 110, "w": 640, "h": 480, **this}, "placed")
+        wanted = tuple(placed[side] for side in "xywh")
+        show(window["id"], 6)
+        check(control.ask({"cmd": "lock", "on": 1, **this}, "locked").get("ok"),
+              "minimised by the time it is held")
+        watched(1)
+        show(window["id"], 9)
+        watched(2)
+        now = target_window(control)
+        check(now and tuple(now[side] for side in "xywh") == wanted,
+              f"it comes back to where it was placed, {wanted}: {now}")
+    finally:
+        control.ask({"cmd": "lock", "on": 0, **this}, "locked")
+
 
 # The C# compiler every Windows has.
 CSC = pathlib.Path(os.environ.get("SystemRoot", ""), "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
@@ -743,7 +760,8 @@ def web_app(control):
 def copy_here(text, kind=13):
     """Put text on the clipboard as a program on the PC does, or with none, empty it.
 
-    `kind` is the format it is put there as: CF_UNICODETEXT, or the name of one."""
+    `kind` is the format it is put there as: CF_UNICODETEXT, or the name of one.
+    Bytes go there as they are."""
     user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
     kernel.GlobalAlloc.restype = kernel.GlobalLock.restype = ctypes.c_void_p
     kernel.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
@@ -753,7 +771,7 @@ def copy_here(text, kind=13):
     user.SetClipboardData.restype = ctypes.c_void_p
     if isinstance(kind, str):
         kind = user.RegisterClipboardFormatW(kind)
-    data = (text or "").encode("utf-16-le") + b"\0\0"
+    data = text if isinstance(text, bytes) else (text or "").encode("utf-16-le") + b"\0\0"
     memory = kernel.GlobalAlloc(2, len(data))  # GMEM_MOVEABLE
     ctypes.memmove(kernel.GlobalLock(memory), data, len(data))
     kernel.GlobalUnlock(memory)
@@ -1111,7 +1129,17 @@ def test(host_exe, address, token, artifacts, target):
     check(refused.get("type") == "error", "it lists no windows without it")
     wrong = stranger.authenticate(os.urandom(16))
     check(wrong.get("ok") is False, "it refuses a wrong token")
+    # Nobody without the token rolls the log away: it keeps two megabytes.
+    for _ in range(200):
+        # Its end only once it is refused: whole at once, it is a line like any.
+        stranger.socket.sendall(b"x" * 20000)
+        answer = stranger.read()
+        stranger.socket.sendall(b"\n")
+        if answer.get("type") != "error":
+            raise Failed(f"a line too long is answered with {answer}")
     stranger.close()
+    said = (artifacts / "host.txt").read_text(errors="replace").count("skipping it")
+    check(0 < said <= 60, f"200 lines too long are {said} in the log")
     time.sleep(1)
 
     control = network_change(address, token, *place_held(address, token))
@@ -1260,6 +1288,30 @@ def test(host_exe, address, token, artifacts, target):
         send_picture(mark=mark)
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(back.get("image") and back.get("mark") == mark, "and with one when it was sent one")
+        # The Mac knows a picture it has seen by its length and first chunk.
+        def picture():
+            seq = control.ask({"cmd": "clipboard"}, "clipboard")["seq"]
+            for _ in range(10):  # Until its number settles, or another program lets go of it.
+                got = control.ask({"cmd": "clipboardImage", "seq": seq, "offset": 0}, "clipboardImage")
+                if got.get("ok"):
+                    return seq, (got["total"], got["data"])
+                time.sleep(0.2)
+                seq = control.ask({"cmd": "clipboard"}, "clipboard")["seq"]
+            raise Failed(f"the picture is not given: {got}")
+
+        def bitmap(red):
+            return (struct.pack("<IiiHHIIiiII", 40, 64, 64, 1, 32, 0, 0, 0, 0, 0, 0)
+                    + bytes((10, 20, red, 0)) * 64 * 64)
+
+        seen = []
+        for copy in (send_picture, send_picture, lambda: copy_here(bitmap(30), 8),
+                     lambda: copy_here(bitmap(30), 8), lambda: copy_here(bitmap(31), 8)):
+            copy()
+            seen.append(picture())
+        numbers, marks = zip(*seen)
+        check(len(set(numbers)) == 5 and marks[0] == marks[1] and marks[2] == marks[3],
+              "the same picture under another number is given the same, byte for byte")
+        check(len(set(marks)) == 3, "and another is not")
         copy_here("as files are", kind="SolStream Test")
         back = control.ask({"cmd": "clipboard"}, "clipboard")
         check(back.get("text") == "" and not back.get("image") and back.get("empty") is False,
