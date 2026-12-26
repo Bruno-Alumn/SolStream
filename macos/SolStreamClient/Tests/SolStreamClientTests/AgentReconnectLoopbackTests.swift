@@ -2127,7 +2127,7 @@ private func ownNetworkAddress() -> String? {
 
 /// What a connection reported, in order. Its callbacks arrive on the main
 /// queue, where the test reads it.
-private final class StateRecord {
+final class StateRecord {
     private(set) var states: [AgentConnection.State] = []
     /// Called for the first failure only. A second is for the test to count in
     /// `failures`, not to fulfil an expectation twice.
@@ -2154,7 +2154,7 @@ private final class StateRecord {
 
 /// What a host's connections saw, written from their threads and read by the
 /// test once they are done.
-private final class Observations {
+final class Observations {
     private let lock = NSLock()
     private var values: [String: Any] = [:]
 
@@ -2179,7 +2179,7 @@ private final class Observations {
 
 /// A host that serves each connection with a script of its own, on a thread of
 /// its own, listening on IPv6 loopback only.
-private final class ScriptedHost {
+final class ScriptedHost {
     private let queue = DispatchQueue(label: "ScriptedHost")
     private let script: (Int, ScriptedConnection) -> Void
     private var listener: NWListener?
@@ -2288,7 +2288,7 @@ private final class ScriptedHost {
 }
 
 /// One connection to the scripted host, read a line or a record at a time.
-private final class ScriptedConnection {
+final class ScriptedConnection {
     private let connection: NWConnection
     private let condition = NSCondition()
     private var received = Data()
@@ -2381,8 +2381,12 @@ private final class ScriptedConnection {
     ///   between the Mac's proof and the reply to it.
     /// - Parameter refusingFirst: refuse the first proof, whatever it proves,
     ///   and take the next.
+    /// - Parameter displays: the display list.
+    /// - Parameter beforeAnswer: run with the Mac's proof in and not answered.
     @discardableResult
-    func greetAndAuthenticate(token: String, early: [String] = [], refusingFirst: Bool = false)
+    func greetAndAuthenticate(token: String, early: [String] = [], refusingFirst: Bool = false,
+                              displays: String = ScriptedHost.displays,
+                              beforeAnswer: () -> Void = {})
         -> (auth: [String: Any], channel: ChannelCrypto)? {
         let challenge = ScriptedHost.randomHex(32)
         early.forEach(send)
@@ -2393,6 +2397,7 @@ private final class ScriptedConnection {
             send(#"{"type":"auth","ok":false}"#)
         }
         let proofLine = readLine(timeout: 5)
+        beforeAnswer()
         early.forEach(send)
         guard let auth = ScriptedHost.json(proofLine),
               auth["cmd"] as? String == "auth",
@@ -2422,7 +2427,7 @@ private final class ScriptedConnection {
         send(#"{"type":"auth","ok":true,"channelCrypto":2,"#
              + #""hpub":"\#(hostKey.publicKey.x963Representation.smtHex)","#
              + #""hauth":"\#(channel.hostAuth)"}"#)
-        sendRecord(ScriptedHost.displays, sealedBy: channel)
+        sendRecord(displays, sealedBy: channel)
         return (auth, channel)
     }
 }
