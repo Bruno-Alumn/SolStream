@@ -66,6 +66,7 @@
 #include "media/media_foundation.h"
 #include "media/overflow_gate.h"
 #include "media/receive_errors.h"
+#include "media/silent_client.h"
 #include "media/smt.h"
 #include "media/video_codec.h"
 #include "media/video_payload.h"
@@ -3139,18 +3140,45 @@ void TestHostStat() {
     using namespace media;
     unsigned char stat[kHostStatBytes];
     std::memset(stat, 0xEE, sizeof(stat));
-    PackHostStat(stat, false, false, 0x01020304, 0x1122334455667788);
+    PackHostStat(stat, false, false, 0, 0x01020304, 0x1122334455667788);
     const unsigned char well[] = {0x41, 0, 0, 0, 1, 2, 3, 4,
                                   0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
     static_assert(sizeof(well) == kHostStatBytes);
     CHECK(std::memcmp(stat, well, sizeof(well)) == 0);
-    PackHostStat(stat, true, false, 7, 0);
+    PackHostStat(stat, true, false, 0, 7, 0);
     CHECK(stat[1] == 0x01);
-    PackHostStat(stat, false, true, 7, 0);
+    PackHostStat(stat, false, true, 0, 7, 0);
     CHECK(stat[1] == 0x02);
-    PackHostStat(stat, true, true, 7, 0);
+    PackHostStat(stat, true, true, 0, 7, 0);
     CHECK(stat[1] == 0x03);
     CHECK(stat[2] == 0 && stat[3] == 0 && stat[7] == 7);
+    PackHostStat(stat, false, false, 0x0102, 7, 0);
+    CHECK(stat[1] == 0 && stat[2] == 1 && stat[3] == 2 && stat[7] == 7);
+}
+
+/// When a quiet Mac's keys are let go of, and when it is asked for them.
+void TestSilentClient() {
+    using namespace media;
+    // The Mac forgets a release it could not say after 5 s (owedNanos), and
+    // opens a new session after 5 s of hearing nothing.
+    static_assert(kInputLostAfterMs <= 5000.0 && kHeldThroughSilenceMs > 5000.0);
+    SilentClient client;
+    CHECK(!client.Heard());
+    // A gap its input outlives changes nothing.
+    CHECK(!client.Quiet(200) && !client.Quiet(5000));
+    CHECK(!client.Heard());
+    // Heard again before the keys were let go of: they are now, once.
+    CHECK(!client.Quiet(5200));
+    CHECK(client.Heard());
+    CHECK(!client.Heard());
+    // Gone: let go of once while it lasts, and asked for when it is back.
+    CHECK(!client.Quiet(6000));
+    CHECK(client.Quiet(6200));
+    CHECK(!client.Quiet(6400));
+    CHECK(client.Heard());
+    // And the next silence is a new one.
+    CHECK(!client.Quiet(200) && !client.Heard());
+    CHECK(client.Quiet(6200) && client.Heard());
 }
 
 // ── The encoder's frame ids ──────────────────────────────────────────────────
@@ -7354,6 +7382,7 @@ int wmain(int argc, wchar_t** argv) {
     TestSoundDefaultDevice();
     TestSoundDeviceAbsence();
     TestHostStat();
+    TestSilentClient();
     TestEncoderOrder();
     TestMediaFoundationTrouble();
     TestFeedLedger();

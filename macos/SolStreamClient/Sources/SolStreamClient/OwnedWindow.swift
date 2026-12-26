@@ -265,6 +265,10 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         inputCapture?.inputBecameLive()
     }
 
+    func hostLetGo() {
+        inputCapture?.hostLetGo()
+    }
+
     func hostCursorChanged(_ cursor: NSCursor) {
         metalView?.remoteCursor = cursor
     }

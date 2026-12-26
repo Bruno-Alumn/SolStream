@@ -1750,6 +1750,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
         ownedWindows.forEach { $0.inputBecameLive() }
     }
 
+    /// The PC let go of every key this side held, within the same session.
+    func hostLetGo() {
+        inputCapture?.hostLetGo()
+        ownedWindows.forEach { $0.hostLetGo() }
+    }
+
     /// Drive the host pointer to a known point in the picture, for `--test-input`.
     func sendTestPointer(normalizedX: Double, normalizedY: Double) {
         let sent = inputCapture?.sendUnitPosition(x: normalizedX, y: normalizedY) ?? false

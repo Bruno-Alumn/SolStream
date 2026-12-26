@@ -20,6 +20,15 @@ final class HostNotesTests: XCTestCase {
                        [.noSoundDevice, .softwareEncoder])
     }
 
+    func testTheCountOfLettingsGoIsReadAndOnlyANewerOneIsNews() {
+        XCTAssertEqual(SMTHostStat(plaintext: stat(0))?.lettingsGo, 0, "what an older host sends")
+        XCTAssertEqual(SMTHostStat(plaintext: Data([0x41, 0, 1, 2, 0, 0, 0, 7]))?.lettingsGo, 0x0102)
+        XCTAssertTrue(SMTHostStat.hasLetGo(1, since: 0))
+        XCTAssertFalse(SMTHostStat.hasLetGo(1, since: 1))
+        XCTAssertFalse(SMTHostStat.hasLetGo(0, since: 1), "a report that came late")
+        XCTAssertTrue(SMTHostStat.hasLetGo(0, since: 0xFFFF))
+    }
+
     /// A newer host's conditions are neither shown nor in the way of the
     /// acknowledgement, and one too short for that is refused, as before.
     func testUnknownConditionsAndShortReports() throws {

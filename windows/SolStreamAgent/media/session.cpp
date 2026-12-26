@@ -9,6 +9,7 @@
 #include "encoder.h"
 #include "host_stat.h"
 #include "input.h"
+#include "silent_client.h"
 #include "smt.h"
 #include "audio.h"
 #include "log.h"
@@ -121,15 +122,6 @@ constexpr size_t kSendQueueDepth = 24;
 /// that goes away leaves an encoder running and a window being captured, with
 /// nothing on the host to say so.
 constexpr int kSilenceTimeoutMs = 15000;
-
-/// How long a silent Mac's keys and buttons stay down. A Mac sends feedback
-/// twenty times a second, so it is gone long before this; but it hears of
-/// nothing when they are let go of, and believes them held. So this must be
-/// longer than the 5 s after which it gives a silent host up itself and opens
-/// a new session, which presses what the hand still holds: at 3 s, a gap in
-/// the Wi-Fi of between the two stopped a game walking with W still held. A gap
-/// only on the way here is still not covered: the Mac hears this PC all along.
-constexpr double kHeldThroughSilenceMs = 6000.0;
 
 LARGE_INTEGER g_frequency{};
 
@@ -246,6 +238,9 @@ struct MediaSession::Impl {
     /// moment there is no encoder. Set by the capture thread, read by the
     /// sender.
     std::atomic<bool> softwareEncoder{false};
+    /// How often the client's keys were let go of after a silence; see
+    /// silent_client.h.
+    std::atomic<uint16_t> lettingsGo{0};
     long long nextSlot = 0;
     double ticksPerByte = 0;
     /// The picture bytes in one video datagram; see video_payload.h. Written
@@ -1132,7 +1127,7 @@ void MediaSession::Impl::SenderLoop() {
             lastStat = now;
             unsigned char stat[kHostStatBytes];
             PackHostStat(stat, audio.NoDevice(), softwareEncoder.load(),
-                         input.Acknowledged(), (uint64_t) MicrosSinceStart(now));
+                         lettingsGo.load(), input.Acknowledged(), (uint64_t) MicrosSinceStart(now));
             SendSealed(stat, sizeof(stat));
         }
 
@@ -1305,7 +1300,7 @@ void MediaSession::Impl::HandlePlaintext(const unsigned char* plaintext, size_t 
 void MediaSession::Impl::ReceiveLoop() {
     unsigned char buffer[2048];
     ComplaintLimiter complaints;
-    bool releasedForSilence = false;
+    SilentClient silence;
     for (;;) {
         if (!running.load()) { break; }
         sockaddr_in from{};
@@ -1317,18 +1312,16 @@ void MediaSession::Impl::ReceiveLoop() {
             // key down -- a game walking, a drag going on -- for the fifteen
             // seconds until the session timed out. What a Mac that has gone
             // held is let go, and the session waits on for it; see
-            // kHeldThroughSilenceMs for how long that is. Only
+            // silent_client.h for how long that is. Only
             // here, where the receive has just come back empty: checked before
             // reading, a stall of this thread's own was taken for the Mac's
             // silence with its packets waiting in the socket.
             const long long heard = lastHeardAt.load();
-            if (heard != 0 && MillisBetween(heard, Now()) > kHeldThroughSilenceMs) {
-                if (!releasedForSilence && input.Holding()) {
-                    Log("[media] nothing from the client for %.0f s; letting go of what it held",
-                        kHeldThroughSilenceMs / 1000.0);
-                    input.ReleaseAll();
-                }
-                releasedForSilence = true;
+            if (heard != 0 && silence.Quiet(MillisBetween(heard, Now()))
+                && input.Holding()) {
+                Log("[media] nothing from the client for %.0f s; letting go of what it held",
+                    kHeldThroughSilenceMs / 1000.0);
+                input.ReleaseAll();
             }
             // The expected case is the 200 ms receive timeout, which is what lets
             // this loop notice `running` going false. Everything else has to be
@@ -1424,7 +1417,13 @@ void MediaSession::Impl::ReceiveLoop() {
             AskEncoderForIdr(false);
         }
         lastHeardAt.store(Now());
-        releasedForSilence = false;
+        // Before what this packet carries, which is newer.
+        if (silence.Heard()) {
+            Log("[media] heard from the client again after a silence too long for its "
+                "input; asking what it still holds");
+            input.ReleaseAll();
+            lettingsGo.fetch_add(1);
+        }
         HandlePlaintext(plaintext, plaintextLen);
     }
     // Let go of whatever the client was holding, here and now. A session ends
@@ -1621,6 +1620,7 @@ bool MediaSession::Start(const unsigned char* okm, const MediaConfig& config,
     s.pacerLateMs = 0.0;
     s.resender.Reset(config.resend, config.bitrate);
     s.softwareEncoder = false;
+    s.lettingsGo = 0;
     s.nextFrameId = 1;
 
     // The Mac's first choice this PC has a hardware encoder for, settled

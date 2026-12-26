@@ -201,6 +201,9 @@ final class StreamSession {
     /// What the PC says is wrong at its end, whenever that changes. On main.
     var onHostConditions: ((HostConditions) -> Void)?
 
+    /// The PC let go of what was held here; see `MediaClient`. On main.
+    var onHostLetGo: (() -> Void)?
+
     // MARK: - Watchdog
 
     /// Pictures the decoder has produced. Guarded by `frameCountLock`.
@@ -369,6 +372,10 @@ final class StreamSession {
                      + (conditions.contains(.softwareEncoder) ? ", encoding in software"
                                                               : ", encoding in hardware"))
             DispatchQueue.main.async { self?.onHostConditions?(conditions) }
+        }
+        media.onHostLetGo = { [weak self] in
+            Log.info("[session] the PC had heard nothing for seconds and let go of every key")
+            DispatchQueue.main.async { self?.onHostLetGo?() }
         }
         media.onEnded = { [weak self] reason in
             DispatchQueue.main.async {

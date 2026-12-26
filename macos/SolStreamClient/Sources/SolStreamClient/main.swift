@@ -2605,6 +2605,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // no longer be so.
         hostConditionsChanged([])
         session.onHostConditions = { [weak self] in self?.hostConditionsChanged($0) }
+        session.onHostLetGo = { [weak self] in self?.appWindows.forEach { $0.hostLetGo() } }
 
         session.onPhase = { [weak self, weak agent, weak session] phase in
             guard let self else { return }
@@ -2846,6 +2847,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             old.onPhase = nil
             old.onLiveness = nil
             old.onHostConditions = nil
+            old.onHostLetGo = nil
             old.stop()
         }
         session = nil

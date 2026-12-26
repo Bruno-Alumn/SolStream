@@ -157,7 +157,8 @@ class Stream:
         self.first_is_key = None
         self.pongs, self.acknowledged, self.sequence, self.largest = 0, 0, 0, 0
         self.said_goodbye = False
-        self.conditions = 0
+        self.conditions, self.lettings_go = 0, 0
+        self.mute = False   # as if nothing sent arrived, while all of the host's does
         self.last_ping = 0.0
         self.last_frame = 0
         self.pending = []
@@ -207,7 +208,7 @@ class Stream:
                 raise Failed(f"{what} (after {seconds} s: {self.pictures} pictures, "
                              f"{self.decoded} decoded, {len(self.parts)} incomplete, "
                              f"{self.pongs} pongs, input acknowledged to {self.acknowledged})")
-            if now - self.last_ping > 0.1:
+            if not self.mute and now - self.last_ping > 0.1:
                 self.last_ping = now
                 self._packet(bytes([PING]) + struct.pack(">Q", int(now * 1e6)))
                 want_key = 0x01 if self._wants_key() else 0
@@ -231,6 +232,7 @@ class Stream:
                 self.pongs += 1
             elif body[0] == HOST_STAT:
                 self.conditions = body[1]
+                self.lettings_go = int.from_bytes(body[2:4], "big")
                 self.acknowledged = int.from_bytes(body[4:8], "big")
                 self.pending = [e for e in self.pending if e[0] > self.acknowledged]
             elif body[0] == BYE:
@@ -940,6 +942,46 @@ def displays_change(address, token):
         time.sleep(4)
 
 
+def held_through_silence(stream, log):
+    """W held while only the Mac's packets are lost.
+
+    The host keeps it for six seconds, then lets go, and says so once it hears
+    the Mac again; after a gap of between five and six, on hearing it.
+    """
+    w = 0x57
+
+    def released():
+        # tkinter's 2 is a key pressed and 3 one let go of.
+        events = [line.split()[0] for line in log.read_text(encoding="utf-8").splitlines()
+                  if line.split()[1:2] == [str(w)]]
+        return bool(events) and events[-1] == "3"
+
+    def silence(seconds):
+        stream.mute = True
+        until = time.monotonic() + seconds
+        stream.run(lambda: time.monotonic() >= until, seconds + 5, "")
+
+    for gap, held_until in ((8, 5), (5.4, 5.2)):
+        before = stream.lettings_go
+        stream.input(8, struct.pack(">HBB", 0x11, 1, 0))
+        stream.settle("W was never acknowledged")
+        time.sleep(0.2)
+        silence(held_until)
+        check(not released(), f"W is still held after {held_until} s of silence")
+        silence(gap - held_until)
+        if gap > 7:
+            check(released(), "and let go of by itself later")
+        check(stream.lettings_go == before, "which it does not say before it hears the Mac")
+        stream.mute = False
+        stream.run(lambda: stream.lettings_go == before + 1, 3,
+                   "the host never said that it let go")
+        stream.run(lambda: released(), 3, "W stayed down")
+        check(True, f"heard again after {gap} s, it lets go and says so")
+    # Known to be up: a release of its own changes nothing.
+    stream.input(8, struct.pack(">HBB", 0x11, 0, 0))
+    stream.settle("W's release was never acknowledged")
+
+
 def test(host_exe, address, token, artifacts, target):
     print("Pairing", flush=True)
     stranger = Control(address, token)
@@ -1032,6 +1074,9 @@ def test(host_exe, address, token, artifacts, target):
         expect("Command-C where the layout has no C", "ctrl+c")
         stream.key(0x42)
         expect("and back", "F8")
+
+        print("Held keys, and nothing heard from the Mac", flush=True)
+        held_through_silence(stream, artifacts / "keys.txt")
 
         print("Clipboard and files", flush=True)
         text = f"héllo {time.time()}"

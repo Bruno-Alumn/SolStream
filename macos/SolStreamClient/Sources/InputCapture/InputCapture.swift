@@ -1396,6 +1396,42 @@ public final class InputCapture {
         }
     }
 
+    /// The PC has let go of all it held for this Mac, after hearing nothing
+    /// from it for some seconds, and hears it again: press what the hand still
+    /// holds. The session is the same one, so unlike in `inputBecameLive`
+    /// nothing is forgotten. A key pressed or let go of just now may have
+    /// reached the PC after it let go, and must be let go of there as ever.
+    ///
+    /// No button: a drag that was cut short would start anew, on whatever is
+    /// under the pointer by now.
+    public func hostLetGo() {
+        guard isCapturing else { return }
+        let flags = modifierFlagsNow()
+        syncModifiers(to: flags)
+        let modifiers = Self.modifiers(from: flags)
+        // Control and Command are one key on the PC.
+        var pressed: Set<UInt16> = []
+        for key in Self.modifierKeys where lastDeviceFlags & key.deviceMask != 0
+            && pressed.insert(key.windowsKeyCode).inserted {
+            emit(keyPacket(key.hostKey, pressed: true, modifiers: modifiers))
+        }
+        // What Alt was held for has been and gone: let go of now, it is no tap.
+        maskAltTap()
+        guard keyStateAnswers else { return }
+        for code in heldKeys.keys.sorted() {
+            guard let held = heldKeys[code] else { continue }
+            let down = isKeyPhysicallyDown(code)
+            emit(keyPacket(held.key, pressed: down, modifiers: modifiers,
+                           character: down ? keyCharacters[code] : nil,
+                           letter: down ? keyLetters[code] : nil))
+            guard !down else { continue }
+            heldKeys[code] = nil
+            keysSeenDown.remove(code)
+            keyCharacters[code] = nil
+            keyLetters[code] = nil
+        }
+    }
+
     /// A button's bit in `NSEvent.pressedMouseButtons`: the left is 0, the
     /// right 1, and the rest by AppKit's button number.
     static func pressedMask(of button: SMTInput.MouseButton) -> Int {
