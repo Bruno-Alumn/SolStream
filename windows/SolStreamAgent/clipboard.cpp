@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <mutex>
 
+#include "clipboard_lock.h"
 #include "clipboard_look.h"
 #include "transfer.h"
 #include "util.h"
@@ -28,32 +29,6 @@ const MarkerFormats& Formats() {
     static const MarkerFormats formats;
     return formats;
 }
-
-/// The clipboard is a shared, contended resource: another process can hold it
-/// open, and OpenClipboard fails rather than waiting.
-class ClipboardLock {
-public:
-    ClipboardLock() {
-        for (int attempt = 0; attempt < 10 && !held_; ++attempt) {
-            held_ = OpenClipboard(nullptr) != FALSE;
-            if (!held_) {
-                Sleep(20);
-            }
-        }
-    }
-    ~ClipboardLock() {
-        if (held_) {
-            CloseClipboard();
-        }
-    }
-    bool held() const { return held_; }
-
-    ClipboardLock(const ClipboardLock&) = delete;
-    ClipboardLock& operator=(const ClipboardLock&) = delete;
-
-private:
-    bool held_ = false;
-};
 
 }  // namespace
 

@@ -12,6 +12,7 @@
 #include <new>
 
 #include "clipboard.h"
+#include "clipboard_lock.h"
 #include "media/log.h"
 #include "util.h"
 
@@ -31,31 +32,6 @@ const GUID kPngContainer = {0x1b7cfaf4, 0x713f, 0x473c,
                             {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}};
 const GUID kBgra32 = {0x6fddc324, 0x4e03, 0x4bfe,
                       {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}};
-
-/// The clipboard, opened with retries: another program may hold it a moment.
-/// The same as clipboard.cpp's, which keeps its own private.
-class ClipboardLock {
-public:
-    ClipboardLock() {
-        for (int attempt = 0; attempt < 10 && !held_; ++attempt) {
-            held_ = OpenClipboard(nullptr) != FALSE;
-            if (!held_) {
-                Sleep(20);
-            }
-        }
-    }
-    ~ClipboardLock() {
-        if (held_) {
-            CloseClipboard();
-        }
-    }
-    ClipboardLock(const ClipboardLock&) = delete;
-    ClipboardLock& operator=(const ClipboardLock&) = delete;
-    bool held() const { return held_; }
-
-private:
-    bool held_ = false;
-};
 
 /// COM for the Imaging Component, for the length of one conversion: the
 /// client thread's apartment belongs to the media path's WinRT calls.

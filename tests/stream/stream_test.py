@@ -865,14 +865,23 @@ def closed_or_hung(control):
         program.tell("promise not looked at either")
         number = ctypes.windll.user32.GetClipboardSequenceNumber()
 
-        def asked_meanwhile():
-            control.send({"cmd": "clipboard", "seq": number})
-            time.sleep(0.1)
-        copy_here(words, holding=asked_meanwhile)
-        answer = control.read()
-        while answer.get("type") != "clipboard":
+        def copy_during(command):
+            """Copy on the PC while the host is given something to do with the clipboard."""
+            def meanwhile():
+                control.send({"cmd": "clipboard", **command})
+                time.sleep(0.1)
+            copy_here(words, holding=meanwhile)
             answer = control.read()
-        check(answer.get("text") == words, "what is copied while the host waits to look is given")
+            while answer.get("type") != "clipboard":
+                answer = control.read()
+            return answer
+
+        # copy_here fails where the host takes the clipboard from it.
+        check(copy_during({"seq": number}).get("text") == words,
+              "what is copied while the host waits to look is given")
+        check(copy_during({"text": "from the Mac"}).get("ok") is True,
+              "and the Mac's own copy waits for one being made")
+        check(settled(control).get("text") == "from the Mac", "and is there after it")
 
 
 class DevMode(ctypes.Structure):
