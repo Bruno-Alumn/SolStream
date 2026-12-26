@@ -970,10 +970,12 @@ final class ClipboardBridge {
     private func askHost(_ done: @escaping (AgentConnection.RemoteClipboard?, _ hadPicture: Bool) -> Void) {
         var mark: String?
         if keepsUntaken, case .picture(let known) = held { mark = known }
+        // Not read below, which runs on the connection's queue.
+        let markless = markless
         host.read(lastRemoteSequence) { [weak self, host] remote in
             guard let mark, let remote, !remote.isUnchanged, remote.hasImage, remote.text.isEmpty,
                   remote.isOurs != true else { return done(remote, false) }
-            if let markless = self?.markless, markless.sequence == remote.sequence, Date() < markless.until {
+            if let markless, markless.sequence == remote.sequence, Date() < markless.until {
                 return done(nil, false)
             }
             host.imageMark(remote.sequence) { found in

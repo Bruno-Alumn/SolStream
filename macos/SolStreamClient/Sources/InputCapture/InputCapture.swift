@@ -960,7 +960,10 @@ public final class InputCapture {
             // After an ⌥ dead key that went to the PC it has that one's accent
             // on it. After one that waits here it types that, and with ⌥ held
             // it cannot do so as a key.
-            let left = isDead ? pressAfter(event, accentWaits ? accentState : 0) : nil
+            var left = isDead ? pressAfter(event, accentWaits ? accentState : 0) : nil
+            // The accent before it would have been typed: gone, with the layout
+            // it was pressed on.
+            if left?.types.isEmpty == false, (event.characters ?? "").isEmpty { left = pressAfter(event, 0) }
             let typesAccent = accentWaits && event.modifierFlags.contains(.option)
             if isDead, typesMacCharacters,
                (event.characters ?? "").isEmpty || followsDeadKey || typesAccent,
@@ -980,6 +983,7 @@ public final class InputCapture {
                 followsDeadKey = false
                 return true
             }
+            let fromProgram = followsDeadKey && isTypedByProgram(event)
             // Delete takes the waiting accent back. The PC never had it, and
             // would delete what was typed before.
             let accentWaited = accentWaits
@@ -1002,7 +1006,7 @@ public final class InputCapture {
             // A key already down on the host is let go of as it was pressed.
             // Anything else is first asked whether a key typed it at all --
             // except the key after a dead key, see `followsDeadKey`.
-            let afterDeadKey = followsDeadKey
+            let afterDeadKey = followsDeadKey && !fromProgram
             if event.type == .keyDown {
                 followsDeadKey = isDead && !accentWaits && !accentWaited
             }
@@ -1096,8 +1100,11 @@ public final class InputCapture {
             }
             // The modifiers this key is typed with, as the event says they
             // are, before the key itself: see `syncModifiers`.
+            let hadOption = lastDeviceFlags & Self.optionBits != 0
             syncModifiers(to: event.modifierFlags)
             let pressed = event.type == .keyDown
+            // A release puts nothing under an Alt that goes down for it.
+            if !pressed, !hadOption { maskAltTap() }
             if pressed {
                 modifiersAlone = false
                 if isKeyPhysicallyDown(event.keyCode) {
@@ -1193,10 +1200,19 @@ public final class InputCapture {
         return pressAlone(event)?.isDead ?? false
     }
 
+    /// Whether a program typed what comes after a dead key: not what the key
+    /// types, with the accent on it or without. A single letter that is not
+    /// ASCII may be one the layout, switched since, does not compose any more.
+    private func isTypedByProgram(_ event: NSEvent) -> Bool {
+        switch keyOrigin(of: event) {
+        case .key: return false
+        case .text(let text) where text.count == 1 && !text.utf8.allSatisfy({ $0 < 0x80 }): return false
+        case .standIn, .text: return pressAfter(event, accentState)?.types != event.characters
+        }
+    }
+
     /// What a key types with no dead key before it.
     private func withoutAccent(_ event: NSEvent) -> String? {
-        // Nor is there one on what a program types.
-        guard keyOrigin(of: event) == .key else { return event.characters }
         if let alone = pressAlone(event) { return alone.types }
         let plain = event.charactersIgnoringModifiers
         // Shift is in it already, and Caps Lock is not.

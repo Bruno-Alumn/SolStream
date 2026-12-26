@@ -206,12 +206,41 @@ final class InputBetweenKeysTests: XCTestCase {
 
     /// A program types after an ⌥ dead key: that has no accent on it.
     func testTextFromAProgramAfterAnOptionDeadKeyIsWhole() throws {
+        for (program, expected) in [("Hi", "Hi"), ("\r", "<1C>"), ("\t", "<0F>"), (" ", " ")] {
+            let (capture, packets) = rig()
+            defer { capture.disableCapture() }
+            try use("US", in: capture)
+            capture.handleKeyEvent(keyEvent(0x0E, "", ignoring: "´", option))
+            let before = packets().count
+            capture.handleKeyEvent(keyEvent(0x00, program, ignoring: program))
+            XCTAssertEqual(typed(Array(packets()[before...])), expected, "\(packets())")
+        }
+    }
+
+    /// A dead key, another layout, and a dead key of that: only its accent
+    /// waits, and typed by the same key again it leaves nothing for Delete.
+    func testAnAccentFromAnotherLayoutIsGone() throws {
+        let (capture, packets) = rig()
+        defer { capture.disableCapture() }
+        try type([(0x21, [])], on: "Belgian", in: capture)
+        let shift = NSEvent.ModifierFlags(rawValue: shiftBits)
+        try type([(0x16, shift), (0x16, shift), (0x33, [])], on: "Brazilian-ABNT2", in: capture)
+        XCTAssertEqual(typed(packets()), "^<0E>")
+    }
+
+    /// Text typed with a key held under ⌥, and that key let go of.
+    func testAltPutBackByAReleaseIsNoTap() throws {
         let (capture, packets) = rig()
         defer { capture.disableCapture() }
         try use("US", in: capture)
-        capture.handleKeyEvent(keyEvent(0x0E, "", ignoring: "´", option))
-        capture.handleKeyEvent(keyEvent(0x00, "Hi", ignoring: "Hi"))
-        XCTAssertEqual(text(packets()), "Hi")
+        capture.modifierFlagsNow = { [option] in option }
+        capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", option, .flagsChanged))
+        capture.handleKeyEvent(keyEvent(0x13, "™", ignoring: "2", option))
+        capture.sendText("x")
+        let before = packets().count
+        capture.handleKeyEvent(keyEvent(0x13, "™", ignoring: "2", option, .keyUp))
+        capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", [], .flagsChanged))
+        XCTAssertTrue(isMasked(Array(packets()[before...])), "\(packets())")
     }
 
     /// Alt goes down on the PC again after text that was typed without it, and
