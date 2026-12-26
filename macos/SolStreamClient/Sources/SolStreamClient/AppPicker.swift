@@ -286,7 +286,13 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// place.
     var searchText: String {
         get { searchField.stringValue }
-        set { searchField.stringValue = newValue }
+        set {
+            searchField.stringValue = newValue
+            // Being typed in, it is left all selected, and the next key would
+            // replace it.
+            searchField.currentEditor()?.selectedRange =
+                NSRange(location: (newValue as NSString).length, length: 0)
+        }
     }
 
     /// - Parameter quietly: nobody asked for it just now: the keyboard stays

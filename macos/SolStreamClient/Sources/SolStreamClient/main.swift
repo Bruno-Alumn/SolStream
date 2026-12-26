@@ -765,11 +765,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let clicked = pendingWindow, left = leftOpen, typed = picker.searchText
         let inUse = NSApp.isActive && picker.window.isKeyWindow
         let minimised = picker.window.isMiniaturized
+        // An open under way goes on over the same connection, and says on the
+        // new list how it went; no second one beside it meanwhile.
+        let opening = picker.isOpening ? picker.statusText : nil
         picker.close()
         forgetPicker()
         pendingOpen = link
         showPicker(host: address, reusing: agent, quietly: !inUse)
         self.picker?.searchText = typed
+        if let opening { self.picker?.showBusy(opening) }
         if minimised { self.picker?.window.miniaturize(nil) }
         pendingWindow = clicked?.at(address)
         leftOpen = left.map { $0.at(address) }
@@ -2018,6 +2022,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func presentApps(host: String, agent: AgentConnection, targets: [RemoteWindow],
                              display: RemoteDisplay, config: StreamConfig,
                              media: AgentConnection.MediaSession) {
+        // Where the PC is by now: the list may have moved with it since the
+        // app was clicked. See `movePicker`.
+        let host = pickerHost ?? host
+        openingLink?.host = host
         // The host has agreed to stream and windows are about to be shown, so
         // the picker has done its job. It was kept open all the way through the
         // negotiation so that a refusal had somewhere to be said; see `attach`.

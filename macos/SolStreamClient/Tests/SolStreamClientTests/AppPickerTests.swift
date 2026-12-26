@@ -82,6 +82,19 @@ final class AppPickerTests: XCTestCase {
         XCTAssertTrue(table.rows(in: table.visibleRect).contains(0))
     }
 
+    /// A search carried over to the list that takes this one's place goes on
+    /// where it was: the next key adds to it.
+    func testASearchCarriedOverIsNotReplacedByTheNextKey() throws {
+        let picker = makePicker()
+        let window = try XCTUnwrap(picker.window)
+        window.layoutIfNeeded()
+        window.makeFirstResponder(try XCTUnwrap(find(DS.Field.self, in: window.contentView)))
+        picker.searchText = "cal"
+        let editor = try XCTUnwrap(window.firstResponder as? NSText)
+        editor.insertText("c")
+        XCTAssertEqual(picker.searchText, "calc")
+    }
+
     // MARK: - Back from an app that went away
 
     /// The reason stays over the counts as the list refreshes, until something
