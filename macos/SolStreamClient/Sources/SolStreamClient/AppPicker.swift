@@ -332,8 +332,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         //
         // A launch already under way owns the list — the row is showing its
         // progress and the window it is waiting for is about to appear, which
-        // would rebuild the list out from under it.
-        guard !isBusy else { return }
+        // would rebuild the list out from under it. A list that has shown
+        // nothing yet is filled all the same: it took over an open from the one
+        // before it, and was empty until that ended.
+        guard !isBusy || !hasPresented else { return }
         // And nobody asked for this refresh, so it must not move the selection.
         // applyFilter drops it back to the first row, which is right when the
         // person is typing and wrong when something opened Notepad on the PC
@@ -360,11 +362,11 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // A row gone is a quit done; its marker goes with it.
         quittingKeys.formIntersection(built.map(\.key))
         hasPresented = true
-        setSpinning(false)
+        if !isBusy { setSpinning(false) }
         // A failure stays said until somebody does something: a refresh of
         // the lists -- which follows a failed open -- would otherwise put the
         // counts over the reason a moment after it appeared.
-        if !showsFailure {
+        if !showsFailure, !isBusy {
             statusLabel.stringValue = (note.map { $0 + "\n" } ?? "")
                 + "\(windows.count) window\(windows.count == 1 ? "" : "s") open"
                 + " · \(apps.count) app\(apps.count == 1 ? "" : "s")"
@@ -420,6 +422,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     /// An open under way from this picker, which owns the list until it ends.
     var isOpening: Bool { isBusy }
+
+    /// What was last said of that open, which a connection's failure may have
+    /// taken the place of on the status line.
+    private(set) var openingText: String?
 
     /// What the status line says.
     var statusText: String { statusLabel.stringValue }
@@ -491,6 +497,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         showsFailure = false
         note = nil
         setSpinning(true)
+        openingText = message
         statusLabel.textColor = DS.textMuted
         statusLabel.stringValue = message
         if window.isKeyWindow { MainActor.assumeIsolated { _ = statusVoice.say(message) } }
@@ -509,6 +516,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         setSpinning(false)
         let previous = busyKey
         isBusy = false
+        openingText = nil
         busyKey = nil
         reloadRows(withKey: previous)
         openButton.isEnabled = tableView.selectedRow >= 0

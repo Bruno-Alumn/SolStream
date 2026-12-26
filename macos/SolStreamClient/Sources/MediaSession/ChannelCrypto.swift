@@ -147,6 +147,16 @@ public final class ChannelCrypto {
     /// Returns nil when more bytes are needed; throws when the stream is no
     /// longer trustworthy.
     public func open(from buffer: inout Data) throws -> Data? {
+        try open(from: &buffer, using: fromHost)
+    }
+
+    /// What the HOST would read; see `sealAsHost`.
+    func openAsHost(_ record: Data) throws -> Data? {
+        var record = record
+        return try open(from: &record, using: toHost)
+    }
+
+    private func open(from buffer: inout Data, using direction: SMTDirection) throws -> Data? {
         guard buffer.count >= 4 else { return nil }
         let base = buffer.startIndex
         var sealedLength = 0
@@ -161,7 +171,7 @@ public final class ChannelCrypto {
         // A fresh window each time: the counter must be exactly the next one, so
         // a sliding window would accept a reordering TCP cannot produce.
         var window = SMTReplayWindow()
-        guard let (plaintext, counter) = SMTPacket.open(record, direction: fromHost,
+        guard let (plaintext, counter) = SMTPacket.open(record, direction: direction,
                                                         window: &window),
               counter == expectedCounter else {
             throw Failure.tampered

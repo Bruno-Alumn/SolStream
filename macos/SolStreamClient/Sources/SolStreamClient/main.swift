@@ -105,8 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// just after `pendingOpen`. Handed to `comingBack` once the picker opens
     /// what that asks for, and to `bringBackNext` once the stream has begun.
     var leftOpen: [LeftOpen] = []
-    private var comingBack: [LeftOpen] = []
-    private var bringingBack: [LeftOpen] = []
+    var comingBack: [LeftOpen] = []
+    private(set) var bringingBack: [LeftOpen] = []
     /// One of them is on its way.
     private var isBringingBack = false
     /// How often in a row the PC gave no list to find it in.
@@ -147,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The search for the PC of a stream that lost it; see `lookForStreamPC`.
     private var streamPCSearch: MovedPC?
     /// It answered at its old address again, and was left to come back there.
-    private var preferredOldAddress = false
+    private(set) var preferredOldAddress = false
     /// Handed over before launching had finished, and opened once it has.
     private var queuedLink: AppLink?
     private var didFinishLaunching = false
@@ -155,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Which PC the picker is showing, what it can launch, and how to have
     /// it list them again.
     private(set) var pickerHost: String?
-    private var pickerApps: [RemoteApp] = []
+    var pickerApps: [RemoteApp] = []
     private var refillPicker: (() -> Void)?
     /// What is being opened, then what the stream on screen is: kept at quit
     /// for next time, and what Add to Dock adds.
@@ -778,16 +778,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let minimised = picker.window.isMiniaturized
         // An open under way goes on over the same connection, and says on the
         // new list how it went; no second one beside it meanwhile.
-        let opening = picker.isOpening ? picker.statusText : nil
+        let opening = picker.openingText
+        // And knows what is installed before the new list does, or it takes
+        // Paint 3D's window for Paint; see `LaunchMatch`.
+        let apps = pickerApps
         picker.close()
         forgetPicker()
         pendingOpen = link
         showPicker(host: address, reusing: agent, quietly: !inUse)
+        pickerApps = apps
         self.picker?.searchText = typed
         if let opening { self.picker?.showBusy(opening) }
         if minimised { self.picker?.window.miniaturize(nil) }
         pendingWindow = clicked?.at(address)
         leftOpen = left.map { $0.at(address) }
+        comingBack = comingBack.map { $0.at(address) }
     }
 
     /// The PC being streamed has not answered for a while: look for it at
@@ -1956,8 +1961,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // What the Settings window chose, under whatever the command line set.
-        var config = StreamSettings.shared.apply(to: baseConfig, host: route(host),
+        // What the Settings window chose, under whatever the command line set,
+        // for the way to the PC there is now: the list may have moved with it.
+        var config = StreamSettings.shared.apply(to: baseConfig, host: route(pickerHost ?? host),
                                                  overrides: QualityPill.commandLineOverrides)
         Log.info("[stream] \(Self.describe(config))")
         // The encode canvas matches the capture display, which makes the scale

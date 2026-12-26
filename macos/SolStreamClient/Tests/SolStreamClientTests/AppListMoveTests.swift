@@ -2,6 +2,7 @@ import AppKit
 import Network
 import XCTest
 @testable import AgentChannel
+@testable import MediaSession
 @testable import SolStreamClient
 
 /// The app list following its PC to another address, in the app itself: a
@@ -105,8 +106,7 @@ final class AppListMoveTests: XCTestCase {
     func testTheOldAddressIsPreferredWhenItAnswers() throws {
         try loseStream()
         let new = try listenForThePC(on: Self.new)
-        // Back where it was from the moment it is knocked for there, so that
-        // only that knock can have brought the connection back.
+        // Back where it was only once it is knocked for there.
         network.reachable = { [unowned self] address in
             DispatchQueue.main.sync {
                 guard address == Self.old, network.asked == [Self.old] else { return false }
@@ -135,6 +135,7 @@ final class AppListMoveTests: XCTestCase {
         app.showPicker(host: Self.old, reusing: agent)
         waitUntil("the list has moved") { app.pickerHost == Self.new }
         XCTAssertEqual(network.asked, [Self.old])
+        waitUntil("the next loss starts afresh") { !app.preferredOldAddress }
     }
 
     /// Another PC by the same name, at an address the lost one had once: the
@@ -219,12 +220,12 @@ final class AppListMoveTests: XCTestCase {
         try moveWhileProving(during: { [app] in
             let list = try XCTUnwrap(app?.picker)
             list.present(windows: [Self.window], apps: [])
-            let table = try XCTUnwrap(self.table(in: list))
-            table.keyDown(with: NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: list.window.windowNumber, context: nil, characters: "\r",
-                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
-            XCTAssertTrue(list.isOpening)
+            try self.pressReturn(in: list)
+            // The windows Try Again brings back beside it, and a drop said over
+            // what the list was saying of the open.
+            app?.comingBack = [.init(link: AppLink(host: Self.old, name: "Paint"), windowID: 8,
+                                     windowClass: "Paint", pid: 80)]
+            list.showFailure("The connection dropped.", isConnection: true)
         })
         let list = try XCTUnwrap(app.picker)
         XCTAssertTrue(list.isOpening, "a second one could be opened beside it")
@@ -236,6 +237,54 @@ final class AppListMoveTests: XCTestCase {
         XCTAssertEqual(app.streamHost, Self.new)
         XCTAssertEqual(app.streamLink, Self.notepad(at: Self.new))
         XCTAssertEqual(app.lastStreamed, Self.notepad(at: Self.new))
+        XCTAssertEqual(app.bringingBack.map(\.link), [AppLink(host: Self.new, name: "Paint")])
+    }
+
+    /// Paint, picked just before the list moved, is started, not taken to be
+    /// the Paint 3D already open: which apps there are is known all along, not
+    /// only once the new list has asked.
+    func testAnAppPickedAsTheListMovesIsNotTakenForAnother() throws {
+        let seen = Observations()
+        let paint = RemoteApp(name: "Paint", path: "paint.lnk")
+        try moveWhileProving(during: { [app] in
+            let list = try XCTUnwrap(app?.picker)
+            let apps = [paint, RemoteApp(name: "Paint 3D", path: "paint3d.lnk")]
+            app?.pickerApps = apps
+            list.present(windows: [], apps: apps)
+            list.highlight(.launch(paint))
+            try pressReturn(in: list)
+        }, after: { connection, channel in
+            // The windows there are, and nothing else is answered.
+            var isFirst = true
+            while let record = connection.readRecord(timeout: 60),
+                  let request = try? channel.openAsHost(record),
+                  let command = ScriptedHost.json(String(decoding: request, as: UTF8.self))?["cmd"]
+                    as? String {
+                seen.append("asked", command)
+                guard isFirst, command == "windows" else { continue }
+                isFirst = false
+                connection.sendRecord(#"{"type":"windows","windows":[{"id":5,"pid":6,"#
+                    + #""title":"Untitled - Paint 3D","class":"P","x":0,"y":0,"w":10,"h":10}]}"#,
+                                      sealedBy: channel)
+            }
+        })
+        func asked() -> [String] { seen.get("asked") as? [String] ?? [] }
+        waitUntil("it is opened") { asked().contains { !["windows", "apps", "ping"].contains($0) } }
+        XCTAssertTrue(asked().contains("launch"), "\(asked())")
+    }
+
+    /// The new list shows what the PC has while the open goes on, and goes on
+    /// saying what is being opened.
+    func testAListThatTookOverAnOpenIsFilled() throws {
+        let list = AppPicker(host: Self.new, onChoose: { _ in }, onCancel: {})
+        list.showBusy("Opening Notepad on TEST-PC…")
+        list.present(windows: [Self.window], apps: [])
+        XCTAssertEqual(table(in: list)?.numberOfRows, 1)
+        XCTAssertEqual(list.statusText, "Opening Notepad on TEST-PC…")
+        XCTAssertTrue(list.isOpening)
+        // From then on it is left alone, as any list with an open under way is.
+        list.present(windows: [], apps: [])
+        XCTAssertEqual(table(in: list)?.numberOfRows, 1)
     }
 
     // MARK: - A refusal for good
@@ -333,7 +382,7 @@ final class AppListMoveTests: XCTestCase {
     private func loseStream() throws {
         let lose = DispatchSemaphore(value: 0)
         let host = ScriptedHost { _, connection in
-            _ = connection.greetAndAuthenticate(token: Self.token)
+            _ = connection.greetAndAuthenticate(token: Self.token, displays: Self.virtualDisplay)
             _ = lose.wait(timeout: .now() + 30)
             connection.close()
         }
@@ -352,13 +401,16 @@ final class AppListMoveTests: XCTestCase {
 
     /// The list moves to the new address, with `during` run on the old list
     /// while the PC there has yet to prove itself.
-    private func moveWhileProving(during: () throws -> Void) throws {
+    /// - Parameter after: what that PC does then; asked for its lists, it
+    ///   says nothing unless this does, and what waits for them waits.
+    private func moveWhileProving(during: () throws -> Void,
+                                  after: ((ScriptedConnection, ChannelCrypto) -> Void)? = nil) throws {
         let proof = Held()
         try loseStream()
         try listen(on: Self.new) { _, connection in
-            _ = connection.greetAndAuthenticate(token: Self.token, displays: Self.virtualDisplay,
-                                                beforeAnswer: proof.wait)
-            // Asked for its lists, it says nothing: what waits for them waits.
+            let session = connection.greetAndAuthenticate(
+                token: Self.token, displays: Self.virtualDisplay, beforeAnswer: proof.wait)
+            if let session { after?(connection, session.channel) }
         }
         network.there = [.init(name: "TEST-PC", address: Self.new)]
         app.showPicker(host: Self.old, reusing: agent)
@@ -395,6 +447,15 @@ final class AppListMoveTests: XCTestCase {
     private func pair(at address: String) {
         TokenStore.set(Self.token, for: address)
         TokenStore.setName("TEST-PC", for: address)
+    }
+
+    /// Open the selected row.
+    private func pressReturn(in list: AppPicker) throws {
+        try XCTUnwrap(table(in: list)).keyDown(with: NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: list.window.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        XCTAssertTrue(list.isOpening)
     }
 
     private func table(in list: AppPicker) -> NSTableView? {
