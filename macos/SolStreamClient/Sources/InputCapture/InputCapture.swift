@@ -1076,12 +1076,15 @@ public final class InputCapture {
                     letter = keyLetters[event.keyCode]
                     // What it types by now: ´ and then E held is "éee".
                     if character != nil, !afterDeadKey, event.modifierFlags.isDisjoint(with: [.command, .control]) {
-                        // Nothing: dead by now, Shift having come or gone.
-                        if (characters ?? "").isEmpty {
+                        // Dead by now, Shift or ⌥ having come or gone, whether
+                        // it types nothing or the accent before.
+                        if (characters ?? "").isEmpty || pressAlone(event)?.isDead == true {
                             repeatDeadKey(event)
                             return true
                         }
-                        if !event.modifierFlags.contains(.option) {
+                        if characters == "\u{A0}", character != "\u{A0}", event.modifierFlags.contains(.option) {
+                            character = " "
+                        } else if !event.modifierFlags.contains(.option) {
                             character = characters == " " ? " "
                                 : Self.characterToSend(characters: characters, flags: event.modifierFlags,
                                                        isOptionLetter: { _ in false }) ?? character
@@ -1183,6 +1186,11 @@ public final class InputCapture {
             // Put back after text that was typed without it, by another
             // modifier: there may be nothing under it before it comes up.
             if !isOptions, !hadOption { maskAltTap() }
+            // ⌘ may have been let go of on the PC before, by a program's key
+            // without it, and a key let go of since was not said to be.
+            if event.keyCode == 0x37 || event.keyCode == 0x36, !flags.contains(.command) {
+                releaseChordKeys()
+            }
             // Never swallowed: AppKit tracks modifier state from these, and a
             // window that stops seeing them is one that thinks ⌘ is still down
             // long after it was let go.
@@ -1244,8 +1252,8 @@ public final class InputCapture {
         let left = pressAfter(event, accentWaits ? accentState : 0)
         accentWaits = left?.accentWaits ?? (event.characters ?? "").isEmpty
         accentState = left?.state ?? 0
-        guard let typed = event.characters, !typed.isEmpty else { return }
-        sendText(typed)
+        if let typed = event.characters, !typed.isEmpty { sendText(typed) }
+        // Also for one that typed nothing: Alt would come up alone.
         if event.modifierFlags.contains(.option) {
             syncModifiers(to: event.modifierFlags)
             maskAltTap()

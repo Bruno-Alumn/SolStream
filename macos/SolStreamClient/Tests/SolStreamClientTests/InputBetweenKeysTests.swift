@@ -222,6 +222,9 @@ final class InputBetweenKeysTests: XCTestCase {
             ("German", [(0x2D, option), (0x31, none)], [1], "~~"),
             // It alone, and then spaces.
             ("Spanish-ISO", [(0x27, none), (0x31, none)], [0, 2], "´  "),
+            // With ⌥ held on: no-break spaces are spaces, and ¨ is one by then.
+            ("German", [(0x2D, option), (0x31, option)], [0, 2], "~  "),
+            ("German", [(0x2D, option), (0x20, option)], [0, 2], "~¨¨"),
             // Dead, typed twice, and dead again.
             ("Brazilian-ABNT2", [(0x16, shift), (0x16, shift)], [2, 1], "^^"),
         ]
@@ -247,11 +250,63 @@ final class InputBetweenKeysTests: XCTestCase {
         XCTAssertEqual(typed(packets()), "°â", "\(packets())")
     }
 
+    /// The same, held on: ^ is typed and another waits, which Delete takes back
+    /// and nothing more.
+    func testDeleteAfterAHeldKeyThatBecameDeadTakesTheAccentAlone() throws {
+        let mac = try XCTUnwrap(MacLayout.installed("com.apple.keylayout.German", keyboardType: 41))
+        for repeats in 1...4 {
+            let (capture, packets) = rig()
+            defer { capture.disableCapture() }
+            try use("German", in: capture)
+            capture.handleKeyEvent(keyEvent(0x0A, "°", ignoring: "°", NSEvent.ModifierFlags(rawValue: shiftBits)))
+            var state: UInt32 = 0, waits = false
+            for _ in 0..<repeats {
+                let press = mac.press(0x0A, 0, after: state)
+                (state, waits) = (press.state, press.accentWaits)
+                capture.handleKeyEvent(keyEvent(0x0A, press.types, ignoring: "^", isRepeat: true))
+            }
+            capture.handleKeyEvent(keyEvent(0x0A, "^", ignoring: "^", [], .keyUp))
+            let before = packets().count
+            capture.handleKeyEvent(keyEvent(0x33, "\u{7F}", ignoring: "\u{7F}"))
+            XCTAssertEqual(typed(Array(packets()[before...])), waits ? "" : "<0E>", "\(repeats) repeats")
+        }
+    }
+
+    /// ⌥ pressed while a letter is held, which is dead under it: not a tap of
+    /// Alt, which goes to the menu bar on the PC, nor the letter again.
+    func testOptionPressedWhileALetterIsHeldIsNoTap() throws {
+        for (layout, code, letter) in [("US", UInt16(0x0E), "e"), ("German", 0x2D, "n"), ("Spanish-ISO", 0x29, "ñ")] {
+            let mac = try XCTUnwrap(MacLayout.installed("com.apple.keylayout." + layout, keyboardType: 41))
+            for repeats in 1...3 {
+                let (capture, packets) = rig()
+                defer { capture.disableCapture() }
+                try use(layout, in: capture)
+                capture.handleKeyEvent(keyEvent(code, letter, ignoring: letter))
+                capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", option, .flagsChanged))
+                var state: UInt32 = 0, expected = letter
+                for _ in 0..<repeats {
+                    let press = mac.press(code, optionKey, after: state)
+                    state = press.state
+                    expected += press.types
+                    capture.handleKeyEvent(keyEvent(code, press.types, ignoring: letter, option, isRepeat: true))
+                }
+                capture.handleKeyEvent(keyEvent(0x3A, "", ignoring: "", [], .flagsChanged))
+                XCTAssertEqual(typed(packets()), expected, "\(layout), \(repeats) repeats: \(packets())")
+                let alt = packets().indices.filter { packets()[$0][0] == SMTInput.Kind.keyScan.rawValue && packets()[$0][3] == 0x38 }
+                for (down, up) in zip(alt, alt.dropFirst()) where packets()[down][4] == 1 {
+                    XCTAssertGreaterThan(up - down, 1, "\(layout), \(repeats) repeats: \(packets())")
+                }
+            }
+        }
+    }
+
     /// C held under ⌘ while a program types, and let go of before ⌘, which
     /// macOS does not say.
-    /// Nor that ⌘ was, when another app has the keyboard by then.
+    /// Nor that ⌘ was, when another app has the keyboard by then. The program
+    /// types text, a key without ⌘, or both.
     func testAKeyLetGoOfUnderCommandAfterTypedTextIsLetGoOf() {
-      for elsewhere in [false, true] {
+      for (elsewhere, types, presses) in [(false, true, false), (true, true, false), (false, false, true),
+                                          (false, true, true)] {
         let (capture, packets) = rig()
         defer { capture.disableCapture() }
         let command = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x8)
@@ -260,12 +315,16 @@ final class InputBetweenKeysTests: XCTestCase {
         capture.modifierFlagsNow = { command }
         capture.handleKeyEvent(keyEvent(0x37, "", ignoring: "", command, .flagsChanged))
         capture.handleKeyEvent(keyEvent(0x08, "c", ignoring: "c", command))
-        capture.sendText("é")
+        if types { capture.sendText("é") }
+        if presses {
+            capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p"))
+            capture.handleKeyEvent(keyEvent(0x23, "p", ignoring: "p", [], .keyUp))
+        }
         down = [0x07]
         capture.handleKeyEvent(elsewhere ? keyEvent(0x07, "x", ignoring: "x")
                                          : keyEvent(0x37, "", ignoring: "", [], .flagsChanged))
         let last = packets().last { $0[0] == SMTInput.Kind.keyScan.rawValue && $0[3] == 0x2E }
-        XCTAssertEqual(last?[4], 0, "C stays down, elsewhere \(elsewhere): \(packets())")
+        XCTAssertEqual(last?[4], 0, "C stays down, \((elsewhere, types, presses)): \(packets())")
       }
     }
 
