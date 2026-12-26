@@ -93,6 +93,13 @@ final class InputMethodRoutingTests: XCTestCase {
 
     private let kKey: UInt16 = 0x28, returnKey: UInt16 = 0x24, spaceKey: UInt16 = 0x31
 
+    // Gaming mode, where nothing goes to an input method, is what a test run
+    // that was killed can leave behind.
+    override func setUp() {
+        super.setUp()
+        InputCapture.pointerMode = .desktop
+    }
+
     func testWithNoInputMethodSelectedKeysGoToThePC() {
         let rig = Rig()
         rig.selected = false

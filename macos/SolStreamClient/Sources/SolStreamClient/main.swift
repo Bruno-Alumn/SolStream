@@ -2928,11 +2928,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: check)
     }
 
+    /// The Mac's mouse buttons held right now; the tests say.
+    var buttonsPressedNow: () -> Int = { HandsAtMac.buttons }
+
     /// Whether a change of the display would not be in anybody's way: a window
     /// under a hand, a restart under way.
     private var mayChangeCanvas: Bool {
         !recoveringMedia && pendingRestart == nil && addingLaunch == nil && !isBringingBack
-            && NSEvent.pressedMouseButtons == 0 && !appWindows.contains(where: \.isChanging)
+            && buttonsPressedNow() == 0 && !appWindows.contains(where: \.isChanging)
     }
 
     /// Ask what the PC's display would become for the screen a window has
