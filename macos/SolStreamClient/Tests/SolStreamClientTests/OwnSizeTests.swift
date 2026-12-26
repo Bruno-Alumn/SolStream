@@ -5,7 +5,7 @@ import XCTest
 @testable import MediaSession
 @testable import SolStreamClient
 @testable import InputCapture
-import VideoDecoder
+@testable import VideoDecoder
 
 extension AppWindow {
     /// A window on a PC that is not there: never connected, and never shown.
@@ -108,6 +108,36 @@ final class OwnSizeTests: XCTestCase {
             XCTAssertEqual(mac.contentView?.bounds.size, size)
             window.close()
         }
+    }
+
+    /// A window and a dialog both offer the input method its own keys, and the
+    /// stream tells its windows of a PC that let go of everything.
+    func testTheInputMethodAndALettingGoAreWiredUp() throws {
+        let parent = AppWindow.unshown()
+        let dialog = OwnedWindow(
+            session: AppWindow.unshownSession(), agent: AgentConnection(host: "::1", port: 9),
+            opened: OpenedWindow(id: 2, parent: 1, pid: 1, owned: true, x: 0, y: 0, width: 400,
+                                 height: 300, title: "Save As"),
+            display: RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                   width: 3600, height: 2338, isPrimary: true, isCaptured: true),
+            parent: parent)
+        func picture(in view: NSView?) -> MetalView? {
+            (view as? MetalView) ?? view?.subviews.lazy.compactMap(picture).first
+        }
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{b}", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 0x28))
+        for (window, capture) in [(parent.window, parent.inputCapture), (dialog.window, dialog.inputCapture)] {
+            let view = try XCTUnwrap(picture(in: window?.contentView))
+            view.offersKey = { _ in true }
+            view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+            XCTAssertTrue(try XCTUnwrap(capture?.inputMethodConverts)(key))
+        }
+        let session = AppWindow.unshownSession()
+        AppDelegate().wire(session, host: "::1", agent: AgentConnection(host: "::1", port: 9))
+        XCTAssertNotNil(session.onHostLetGo)
+        parent.close()
     }
 
     /// Beside another window this one stops at its edge; in full screen it is

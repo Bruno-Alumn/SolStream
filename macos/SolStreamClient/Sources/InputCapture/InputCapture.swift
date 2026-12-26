@@ -530,7 +530,9 @@ public final class InputCapture {
     /// By macOS key code, as the host was told it: a key's release is sent the
     /// way its press was, whatever else is held by then. `chord` marks a key
     /// pressed while ⌘ was down -- see `releaseChordKeys`.
-    private var heldKeys: [UInt16: (key: HostKey, chord: Bool)] = [:]
+    private var heldKeys: [UInt16: (key: HostKey, chord: Bool, since: TimeInterval)] = [:]
+    /// The clock of `since`, for the tests to set.
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     // MARK: The Mac's input method
 
@@ -1039,7 +1041,8 @@ public final class InputCapture {
                 // released auto-repeats forever. Which keys were part of a ⌘
                 // chord is recorded here so they can be let go when ⌘ is.
                 heldKeys[event.keyCode] = (key, held?.chord
-                                                ?? event.modifierFlags.contains(.command))
+                                                ?? event.modifierFlags.contains(.command),
+                                            held?.since ?? now())
                 keyCharacters[event.keyCode] = character
                 keyLetters[event.keyCode] = letter
             } else {
@@ -1386,7 +1389,7 @@ public final class InputCapture {
     /// session's host takes one: by position, ⌘A held across a restart would
     /// be the Ctrl+Q the letter is there to avoid. And a key that typed with
     /// its character: ñ held on a Spanish Mac went on as the PC's own ';'.
-    private func pressAgain(keys: [UInt16: (key: HostKey, chord: Bool)],
+    private func pressAgain(keys: [UInt16: (key: HostKey, chord: Bool, since: TimeInterval)],
                             letters: [UInt16: UInt8],
                             characters: [UInt16: String],
                             buttons: Set<SMTInput.MouseButton>,
@@ -1394,7 +1397,7 @@ public final class InputCapture {
         if keyStateAnswers {
             for code in keys.keys.sorted() where isKeyPhysicallyDown(code) {
                 guard let held = keys[code] else { continue }
-                heldKeys[code] = held
+                heldKeys[code] = (held.key, held.chord, now())
                 let letter = typesMacCharacters && sendsShortcutLetters ? letters[code] : nil
                 keyLetters[code] = letter
                 let character = typesMacCharacters ? characters[code] : nil
@@ -1434,12 +1437,20 @@ public final class InputCapture {
             && pressed.insert(key.windowsKeyCode).inserted {
             emit(keyPacket(key.hostKey, pressed: true, modifiers: modifiers))
         }
-        // What Alt was held for has been and gone: let go of now, it is no tap.
+        // What they were held for has been and gone: let go of now, Alt is no
+        // tap, nor are Ctrl and Shift, which switch the keyboard layout.
         maskAltTap()
+        if modifiers.isSuperset(of: [.control, .shift]), !modifiers.contains(.alt) {
+            pressMaskKey(under: [.control, .shift])
+        }
         guard keyStateAnswers else { return }
         for code in heldKeys.keys.sorted() {
             guard let held = heldKeys[code] else { continue }
-            let down = isKeyPhysicallyDown(code)
+            // One held by software may never have shown on the keyboard.
+            let down = !keysSeenDown.contains(code) || isKeyPhysicallyDown(code)
+            // Pressed this lately, its press is still being carried and gets
+            // there by itself: again, it was V pasted twice.
+            if down, now() - held.since < Self.carriedFor { continue }
             emit(keyPacket(held.key, pressed: down, modifiers: modifiers,
                            character: down ? keyCharacters[code] : nil,
                            letter: down ? keyLetters[code] : nil))
@@ -1450,6 +1461,11 @@ public final class InputCapture {
             keyLetters[code] = nil
         }
     }
+
+    /// How long a key's last word is sure to be carried to a PC that hears
+    /// nothing: `MediaClient.owedNanos`, less what the PC takes off for a
+    /// packet on its way (silent_client.h) and a little more.
+    static let carriedFor: TimeInterval = 4.7
 
     /// A button's bit in `NSEvent.pressedMouseButtons`: the left is 0, the
     /// right 1, and the rest by AppKit's button number.

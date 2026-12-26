@@ -33,6 +33,7 @@
 
 #include "buttons.h"
 #include "keys.h"
+#include "silent_client.h"
 #include "smt.h"
 
 namespace solstream::media {
@@ -107,6 +108,10 @@ public:
     /// button down forever.
     void ReleaseAll();
 
+    /// The same for a client heard again after a silence, whose next keys may
+    /// need a modifier let go of here; see silent_client.h.
+    void ReleaseAfterSilence();
+
     /// Whether any key or button is held down here. Receive thread only.
     bool Holding() const { return keysDownCount_ > 0 || buttonsDown_ != 0; }
 
@@ -124,6 +129,9 @@ public:
 
 private:
     bool ApplyOne(unsigned char kind, const unsigned char* body, size_t length);
+    /// ApplyOne, with the modifiers a key still lacks after a silence.
+    bool ApplyWithModifiers(unsigned char kind, const unsigned char* body, size_t length);
+    LostModifiers lostModifiers_;
     bool ScreenPoint(uint16_t nx, uint16_t ny, LONG* x, LONG* y) const;
     /// The target is a window, minimized: see ApplyOne.
     bool TargetIsIconic() const;

@@ -2556,7 +2556,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///
     /// Split out of `presentApps` because a recovered session needs exactly the
     /// same handlers as the first one.
-    private func wire(_ session: StreamSession, host: String, agent: AgentConnection) {
+    /// Not private: the tests ask what it leaves out.
+    func wire(_ session: StreamSession, host: String, agent: AgentConnection) {
         // The watchdog speaks once frames have been arriving and then stop, or
         // once a new session has gone a few seconds without its first picture
         // -- "Waiting for video" says so until then.

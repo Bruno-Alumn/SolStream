@@ -3161,24 +3161,45 @@ void TestSilentClient() {
     using namespace media;
     // The Mac forgets a release it could not say after 5 s (owedNanos), and
     // opens a new session after 5 s of hearing nothing.
-    static_assert(kInputLostAfterMs <= 5000.0 && kHeldThroughSilenceMs > 5000.0);
+    static_assert(kInputLostAfterMs < 5000.0 && kHeldThroughSilenceMs > 5000.0);
     SilentClient client;
-    CHECK(!client.Heard());
+    CHECK(!client.Heard(0));
     // A gap its input outlives changes nothing.
-    CHECK(!client.Quiet(200) && !client.Quiet(5000));
-    CHECK(!client.Heard());
-    // Heard again before the keys were let go of: they are now, once.
-    CHECK(!client.Quiet(5200));
-    CHECK(client.Heard());
-    CHECK(!client.Heard());
+    CHECK(!client.Quiet(200) && !client.Quiet(4700));
+    CHECK(!client.Heard(4750));
+    // Longer, it does, whenever the socket was last looked at.
+    CHECK(!client.Quiet(4790));
+    CHECK(client.Heard(5010));
+    CHECK(!client.Heard(10));
     // Gone: let go of once while it lasts, and asked for when it is back.
     CHECK(!client.Quiet(6000));
     CHECK(client.Quiet(6200));
     CHECK(!client.Quiet(6400));
-    CHECK(client.Heard());
+    CHECK(client.Heard(6500));
     // And the next silence is a new one.
-    CHECK(!client.Quiet(200) && !client.Heard());
-    CHECK(client.Quiet(6200) && client.Heard());
+    CHECK(!client.Quiet(200) && !client.Heard(250));
+    CHECK(client.Quiet(6200) && client.Heard(6250));
+}
+
+/// A shortcut pressed in the silence is one, though its Ctrl was let go of.
+void TestLostModifiers() {
+    using media::LostModifiers;
+    constexpr uint16_t c = 0x2E;
+    LostModifiers lost;
+    CHECK(lost.Needed(c, true, true, 0x02) == 0);
+    lost.LetGo();
+    CHECK(lost.Needed(c, true, true, 0) == 0);
+    CHECK(lost.Needed(c, true, false, 0x02) == 0);
+    // Not Caps Lock, nor the bit that says a letter names its key.
+    CHECK(lost.Needed(c, true, true, 0x02 | 0x10 | 0x20) == LostModifiers::kControl);
+    CHECK(lost.Needed(c, true, true, 0x03) == (LostModifiers::kShift | LostModifiers::kControl));
+    // Said anew, either way and on either side, it is the Mac's.
+    CHECK(lost.Needed(0xE01D, true, true, 0x02) == 0);
+    CHECK(lost.Needed(c, true, true, 0x03) == LostModifiers::kShift);
+    CHECK(lost.Needed(0xA0, false, false, 0) == 0);
+    CHECK(lost.Needed(0x43, false, true, 0x07) == LostModifiers::kAlt);
+    lost.Reset();
+    CHECK(lost.Needed(c, true, true, 0x07) == 0);
 }
 
 // ── The encoder's frame ids ──────────────────────────────────────────────────
@@ -7383,6 +7404,7 @@ int wmain(int argc, wchar_t** argv) {
     TestSoundDeviceAbsence();
     TestHostStat();
     TestSilentClient();
+    TestLostModifiers();
     TestEncoderOrder();
     TestMediaFoundationTrouble();
     TestFeedLedger();

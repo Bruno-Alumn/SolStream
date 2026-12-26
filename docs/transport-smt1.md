@@ -114,11 +114,14 @@ Nothing is negotiated. A host that predates the conditions sends zero there; a
 Mac that predates them reads only the acknowledgement; and a Mac ignores the
 bits it does not know.
 
-The count goes up when the PC hears from the Mac again after more than five
-seconds without a packet. The Mac has given input up by then, and the PC lets go
-of every key and button at that point if it has not already (after six
-seconds). The Mac answers by pressing again the keys the hand still holds. A
-button is not pressed again: a drag that was cut short would start anew on
+The count goes up when the PC hears from the Mac again after 4.8 seconds or
+more without a packet. The Mac has given input up by then, or is about to, and
+the PC lets go of every key and button at that point if it has not already
+(after six seconds). The Mac answers by pressing again the modifiers and keys
+the hand still holds, but no key pressed in the last 4.7 seconds: its press is
+still being carried, and would come twice. Until the Mac has said a modifier
+anew, the PC presses it around a key whose event says it is held, so a shortcut
+carried through the silence is still one. A button is not pressed again: a drag that was cut short would start anew on
 whatever is under the pointer. A host that predates the count sends zero, and
 an older Mac does not read it. The layout is in
 `windows/SolStreamAgent/media/host_stat.h` and

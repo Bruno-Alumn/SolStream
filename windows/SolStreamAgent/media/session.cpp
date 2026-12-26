@@ -1416,12 +1416,13 @@ void MediaSession::Impl::ReceiveLoop() {
             lastIdrAt.store(Now());
             AskEncoderForIdr(false);
         }
-        lastHeardAt.store(Now());
+        const long long now = Now();
+        const long long before = lastHeardAt.exchange(now);
         // Before what this packet carries, which is newer.
-        if (silence.Heard()) {
+        if (silence.Heard(before != 0 ? MillisBetween(before, now) : 0)) {
             Log("[media] heard from the client again after a silence too long for its "
                 "input; asking what it still holds");
-            input.ReleaseAll();
+            input.ReleaseAfterSilence();
             lettingsGo.fetch_add(1);
         }
         HandlePlaintext(plaintext, plaintextLen);

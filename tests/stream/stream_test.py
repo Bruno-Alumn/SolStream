@@ -972,11 +972,23 @@ def held_through_silence(stream, log):
         if gap > 7:
             check(released(), "and let go of by itself later")
         check(stream.lettings_go == before, "which it does not say before it hears the Mac")
+        if gap > 7:
+            # Ctrl was held since before the silence, and is not said again.
+            stream.key(0x2E, modifiers=0x02)
+            seen = len(log.read_text(encoding="utf-8").splitlines())
         stream.mute = False
         stream.run(lambda: stream.lettings_go == before + 1, 3,
                    "the host never said that it let go")
         stream.run(lambda: released(), 3, "W stayed down")
         check(True, f"heard again after {gap} s, it lets go and says so")
+        if gap > 7:
+            def shortcut():
+                return [tuple(line.split()[:2]) for line in
+                        log.read_text(encoding="utf-8").splitlines()[seen:]
+                        if line.split()[1:2] in (["17"], ["67"])]
+            stream.run(lambda: len(shortcut()) >= 4, 3, f"Ctrl-C never came whole: {shortcut()}")
+            check(shortcut() == [("2", "17"), ("2", "67"), ("3", "17"), ("3", "67")],
+                  "a shortcut pressed in the silence is one")
     # Known to be up: a release of its own changes nothing.
     stream.input(8, struct.pack(">HBB", 0x11, 0, 0))
     stream.settle("W's release was never acknowledged")
