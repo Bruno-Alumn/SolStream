@@ -89,6 +89,7 @@
 #include "media/pointer_math.h"
 #include "mouse_fence.h"
 #include "keyboard_holder.h"
+#include "left_down.h"
 #include "occlusion.h"
 #include "agent_rules.h"
 #include "lan_address.h"
@@ -7047,6 +7048,28 @@ void TestOcclusion() {
 
 /// A window that takes the keyboard is said once it has kept it, taken back at
 /// once, and said again to a Mac that has just connected.
+/// What a crash left held is let go of, and nothing else is touched.
+void TestLeftDown() {
+    CHECK(LetGoOfLeftDown([](int) { return false; }).empty());
+    const auto ups = LetGoOfLeftDown([](int vk) {
+        return vk == VK_LSHIFT || vk == VK_RCONTROL || vk == VK_LBUTTON || vk == VK_XBUTTON2
+            || vk == VK_SHIFT || vk == 'A';
+    });
+    CHECK(ups.size() == 4);
+    if (ups.size() == 4) {
+        CHECK(ups[0].type == INPUT_KEYBOARD && ups[0].ki.wVk == VK_LSHIFT
+              && ups[0].ki.dwFlags == KEYEVENTF_KEYUP);
+        CHECK(ups[1].type == INPUT_KEYBOARD && ups[1].ki.wVk == VK_RCONTROL
+              && ups[1].ki.dwFlags == (KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY));
+        CHECK(ups[2].type == INPUT_MOUSE && ups[2].mi.dwFlags == MOUSEEVENTF_LEFTUP);
+        CHECK(ups[3].type == INPUT_MOUSE && ups[3].mi.dwFlags == MOUSEEVENTF_XUP
+              && ups[3].mi.mouseData == XBUTTON2);
+        // The Mac's: not taken for the person at the PC. See follow.h.
+        CHECK(ups[0].ki.dwExtraInfo == kMacInputSignature
+              && ups[3].mi.dwExtraInfo == kMacInputSignature);
+    }
+}
+
 void TestKeyboardHolder() {
     const HWND thief = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x100));
     const HWND other = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x200));
@@ -7474,6 +7497,7 @@ int wmain(int argc, wchar_t** argv) {
     TestFullScreen();
     TestOcclusion();
     TestKeyboardHolder();
+    TestLeftDown();
     TestResampler();
     TestAudioTree();
     TestDownmix();

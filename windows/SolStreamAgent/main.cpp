@@ -78,6 +78,7 @@
 #include "full_screen.h"
 #include "own_size.h"
 #include "keyboard_holder.h"
+#include "left_down.h"
 #include "mouse_fence.h"
 #include "occlusion.h"
 #include "agent_rules.h"
@@ -4979,9 +4980,10 @@ bool LockWindow(HWND window) {
     // to it. A `place` has already said where it belongs; the watcher puts it
     // there on its next pass.
     const RECT& placed = g_locks[slot].desired;
-    // Nor where it is while a `place` it did not answer is still owed.
+    // Nor where it is while a `place` it did not answer is still owed, or
+    // while it is minimised, which is a place off every display.
     const bool has_place = placed.right > placed.left && placed.bottom > placed.top;
-    if (!((was_zoomed || g_locks[slot].place_owed) && has_place)) {
+    if (!((was_zoomed || g_locks[slot].place_owed || IsIconic(window)) && has_place)) {
         g_locks[slot].desired = ClientAreaInScreen(window);
     }
     g_locks[slot].removed_style |= removing;
@@ -8965,6 +8967,13 @@ int wmain(int argc, wchar_t** argv) {
             // The copy that crashed still holds the name until it is gone.
             Log("[agent] starting again after a crash of process %lu", after_crash);
             solstream::WaitForCrashedCopy(after_crash);
+            std::vector<INPUT> ups = solstream::LetGoOfLeftDown(
+                [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; });
+            if (!ups.empty()) {
+                const UINT sent = SendInput((UINT) ups.size(), ups.data(), sizeof(INPUT));
+                Log("[agent] let go of %u of %zu keys and buttons that were held at the crash",
+                    sent, ups.size());
+            }
         }
         HANDLE instance = CreateMutexW(nullptr, FALSE, kInstanceName);
         const DWORD created = GetLastError();
