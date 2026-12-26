@@ -40,10 +40,12 @@ struct OutputRest: Equatable {
     }
 
     /// The output has been built anew, and runs. What was last heard stays: a
-    /// dead one built every few seconds would otherwise never rest.
+    /// dead one built every few seconds would otherwise never rest. But one
+    /// that has only now come to run is given time to begin.
     mutating func restarted(at now: UInt64) {
         isResting = false
-        if lastSound == 0 { lastSound = now }
+        let spare = Self.quiet - OutputWake.patience
+        lastSound = lastSound == 0 ? now : max(lastSound, now > spare ? now - spare : 0)
     }
 
     /// True when the output has to start again at once: resting is over.
@@ -77,8 +79,9 @@ struct OutputRest: Equatable {
 /// Pure, as `OutputRest` is.
 struct OutputWake: Equatable {
     /// Longer than the slowest speaker takes to start, an AirPlay one -- it
-    /// is thought. So twice as long after each one given up, to a minute and
-    /// a half: one slower still was otherwise stopped just short every time.
+    /// is thought. So twice as long after each one given up, up to 24 s: one
+    /// slower still was otherwise stopped just short every time. No longer,
+    /// for one that will not start is waited for as long once others would.
     static let patience: UInt64 = 6_000_000_000
 
     /// Starts given up in a row.
@@ -108,7 +111,7 @@ struct OutputWake: Equatable {
             failures = 0
             return false
         }
-        guard now > since, now - since > Self.patience << min(failures, 4) else { return false }
+        guard now > since, now - since > Self.patience << min(failures, 2) else { return false }
         since = 0
         failures += 1
         return true

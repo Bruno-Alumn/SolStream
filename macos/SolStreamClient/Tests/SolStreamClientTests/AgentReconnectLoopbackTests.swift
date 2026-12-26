@@ -1223,6 +1223,50 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(tries, 2, "the change was forgotten")
     }
 
+    /// The old try's last word, on its way as it was replaced, is not taken
+    /// for the new one's.
+    func testAReplacedTryDoesNotEndTheNewOne() throws {
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            Thread.sleep(forTimeInterval: 0.2)
+            connection.close()
+        }
+        let port = try host.start()
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.networkSettles = 0.4
+        let lock = NSLock()
+        var tell: ((Bool) -> Void)?
+        agent.watchPath = { queue, told in
+            lock.withLock { tell = { up in queue.async { told(up) } } }
+            queue.async { told(true) }
+            return {}
+        }
+        connectAndWaitForGreeting(agent)
+        host.stop()
+        agent.host = "127.0.0.2"
+        var tries = 0, failed = false
+        agent.onState = {
+            if case .connecting = $0 { tries += 1 }
+            if case .failed = $0, tries == 2 { failed = true }
+        }
+        func wait(_ seconds: Double, until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        wait(5) { tries == 1 && lock.withLock { tell != nil } }
+        // The try times out at five seconds, and is replaced just before, on
+        // a queue kept busy over both.
+        wait(4.4) { false }
+        lock.withLock { tell }?(true)
+        wait(0.3) { false }
+        agent.queue.async { Thread.sleep(forTimeInterval: 0.8) }
+        wait(4) { tries == 2 }
+        XCTAssertEqual(tries, 2)
+        wait(1) { failed }
+        XCTAssertFalse(failed, "the old try ended the new one")
+    }
+
     /// The connection goes in the middle of a drop's second file: both are on
     /// the PC once it is back, the first sent once, and on its clipboard.
     @MainActor

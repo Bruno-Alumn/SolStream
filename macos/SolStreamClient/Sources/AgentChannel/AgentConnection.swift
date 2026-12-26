@@ -1489,6 +1489,9 @@ public final class AgentConnection {
                 self.stopHeartbeat()
                 self.scheduleReconnect()
             case .waiting(let error):
+                // One queued as the socket was replaced still comes, and gave
+                // up the one that took its place.
+                guard self.connection === connection else { return }
                 self.connectionDidWait(error)
             case .cancelled:
                 self.report(.disconnected)

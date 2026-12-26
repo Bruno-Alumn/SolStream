@@ -72,6 +72,7 @@ final class AudioStallTests: XCTestCase {
     /// An output that says it started and never asks for anything: the sound
     /// was off for the session, and nothing said why.
     func testAnOutputThatNeverAsksIsStartedAgain() throws {
+        let built = Date()
         let renderer = try output()
         defer { renderer.stop() }
         AudioOutputUnitStop(try XCTUnwrap(renderer.audioUnit))
@@ -83,7 +84,7 @@ final class AudioStallTests: XCTestCase {
             usleep(10_000)
         }
         XCTAssertTrue(renderer.ringBuffer.wasAsked, "never started again")
-        XCTAssertGreaterThan(Date().timeIntervalSince(start), 5, "a slow speaker is given time")
+        XCTAssertGreaterThan(Date().timeIntervalSince(built), 5, "a slow speaker is given time")
     }
 
     /// A try asked for while an earlier one was still starting the output does

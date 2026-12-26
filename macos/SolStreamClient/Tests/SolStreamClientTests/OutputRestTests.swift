@@ -14,8 +14,6 @@ final class OutputRestTests: XCTestCase {
         XCTAssertFalse(rest.rests(at: 120 * second), "stopped twice")
     }
 
-    /// Packets of silence, as one app's sound sends between sounds, do not
-    /// keep it going, and are not queued up while it rests.
     /// Built anew again and again, under silence that keeps arriving.
     func testAnOutputBuiltAnewStillRests() {
         var rest = OutputRest(allowed: true)
@@ -24,8 +22,14 @@ final class OutputRestTests: XCTestCase {
         rest.restarted(at: 107 * second)
         XCTAssertFalse(rest.rests(at: 114 * second))
         XCTAssertTrue(rest.rests(at: 116 * second))
+        // Long after the last sound, it is not stopped before it has begun.
+        rest.restarted(at: 200 * second)
+        XCTAssertFalse(rest.rests(at: 205 * second))
+        XCTAssertTrue(rest.rests(at: 206 * second))
     }
 
+    /// Packets of silence, as one app's sound sends between sounds, do not
+    /// keep it going, and are not queued up while it rests.
     func testSilenceArrivingIsStillSilence() {
         var rest = OutputRest(startedAt: 0, allowed: true)
         for time in 1...14 {
@@ -97,7 +101,7 @@ final class OutputWakeTests: XCTestCase {
     func testEachOneGivenUpIsFollowedByMorePatience() {
         var wake = OutputWake()
         var now = 100 * second
-        for patience: UInt64 in [6, 12, 24, 48, 96, 96] {
+        for patience: UInt64 in [6, 12, 24, 24] {
             wake.built(at: now)
             XCTAssertFalse(wake.failed(asked: false, at: now + (patience - 1) * second))
             now += (patience + 1) * second
