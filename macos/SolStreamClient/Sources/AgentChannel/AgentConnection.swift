@@ -218,7 +218,7 @@ public final class AgentConnection {
 
     /// The address dialled. Written on `queue`, when a lost PC is looked for at
     /// another; see `look(at:)`.
-    private var host: String {
+    var host: String {
         get { hostLock.lock(); defer { hostLock.unlock() }; return dialled }
         set { hostLock.lock(); dialled = newValue; hostLock.unlock() }
     }
@@ -497,6 +497,8 @@ public final class AgentConnection {
     /// Whether this socket reached `.ready`: once it has, the host was
     /// reached, and a failure is a drop rather than a reason it can't be.
     private var socketWasReady = false
+    /// When the last socket set off, in uptime.
+    private var dialledAt: TimeInterval = 0
     /// The greeting asked for a token this Mac does not have, and the
     /// question is with the user. A token supplied at any other time --
     /// from a second sheet, after the connection authenticated, before a new
@@ -1366,6 +1368,7 @@ public final class AgentConnection {
         silentBeats = 0
         unviableSince = nil
         socketWasReady = false
+        dialledAt = ProcessInfo.processInfo.systemUptime
         awaitingToken = false
         buffer.removeAll()
         authInFlight = false
@@ -1625,7 +1628,9 @@ public final class AgentConnection {
     private func tryNow(_ why: String) {
         guard wantsConnection, reconnectAttempt > 0 else { return }
         if let out = connection {
-            guard !socketWasReady, movedFrom == nil else { return }
+            // Nor of one that set off since: it is on the network there is.
+            guard !socketWasReady, movedFrom == nil,
+                  ProcessInfo.processInfo.systemUptime - dialledAt >= networkSettles else { return }
             letGo(of: out)
         } else if !reconnectPending {
             return

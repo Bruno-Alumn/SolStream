@@ -1206,8 +1206,8 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         }
         connectAndWaitForGreeting(agent)
         host.stop()
-        let deaf = try DeafPort(port)
-        defer { deaf.close() }
+        // Loopback, but no address of this Mac's: nothing answers or refuses.
+        agent.host = "127.0.0.2"
         var tries = 0
         agent.onState = { if case .connecting = $0 { tries += 1 } }
         func wait(_ seconds: Double, until ready: () -> Bool) {
@@ -1215,7 +1215,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
             while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         }
         wait(5) { tries == 1 && lock.withLock { tell != nil } }
-        wait(1) { tries > 1 }
+        wait(1) { false }
         XCTAssertEqual(tries, 1, "it was answered after all")
         lock.withLock { tell }?(true)
         // Its own timeout is five seconds, and the wait after it two.
@@ -2513,55 +2513,5 @@ final class ScriptedConnection {
              + #""hauth":"\#(channel.hostAuth)"}"#)
         sendRecord(displays, sealedBy: channel)
         return (auth, channel)
-    }
-}
-
-/// A port that takes no connection and refuses none, as a PC that cannot be
-/// reached: its queue is full, and nobody takes from it.
-private final class DeafPort {
-    private var sockets: [Int32] = []
-
-    init(_ port: UInt16) throws {
-        var address = sockaddr_in6()
-        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        address.sin6_family = sa_family_t(AF_INET6)
-        address.sin6_port = port.bigEndian
-        address.sin6_addr = in6addr_loopback
-        func with(_ socket: Int32, _ call: (Int32, UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
-            withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    call(socket, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
-                }
-            }
-        }
-        func open() -> Int32 {
-            let new = socket(AF_INET6, SOCK_STREAM, 0)
-            sockets.append(new)
-            return new
-        }
-        let listener = open()
-        var yes: Int32 = 1
-        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        // The listener there before lets go of the port in its own time.
-        let end = Date().addingTimeInterval(1.5)
-        var bound = with(listener, Darwin.bind)
-        while bound != 0, errno == EADDRINUSE, Date() < end {
-            usleep(20_000)
-            bound = with(listener, Darwin.bind)
-        }
-        guard bound == 0, listen(listener, 1) == 0 else {
-            close()
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EADDRINUSE)
-        }
-        for _ in 0..<8 {
-            let filler = open()
-            _ = fcntl(filler, F_SETFL, O_NONBLOCK)
-            _ = with(filler, Darwin.connect)
-        }
-    }
-
-    func close() {
-        sockets.forEach { Darwin.close($0) }
-        sockets = []
     }
 }
