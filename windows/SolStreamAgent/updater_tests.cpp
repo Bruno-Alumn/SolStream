@@ -39,6 +39,8 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <stdexcept>
+#include <thread>
 #include <cstring>
 
 #include "agent_crypto.h"
@@ -46,6 +48,7 @@
 #include "capture_display.h"
 #include "clipboard.h"
 #include "clipboard_look.h"
+#include "crash_report.h"
 #include "display_mode.h"
 #include "display_setup.h"
 #include "transfer.h"
@@ -7694,7 +7697,39 @@ void TestSharedSettingsFolder(const std::wstring& scratch) {
     RemoveTree(ours);
 }
 
+constexpr wchar_t kCrashOnAThread[] = L"--crash-on-a-thread";
+
+/// An exception that nothing catches, on a thread that is not the main one, is
+/// written down as a crash is.
+void TestCrashOnAThread() {
+    wchar_t self[MAX_PATH] = {0};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring line = L"\"" + std::wstring(self) + L"\" " + kCrashOnAThread;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(self, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                        &startup, &process)) {
+        CHECK(!"the test could not start itself");
+        return;
+    }
+    const bool ended = WaitForSingleObject(process.hProcess, 60000) == WAIT_OBJECT_0;
+    if (!ended) {
+        TerminateProcess(process.hProcess, 1);
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    std::string log;
+    CHECK(ended && ReadSmallFile(LocalDataPath(L"solstream.log"), 4096, log));
+    CHECK(log.find("[crash] std::terminate") != std::string::npos);
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && wcscmp(argv[1], kCrashOnAThread) == 0) {
+        InstallCrashReport(false);
+        std::thread([] { throw std::runtime_error("nothing catches this"); }).join();
+        return 0;
+    }
     if (argc != 2) {
         std::fputs("usage: SolStreamUpdaterTests <path to tests/update-vector>\n", stderr);
         return 2;
@@ -7722,6 +7757,7 @@ int wmain(int argc, wchar_t** argv) {
     std::replace(vector.begin(), vector.end(), L'/', L'\\');
 
     TestVersions();
+    TestCrashOnAThread();
     TestAppIds();
     TestIconArtwork();
     TestSystemIcons(scratch);
