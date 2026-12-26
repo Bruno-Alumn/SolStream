@@ -2590,6 +2590,27 @@ public final class AgentConnection {
         next()
     }
 
+    /// What tells the host's clipboard picture from another, for a chunk of it
+    /// at most rather than all; see `pictureMark`. Nil as for `clipboardImage`.
+    public func clipboardImageMark(sequence: Int, completion: @escaping (String?) -> Void) {
+        send(["cmd": "clipboardImage", "seq": sequence, "offset": 0]) { result in
+            guard case .success(let message) = result, message["ok"] as? Bool == true,
+                  let total = message["total"] as? Int, message["offset"] as? Int == 0,
+                  let base64 = message["data"] as? String,
+                  let start = Data(base64Encoded: base64), !start.isEmpty else {
+                return completion(nil)
+            }
+            completion(Self.pictureMark(start: start, total: total))
+        }
+    }
+
+    /// A picture's mark, from its PNG's length and first chunk. The host makes
+    /// the same PNG of the same picture each time.
+    public static func pictureMark(start: Data, total: Int) -> String {
+        let hash = SHA256.hash(data: start.prefix(transferChunkBytes))
+        return "\(total) " + hash.map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Fetch offered file `id`, `size` bytes, into `handle`, a chunk at a time,
     /// so a large file is never in memory whole. Answers on the main queue
     /// with whether every byte came, in order.

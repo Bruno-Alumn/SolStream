@@ -10,7 +10,7 @@ final class ClipboardAnswersTests: XCTestCase {
     /// Unless it `marks`, as every host up to 2.9.0.
     final class PC {
         var seq = 100, text = "", png: Data?, down = false, refuses = false, loses = false, marks = false, ours = false, files = false
-        var writes: [String] = [], pulls = 0
+        var writes: [String] = [], pulls = 0, marksAsked = 0, busy = 0
         func copy(_ t: String, files: Bool = false) { self.files = files; text = t; png = nil; ours = false; seq += 3 }
         func copyPicture(_ d: Data) { text = ""; png = d; ours = false; seq += 3 }
         var host: ClipboardBridge.Host {
@@ -30,11 +30,15 @@ final class ClipboardAnswersTests: XCTestCase {
             }, readImage: { [unowned self] _, done in pulls += 1; done(png.map { $0 + Data([0]) }) },
                writeImage: { [unowned self] d, done in
                 writes.append("picture")
-                if down { return done(nil) }
+                if down || refuses { return done(nil) }
                 text = ""; png = d; ours = true; seq += 2
                 let s = seq; seq += 1
                 if loses { down = true; loses = false; return done(AgentConnection.answerLost) }
                 done(s)
+            }, imageMark: { [unowned self] s, done in
+                marksAsked += 1
+                if down || busy > 0 || s != seq { busy -= 1; return done(nil) }
+                done(png.map { AgentConnection.pictureMark(start: $0 + Data([0]), total: $0.count + 1) })
             }, name: "a-pc")
         }
     }
@@ -54,8 +58,8 @@ final class ClipboardAnswersTests: XCTestCase {
         board.clearContents(); board.setString(t, forType: .string)
         if pw { board.setString("", forType: .init("org.nspasteboard.ConcealedType")) }
     }
-    func macPicture() {
-        let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
+    func macPicture(wide: Int = 2) {
+        let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: wide, pixelsHigh: 2, bitsPerSample: 8,
                                      samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         board.clearContents()
@@ -181,6 +185,65 @@ final class ClipboardAnswersTests: XCTestCase {
         pc.down = true; macPicture(); sync(3); mac("pw", pw: true); sync(2)
         pc.copyPicture(q); pc.down = false; bridge.hostCameBack(); sync(4)
         XCTAssertGreaterThan(pc.pulls, 0, "the PC's new picture never came")
+    }
+
+    /// A picture the PC had, brought over or its own opening's, whose number
+    /// moves while a copy made here since is kept, refused or missed: it is no
+    /// newer, whether what was refused is a picture or text.
+    func testAPictureSeenBeforeIsNotNewerThanARefusedCopy() {
+        for marks in [false, true] { for text in [false, true] { for unseen in [false, true] {
+            let which = "marks \(marks), text \(text), unseen \(unseen)"
+            pc = PC(); pc.marks = marks; pc.copyPicture(q)
+            if unseen {
+                open(); mac("first"); bridge.stop(); pc.refuses = true
+                open()
+            } else {
+                open(); XCTAssertEqual(pc.pulls, 1, "precondition, \(which)")
+                pc.refuses = true
+            }
+            if text { mac("X") } else { macPicture() }
+            let copy = board.changeCount
+            sync(5)
+            pc.seq += 1; sync(4)
+            XCTAssertEqual(board.changeCount, copy, "an older picture replaced the refused copy, \(which)")
+            pc.seq += 1; pc.refuses = false; bridge.hostCameBack(); sync(4)
+            XCTAssertEqual(board.changeCount, copy, which)
+            XCTAssertTrue(pc.ours, "and it reaches the PC, \(which)")
+        } } }
+    }
+
+    /// This Mac's own earlier picture, on a host that does not say whose it is.
+    func testTheMacsEarlierPictureIsNotNewerThanARefusedOne() {
+        pc.copy("old"); open(); macPicture(); sync(3)
+        XCTAssertTrue(pc.ours, "precondition")
+        pc.refuses = true; macPicture(wide: 3)
+        let copy = board.changeCount
+        sync(5); pc.seq += 1; sync(4)
+        XCTAssertEqual(board.changeCount, copy, "its own older picture came back over the refused one")
+        XCTAssertEqual(pc.pulls, 0)
+    }
+
+    /// Another picture copied over the one seen before is newer all the same.
+    func testAnotherPictureOverOneSeenBeforeComes() {
+        for marks in [false, true] {
+            pc = PC(); pc.marks = marks; pc.copyPicture(q); open()
+            pc.refuses = true; macPicture(); sync(5)
+            let new = Data([4, 5, 6])
+            pc.copyPicture(new); sync(4)
+            XCTAssertEqual(board.data(forType: .png), new + Data([0]), "the PC's new picture never came")
+            pc.refuses = false; bridge.hostCameBack(); sync(3)
+            XCTAssertEqual(pc.png, new, "the refused picture went over a newer one")
+        }
+    }
+
+    /// The picture is asked for its mark only while a copy is kept, and a PC
+    /// whose clipboard stays held is not asked for ever.
+    func testAPictureIsAskedForItsMarkOnlyWhileACopyIsKept() {
+        pc.copyPicture(q); open(); mac("A"); sync(4); pc.copyPicture(q); sync(4)
+        XCTAssertEqual(pc.marksAsked, 0)
+        pc.marks = true; mac("first"); bridge.stop(); pc.refuses = true; pc.busy = 100
+        open(); sync(12)
+        XCTAssertEqual(pc.marksAsked, 3)
     }
 
     /// Copied here with no connection, and then one on the PC.
