@@ -342,6 +342,8 @@ public final class AudioRenderer {
     func rebuild() {
         guard !state.withLock({ $0.stopped || $0.running }) else { return }
         tearDownUnit()
+        // What waited as the old output died, however long ago that was.
+        ringBuffer.startOver()
         setupAudio()
         if isRunning { Log.info("[audio] sound started on a later try") }
     }

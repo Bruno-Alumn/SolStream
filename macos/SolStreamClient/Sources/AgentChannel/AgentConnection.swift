@@ -2797,6 +2797,8 @@ public final class AgentConnection {
         var offset = 0
         var reads = 0
         var reading = false
+        // The one the PC's part of the file came over, and goes with.
+        weak var carrier: NWConnection?
         func finish(_ path: String?) {
             reader.close()
             completion(path)
@@ -2845,6 +2847,13 @@ public final class AgentConnection {
             watch(number)
         }
         func put(_ chunk: Data, encoded: String) {
+            // Replaced while this chunk was read: to the new one it is out of
+            // order, and the PC says no more than that.
+            if offset == 0 { carrier = connection }
+            guard offset == 0 || connection === carrier else {
+                refused?(Self.connectionLostMidUpload)
+                return finish(nil)
+            }
             send(["cmd": "upload", "name": name, "offset": offset, "total": size,
                   "data": encoded]) { [weak self] result in
                 guard let self else { return finish(nil) }

@@ -96,4 +96,17 @@ final class AudioStallTests: XCTestCase {
         renderer.rebuild()
         XCTAssertEqual(renderer.audioUnit, unit)
     }
+
+    /// The sound that waited as the output died is minutes old once there is
+    /// one again. It was played first.
+    func testWhatWaitedAsTheOutputDiedIsNotPlayedByTheNext() throws {
+        let renderer = try output()
+        defer { renderer.stop() }
+        AudioOutputUnitStop(try XCTUnwrap(renderer.audioUnit))
+        [Int16](repeating: 200, count: 9600).withUnsafeBufferPointer { renderer.ringBuffer.write($0) }
+        XCTAssertGreaterThan(renderer.ringBuffer.available, 4800, "precondition")
+        renderer.state.withLock { $0.running = false }
+        renderer.rebuild()
+        XCTAssertEqual(renderer.ringBuffer.available, 0)
+    }
 }

@@ -1884,6 +1884,66 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(progress.last, Int64(size))
     }
 
+    /// The connection goes and comes back while the next chunk is still being
+    /// read, as from a slow server. The PC dropped its part with the old one:
+    /// that is the connection's doing, and the file is sent again, not refused.
+    func testAnUploadWhoseConnectionWasReplacedDuringAReadIsALoss() throws {
+        let file = folder.appendingPathComponent("nas.bin")
+        try Data(count: AgentConnection.transferChunkBytes * 3).write(to: file)
+
+        // The second read waits until the connection is back.
+        let back = DispatchSemaphore(value: 0)
+        let sample = try FileHandle(forReadingFrom: file)
+        defer { try? sample.close() }
+        let selector = NSSelectorFromString("readDataUpToLength:error:")
+        let method = try XCTUnwrap(class_getInstanceMethod(type(of: sample), selector))
+        typealias Read = @convention(c) (AnyObject, Selector, Int, UnsafeMutableRawPointer?) -> Unmanaged<NSData>?
+        let original = method_getImplementation(method)
+        let real = unsafeBitCast(original, to: Read.self)
+        var reads = 0
+        let slow: @convention(block) (AnyObject, Int, UnsafeMutableRawPointer?) -> Unmanaged<NSData>? = {
+            if $1 == AgentConnection.transferChunkBytes {
+                reads += 1
+                if reads == 2 { _ = back.wait(timeout: .now() + 15) }
+            }
+            return real($0, selector, $1, $2)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(slow))
+        defer { method_setImplementation(method, original) }
+
+        let host = ScriptedHost { index, connection in
+            connection.greetWithoutAuth()
+            var written = 0   // as transfer.cpp: dropped with the connection
+            while let request = ScriptedHost.json(connection.readLine(timeout: 10)) {
+                guard request["cmd"] as? String == "upload", request["abort"] == nil,
+                      let offset = request["offset"] as? Int else { continue }
+                guard offset == written else {
+                    connection.send(#"{"type":"upload","ok":false,"message":"out of order"}"#)
+                    continue
+                }
+                written += AgentConnection.transferChunkBytes
+                connection.send(#"{"type":"upload","ok":true,"received":\#(written)}"#)
+                if index == 0 {
+                    Thread.sleep(forTimeInterval: 0.3)
+                    connection.close()
+                    return
+                }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        agent.onReconnected = { back.signal() }
+
+        let done = expectation(description: "ended")
+        var reason: String?
+        agent.upload(file, as: "nas.bin", refused: { reason = $0 }) { XCTAssertNil($0); done.fulfill() }
+        wait(for: [done], timeout: 20)
+        XCTAssertEqual(reason, AgentConnection.connectionLostMidUpload)
+    }
+
     /// A cancelled upload sends no more chunks, and tells the host to delete
     /// the part it has: the window it was dropped on has closed.
     func testACancelledUploadStopsAndAbortsOnTheHost() throws {
