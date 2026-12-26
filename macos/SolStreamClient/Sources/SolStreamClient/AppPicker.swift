@@ -371,10 +371,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // the lists -- which follows a failed open -- would otherwise put the
         // counts over the reason a moment after it appeared.
         if !showsFailure, !isBusy {
-            statusLabel.stringValue = (note.map { $0 + "\n" } ?? "")
-                + "\(windows.count) window\(windows.count == 1 ? "" : "s") open"
-                + " · \(apps.count) app\(apps.count == 1 ? "" : "s")"
-            statusLabel.textColor = DS.textMuted
+            sayCounts()
         }
         // Where somebody had scrolled to, they still are: the PC's windows
         // coming, going and changing their titles refresh the list every few
@@ -405,6 +402,14 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             tableView.enclosingScrollView?.reflectScrolledClipView(clip)
             refreshHover()
         }
+    }
+
+    private func sayCounts() {
+        let windows = allRows.filter(\.isRunning).count, apps = allRows.count - windows
+        statusLabel.stringValue = (note.map { $0 + "\n" } ?? "")
+            + "\(windows) window\(windows == 1 ? "" : "s") open"
+            + " · \(apps) app\(apps == 1 ? "" : "s")"
+        statusLabel.textColor = DS.textMuted
     }
 
     /// Select the row `choice` opens, so an open asked for from outside --
@@ -460,6 +465,19 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// The failure on the status line is the connection's, and goes when the
     /// connection comes back; one from an open stays until somebody acts.
     private var failureIsConnection = false
+
+    enum Failure { case connection, open }
+    var failureShown: Failure? {
+        showsFailure ? (failureIsConnection ? .connection : .open) : nil
+    }
+
+    /// Something said over the counts at once, not at the next refresh of
+    /// the list, which can be a long time coming.
+    func tell(_ text: String) {
+        note(text)
+        guard hasPresented, !showsFailure, !isBusy else { return }
+        sayCounts()
+    }
 
     func showFailure(_ message: String, isConnection: Bool = false) {
         showsFailure = true

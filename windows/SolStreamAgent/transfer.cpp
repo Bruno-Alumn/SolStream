@@ -302,6 +302,7 @@ OutgoingImage g_outgoing;
 /// A PNG from the Mac, chunk by chunk.
 std::vector<unsigned char> g_incoming;
 long long g_incoming_total = 0;  ///< the total its first chunk said
+DWORD g_incoming_over = 0;  ///< the clipboard's sequence number at its first chunk
 
 /// A file from the Mac, chunk by chunk.
 struct Upload {
@@ -523,6 +524,7 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     if (offset == 0) {
         g_incoming.clear();
         g_incoming_total = total;
+        g_incoming_over = GetClipboardSequenceNumber();
     }
     std::vector<unsigned char> chunk;
     // The same total throughout: a smaller one part way would finish early
@@ -557,6 +559,15 @@ std::string ClipboardImageSetJson(long long offset, long long total, const std::
     ClipboardLock lock;
     if (!lock.held()) {
         return Error("clipboardImage", "clipboard busy");
+    }
+    // Something was copied here while the picture came, seconds of it over a
+    // slow link: the newer copy stays. Taken all the same, for the Mac not to
+    // send it again, and with the number from before, so that it asks for the
+    // newer one.
+    if (GetClipboardSequenceNumber() != g_incoming_over) {
+        Log("[transfer] something newer was copied here; not putting the Mac's picture over it");
+        return "{\"type\":\"clipboardImage\",\"ok\":true,\"done\":true,\"seq\":"
+             + std::to_string(g_incoming_over) + "}";
     }
     EmptyClipboard();
     // Both: PNG for what reads it and keeps transparency, the DIB for

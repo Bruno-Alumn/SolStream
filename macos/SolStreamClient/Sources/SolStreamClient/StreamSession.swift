@@ -212,7 +212,14 @@ final class StreamSession {
     private var watchdog: DispatchSourceTimer?
     /// Only ever touched by the watchdog's timer, which runs one event at a
     /// time; made fresh as the watchdog starts.
-    private var liveness = LivenessWatch(startedAt: Date())
+    private var liveness = LivenessWatch(startedAt: awakeNow())
+
+    /// A clock that stands still while the Mac sleeps, as the media client's
+    /// does. By the time of day, the first look after a night was of a stream
+    /// stalled for eight hours: lost at once, or "No picture for 28798s".
+    static func awakeNow(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Date {
+        Date(timeIntervalSinceReferenceDate: uptime)
+    }
 
     private var counters = MediaCounters()
     private let counterLock = NSLock()
@@ -525,7 +532,7 @@ final class StreamSession {
     /// keyframe fixes that outright, so ask before reporting anything.
     private func startWatchdog() {
         // Before the timer exists, so its first event sees this session's start.
-        liveness = LivenessWatch(startedAt: Date())
+        liveness = LivenessWatch(startedAt: Self.awakeNow())
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + 1, repeating: .milliseconds(500), leeway: .milliseconds(100))
         timer.setEventHandler { [weak self] in self?.checkLiveness() }
@@ -541,7 +548,7 @@ final class StreamSession {
         let what = delivered == 0 ? "no picture yet" : "no frames"
         let silentFor = media.silentFor
         switch liveness.check(delivered: delivered, silent: silentFor >= LivenessWatch.silence,
-                              now: Date()) {
+                              now: Self.awakeNow()) {
         case .quiet:
             break
         case .resumed:

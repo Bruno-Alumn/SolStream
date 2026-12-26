@@ -1094,6 +1094,35 @@ def test(host_exe, address, token, artifacts, target):
         path.unlink()
         check(composed, f"under its name as Windows writes it: {path.name!a}")
 
+        def chunk(kind, body):
+            return (struct.pack(">I", len(body)) + kind + body
+                    + struct.pack(">I", zlib.crc32(kind + body)))
+
+        # 64 by 64, of colours that do not compress.
+        png = (b"\x89PNG\r\n\x1a\n"
+               + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + os.urandom(64 * 3) for _ in range(64))))
+               + chunk(b"IEND", b""))
+        half = len(png) // 2
+
+        def send_picture(meanwhile=None):
+            for offset, part in ((0, png[:half]), (half, png[half:])):
+                if offset and meanwhile:
+                    control.ask({"cmd": "clipboard", "text": meanwhile}, "clipboard")
+                answer = control.ask({"cmd": "clipboardImage", "offset": offset, "total": len(png),
+                                      "data": base64.b64encode(part).decode()}, "clipboardImage")
+            return answer
+
+        newer = f"copied while the picture came {time.time()}"
+        answer = send_picture(meanwhile=newer)
+        check(answer.get("done"), "a picture arrives after something newer was copied")
+        back = control.ask({"cmd": "clipboard", "seq": answer.get("seq", 0)}, "clipboard")
+        check(back.get("text") == newer, "which stays, and is given to the Mac")
+        answer = send_picture()
+        back = control.ask({"cmd": "clipboard"}, "clipboard")
+        check(answer.get("done") and not back.get("text"),
+              "with nothing newer the picture is on the clipboard")
+
         print("Asking for video again without having said so", flush=True)
         check("resend" not in stream.answer, "a Mac that does not ask for it is not offered it")
         for _ in range(20):

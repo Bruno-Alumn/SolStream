@@ -2238,6 +2238,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reconnectTrouble.cameBack()
         agent.onState = { [weak self, weak agent] state in
             guard let self else { return }
+            // Add App's list as well, which can lie over the window that says so.
+            switch state {
+            case .failed, .waiting:
+                if let picker = self.addPicker, let agent { self.sayOffline(on: picker, agent: agent) }
+            default: break
+            }
             switch state {
             case .needsToken(let host, let rejected):
                 let parent = self.frontAppWindow?.window
@@ -2291,6 +2297,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 WakeOnLAN.learn(from: agent, host: there)
             }
             self.clipboard?.hostCameBack()
+            self.addPicker?.connectionIsBack()
+            self.refillAddPicker?()
             let lost = self.session
             // The windows are placed again once it is known that they are still
             // the ones streamed; see `isAnotherWindow`. No list is no news: the
@@ -3602,13 +3610,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var latestFill = 0
         var shownWindows: [RemoteWindow] = []
         let fill: (_ includeApps: Bool) -> Void = { [weak self, weak agent, weak picker] includeApps in
-            guard let agent else { return }
+            guard let self, let agent else { return }
             latestFill += 1
             let mine = latestFill
-            agent.windows { windows in
+            // Down, the PC is asked nothing: an empty answer comes back at
+            // once, and the list said nothing was open there.
+            guard agent.isSessionUp else {
+                if let picker { self.sayOffline(on: picker, agent: agent) }
+                return
+            }
+            agent.windows { [weak self] windows in
                 let present: ([RemoteApp]) -> Void = { apps in
                     DispatchQueue.main.async {
                         guard let self, let picker, self.addPicker === picker else { return }
+                        // Dropped while it was asked: no answer, not "none".
+                        guard agent.isSessionUp else {
+                            return self.sayOffline(on: picker, agent: agent)
+                        }
                         if !apps.isEmpty { self.addPickerApps = apps }
                         if mine == latestFill {
                             let streamed = Set(self.appWindows.flatMap {
@@ -3624,7 +3642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if includeApps { agent.apps(completion: present) } else { present([]) }
             }
         }
-        refillAddPicker = { fill(false) }
+        refillAddPicker = { [weak self] in fill(self?.addPickerApps.isEmpty == true) }
         // The stream asks for no lists of its own (see `presentApps`), so
         // this is the picker's until it is put away.
         agent.onWindowsChanged = { [weak agent] in
@@ -3634,6 +3652,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fill(false)
         }
         fill(true)
+    }
+
+    /// Add App's list, with the connection to the PC down. `onReconnected`
+    /// fills it once the PC is back.
+    private func sayOffline(on picker: AppPicker, agent: AgentConnection) {
+        // A failure said already, of an app just chosen, is the news; and one
+        // of the connection's until there is no connection to wait for.
+        guard addPicker === picker, !picker.isOpening,
+              Self.maySayOffline(failure: picker.failureShown,
+                                 reconnecting: agent.willReconnect) else { return }
+        if agent.willReconnect {
+            picker.showWaiting("Reconnecting to \(pcLabel(agent.hostName))…")
+        } else {
+            picker.showFailure(Self.openFailedOffline(host: pcLabel(agent.hostName),
+                                                      reconnecting: false,
+                                                      lastFailure: agent.lastFailureMessage),
+                               isConnection: true)
+        }
+    }
+
+    /// Whether the connection's news may take the place of the failure on
+    /// Add App's list. Pure, for the tests.
+    static func maySayOffline(failure: AppPicker.Failure?, reconnecting: Bool) -> Bool {
+        switch failure {
+        case nil: return true
+        case .connection: return !reconnecting
+        case .open: return false
+        }
     }
 
     /// Put Add App's picker away. The stream goes on as it was; an app being
@@ -3670,7 +3716,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.error("[app] not added: \(text)")
             if let picker, self.addPicker === picker {
                 picker.clearBusy()
-                picker.showFailure(text)
+                if let agent = self.agent, !agent.isSessionUp {
+                    // As `failOpen` says it: with no connection every request
+                    // fails at once, and the app was blamed for it.
+                    picker.showFailure(Self.openFailedOffline(host: self.pcLabel(agent.hostName),
+                                                              reconnecting: agent.willReconnect,
+                                                              lastFailure: agent.lastFailureMessage),
+                                       isConnection: true)
+                } else {
+                    picker.showFailure(text)
+                }
                 self.refillAddPicker?()
             } else {
                 self.frontAppWindow?.tell(text)
@@ -4736,6 +4791,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let window = self?.receivingWindow ?? self?.frontAppWindow {
                     window.holdNote(nil, as: .receiving)
                     window.tell(text)
+                } else {
+                    // The app list is what is in front: a file saved, or not,
+                    // was said to nobody.
+                    self?.picker?.tell(text)
                 }
                 self?.receivingWindow = nil
                 if !NSApp.isActive {

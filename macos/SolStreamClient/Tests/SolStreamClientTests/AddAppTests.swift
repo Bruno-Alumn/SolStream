@@ -244,4 +244,36 @@ final class AddAppTests: XCTestCase {
         XCTAssertEqual(left(1, mail).at("10.0.0.9").link?.host, "10.0.0.9")
         XCTAssertNil(left(1, nil).at("10.0.0.9").link)
     }
+
+    // MARK: - With the connection down
+
+    /// "Reconnecting…" may not take the place of why an app was not added;
+    /// that there is nothing to wait for any more takes the connection's own.
+    func testWhatTheConnectionMaySayOverAFailure() {
+        for reconnecting in [true, false] {
+            XCTAssertTrue(AppDelegate.maySayOffline(failure: nil, reconnecting: reconnecting))
+            XCTAssertFalse(AppDelegate.maySayOffline(failure: .open, reconnecting: reconnecting))
+        }
+        XCTAssertFalse(AppDelegate.maySayOffline(failure: .connection, reconnecting: true))
+        XCTAssertTrue(AppDelegate.maySayOffline(failure: .connection, reconnecting: false))
+    }
+
+    /// A file saved while the app list is in front is said there at once, not
+    /// when the PC's windows next change, and not over a failure.
+    func testAListSaysWhatItIsToldAtOnce() {
+        _ = NSApplication.shared
+        let picker = AppPicker(host: "pc", onChoose: { _ in }, onCancel: {})
+        picker.present(windows: [window(1)], apps: [])
+        XCTAssertEqual(picker.statusText, "1 window open · 0 apps")
+        picker.tell("Saved notes.txt")
+        XCTAssertEqual(picker.statusText, "Saved notes.txt\n1 window open · 0 apps")
+        picker.showFailure("Notepad isn't there")
+        XCTAssertEqual(picker.failureShown, .open)
+        picker.tell("Saved more.txt")
+        XCTAssertEqual(picker.statusText, "Notepad isn't there")
+        picker.showFailure("The connection dropped", isConnection: true)
+        XCTAssertEqual(picker.failureShown, .connection)
+        picker.connectionIsBack()
+        XCTAssertNil(picker.failureShown)
+    }
 }

@@ -132,6 +132,10 @@ final class ClipboardBridge {
     /// away the same text copied again, and the paste would get what the
     /// other machine has instead.
     private var lastSyncedText: String? { didSet { remember() } }
+    /// The formatting that goes with it, as it was on the pasteboard: the same
+    /// words copied again from under another link, or as plain text, are
+    /// another copy.
+    private var lastSyncedRich = AgentConnection.RichText() { didSet { remember() } }
     /// The same for a picture, by its PNG's digest. At most one of the two is
     /// set: each is what both clipboards hold.
     private var lastSyncedImage: String? { didSet { remember() } }
@@ -155,6 +159,8 @@ final class ClipboardBridge {
     /// The Mac copy that files put on the PC's clipboard have replaced there;
     /// it does not go over them however its own sending ended. See `adopt`.
     private var supersededChangeCount: Int?
+    /// The Mac copy on its way to the PC.
+    private var sendingChangeCount: Int?
     private var inFlight = false
     /// A sync asked for while a request was on the wire, run as soon as it is
     /// answered rather than left to the next tick.
@@ -171,6 +177,7 @@ final class ClipboardBridge {
         let changeCount: Int
         let sequence: Int
         let text: String?
+        let rich: AgentConnection.RichText
         let image: String?
         let pushedPicture: (changeCount: Int, sequence: Int)?
     }
@@ -193,7 +200,8 @@ final class ClipboardBridge {
         }
         Self.carried[pasteboard.name] = Carried(
             host: name, changeCount: lastLocalChangeCount, sequence: sequence,
-            text: lastSyncedText, image: lastSyncedImage, pushedPicture: pushedPicture)
+            text: lastSyncedText, rich: lastSyncedRich, image: lastSyncedImage,
+            pushedPicture: pushedPicture)
     }
     /// Whether a Mac copy may go to the PC right now: one of the stream's
     /// windows has the keyboard.
@@ -330,6 +338,7 @@ final class ClipboardBridge {
                carried.host == name, carried.changeCount == pasteboard.changeCount {
                 self.lastRemoteSequence = carried.sequence
                 self.lastSyncedText = carried.text
+                self.lastSyncedRich = carried.rich
                 self.lastSyncedImage = carried.image
                 self.pushedPicture = carried.pushedPicture
             }
@@ -397,6 +406,14 @@ final class ClipboardBridge {
     }
 
     func stop() {
+        // A copy the PC did not take, or has yet to answer for, is left to the
+        // next bridge. Counted as dealt with, one made while the connection
+        // was down never crossed once the app was opened again, and the PC's
+        // clipboard was then brought over it.
+        if isRunning, let untaken = untakenChangeCount ?? sendingChangeCount,
+           untaken == pasteboard.changeCount, untaken != supersededChangeCount {
+            Self.handledChangeCounts[pasteboard.name] = untaken - 1
+        }
         timer?.invalidate()
         timer = nil
         settleTimer?.invalidate()
@@ -509,7 +526,10 @@ final class ClipboardBridge {
             let isPicture = addressInstead != changeCount && Self.isPictureWithItsAddress(pasteboard)
             let local = isFiles || isPicture ? nil
                 : pasteboard.string(forType: .string)
-                .map { AgentConnection.clipboardPayload(Self.macLineEndings($0)) }
+                // Text on Windows ends at the first NUL, and what is left
+                // of it there came back over the Mac's copy.
+                .map { AgentConnection.clipboardPayload(
+                    Self.macLineEndings($0.replacingOccurrences(of: "\0", with: ""))) }
             // Looked at once more, after the text: sent only while it is still
             // the copy that settled, and still not private. Otherwise the next
             // tick sees what it has become.
@@ -529,20 +549,24 @@ final class ClipboardBridge {
             // no length. Sending the second would clear the host's clipboard, and
             // the host cannot tell that apart from the first — see the note on
             // the class, and the matching guard on the remote side below.
-            if let local, !local.text.isEmpty, local.text != lastSyncedText {
+            let rich = local.map { $0.truncated || $0.text.isEmpty } ?? true
+                ? AgentConnection.RichText() : Self.richText(on: pasteboard)
+            if let local, !local.text.isEmpty,
+               local.text != lastSyncedText || rich != lastSyncedRich {
                 if local.truncated {
                     Log.info("[clipboard] trimmed to \(local.text.utf8.count) bytes for the host")
                     onTextCut?(Self.cutForPCNote)
                 }
                 let sent = local.text
                 lastSyncedText = sent
+                lastSyncedRich = rich
                 lastSyncedImage = nil
                 inFlight = true
-                let rich = local.truncated ? AgentConnection.RichText()
-                                           : Self.richText(on: pasteboard)
+                sendingChangeCount = changeCount
                 let done: (Int?) -> Void = { [weak self] sequence in
                     DispatchQueue.main.async {
                         guard let self else { return }
+                        self.sendingEnded(changeCount, taken: sequence != nil)
                         if let sequence {
                             self.untakenChangeCount = nil
                             // Adopt the sequence our own write produced, so it is
@@ -666,6 +690,7 @@ final class ClipboardBridge {
                 self.pasteboard.setString(text, forType: .string)
                 // Its formatting beside it, for an app that pastes formatted.
                 Self.put(remote.rich, on: self.pasteboard)
+                self.lastSyncedRich = Self.richText(on: self.pasteboard)
                 // Writing bumps the local counter; record it now so this write is
                 // not mistaken for the user copying something next tick.
                 self.lastLocalChangeCount = self.pasteboard.changeCount
@@ -935,10 +960,12 @@ final class ClipboardBridge {
         lastSyncedImage = digest
         lastSyncedText = nil
         inFlight = true
+        sendingChangeCount = changeCount
         Log.info("[clipboard] sending a picture to the host (\(png.count) bytes)")
         host.writeImage(png) { [weak self] sequence in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.sendingEnded(changeCount, taken: sequence != nil)
                 if let sequence {
                     self.untakenChangeCount = nil
                     self.lastRemoteSequence = sequence
@@ -957,6 +984,15 @@ final class ClipboardBridge {
                 }
                 self.settle()
             }
+        }
+    }
+
+    /// The PC has answered for a copy, or never will. One it took after all,
+    /// once this bridge had been stopped, is not the next one's to send.
+    private func sendingEnded(_ changeCount: Int, taken: Bool) {
+        sendingChangeCount = nil
+        if taken, !isRunning, Self.handledChangeCounts[pasteboard.name] == changeCount - 1 {
+            Self.handledChangeCounts[pasteboard.name] = changeCount
         }
     }
 
