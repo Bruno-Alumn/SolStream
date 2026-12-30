@@ -12,7 +12,6 @@ final class AppListAnswersTests: XCTestCase {
     private var agent: AgentConnection!
     private var host: ScriptedHost!
     private let namesBefore = TokenStore.namesDefaults
-    private let patienceBefore = AppDelegate.appsPatience
 
     override func setUpWithError() throws {
         _ = NSApplication.shared
@@ -34,7 +33,6 @@ final class AppListAnswersTests: XCTestCase {
         agent?.disconnect()
         agent = nil
         host?.stop()
-        AppDelegate.appsPatience = patienceBefore
         AgentConnection.clientIDDefaultsOverride = nil
         TokenStore.directoryOverride = nil
         TokenStore.namesDefaults = namesBefore
@@ -61,22 +59,71 @@ final class AppListAnswersTests: XCTestCase {
         return try XCTUnwrap(app.picker)
     }
 
-    /// The open windows can be streamed while the Start Menu is still read.
-    func testTheOpenWindowsDoNotWaitForASlowStartMenu() throws {
-        AppDelegate.appsPatience = 0.1
+    /// Slow to read its Start Menu, the PC is still being asked.
+    func testASlowPCIsNotAnEmptyOne() throws {
         let read = DispatchSemaphore(value: 0)
         defer { read.signal() }
+        let asked = expectation(description: "asked for its apps")
         let list = try list { command in
-            if command == "apps" { read.wait(); return Self.apps }
+            if command == "apps" { asked.fulfill(); read.wait(); return Self.apps }
             return command == "windows" ? Self.windows : Self.refused
         }
-        waitUntil("the windows are listed") { self.rows(in: list) == 1 }
-        XCTAssertEqual(list.statusText, "1 window open · still listing the apps…")
+        wait(for: [asked], timeout: 20)
+        XCTAssertTrue(words(in: list).contains("Asking the PC what it can run…"))
         XCTAssertEqual(spinners(in: list), 1)
         read.signal()
-        waitUntil("the apps are listed") { self.rows(in: list) == 2 }
+        waitUntil("both are listed") { self.rows(in: list) == 2 }
         XCTAssertEqual(list.statusText, "1 window open · 1 app")
         XCTAssertEqual(spinners(in: list), 0)
+    }
+
+    /// What is open is listed without the apps, and said to be without them;
+    /// and the failure goes once the PC does send them.
+    func testNoAppsIsSaidUntilTheyCome() throws {
+        for adding in [false, true] {
+            let lock = NSLock()
+            var sends = false
+            var list = try self.list { command in
+                if command == "apps" { return lock.withLock { sends } ? Self.apps : Self.refused }
+                return command == "windows" ? Self.windows : Self.refused
+            }
+            if adding {
+                app.showAddPicker(host: "::1", agent: agent)
+                list = try XCTUnwrap(app.addPicker)
+            }
+            waitUntil("it is said") { list.failureShown != nil }
+            XCTAssertTrue(list.statusText.contains("didn't send its list of apps"), list.statusText)
+            XCTAssertEqual(rows(in: list), 1)
+            // A refresh of the windows alone does not take it back.
+            if adding {
+                agent.onWindowsChanged?()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+                XCTAssertNotNil(list.failureShown)
+            }
+            lock.withLock { sends = true }
+            agent.onDisplays?([])
+            if adding {
+                list = try XCTUnwrap(app.picker)
+            }
+            waitUntil("the apps are listed") { self.rows(in: list) == 2 }
+            XCTAssertNil(list.failureShown)
+            XCTAssertEqual(list.statusText, "1 window open · 1 app")
+            agent.disconnect()
+            host.stop()
+            app = AppDelegate()
+            app.showList = { _, _ in }
+            app.isInUse = { _ in false }
+        }
+    }
+
+    /// Add App's list, of a PC that gives none.
+    func testAddAppSaysWhenNoListCame() throws {
+        _ = try list { _ in Self.refused }
+        app.showAddPicker(host: "::1", agent: agent)
+        let list = try XCTUnwrap(app.addPicker)
+        waitUntil("it is said") { list.failureShown != nil }
+        XCTAssertTrue(list.statusText.contains("Choose Cancel, then Add App again."), list.statusText)
+        XCTAssertFalse(words(in: list).contains { $0.contains("no open windows") })
     }
 
     /// A PC that gives no list is not one with nothing on it.

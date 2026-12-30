@@ -664,22 +664,22 @@ final class QualityPill: DS.Box {
         SettingsPane.modeDetail(mode, followsCursor: followsGame)
     }
 
-    /// The sound's quality, said as what it costs; that choosing it restarts
-    /// the stream is under the video's, for both. A host that ignored it is said to
+    /// The sound's quality, said as the video's is: what it costs, and that
+    /// choosing it restarts the stream. A host that ignored it is said to
     /// have, because otherwise the menu would claim 64 kbps of a stream that
     /// is still sending 1.5 Mbps.
     private static func soundQualityNote(_ quality: StreamSettings.SoundQuality, pinned: Bool,
                                          ignored: Bool) -> String {
         if pinned { return "Set by --sound-quality for this run." }
         if ignored { return "SolStream on the PC predates this, so it sends uncompressed sound." }
-        return "\(quality.rate)."
+        return "\(quality.rate). Changing it restarts the picture."
     }
 
     /// What the quality means, and that choosing it is not free: the PC's
     /// encoder is set when the stream opens, so a new quality opens it again.
     private static func qualityNote(_ quality: StreamSettings.VideoQuality, pinned: Bool) -> String {
         pinned ? "Set by --bitrate for this run."
-            : "\(quality.detail) Changing quality restarts the picture."
+            : "\(quality.detail) Changing it restarts the picture."
     }
 
     private static func hostDisplayText(_ stats: Stats) -> String {

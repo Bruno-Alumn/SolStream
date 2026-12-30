@@ -124,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The picker Add App put up over the running stream, and the apps it
     /// listed; see `showAddPicker`. Apart from `picker`, which is the one a
     /// stream starts from and goes back to.
-    private var addPicker: AppPicker?
+    private(set) var addPicker: AppPicker?
     private var addPickerApps: [RemoteApp] = []
     /// The app being started on the PC to be added to the stream, by name,
     /// until the PC answers. One at a time: see `add`.
@@ -1350,23 +1350,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                         guard let windows, !windows.isEmpty || cachedApps != nil else {
                             Log.error("[app] \(host) gave no list of its windows or apps")
-                            picker?.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
-                                               + "and apps. Choose Back, then connect again.")
+                            // Over a list from before, nothing: that one stands.
+                            if shownWindows == nil {
+                                picker?.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
+                                                   + "and apps. Choose Back, then connect again.")
+                            }
                             return
                         }
                         shownWindows = windows
                         picker?.present(windows: windows, apps: apps)
+                        if cachedApps == nil {
+                            Log.error("[app] \(host) gave no list of its apps")
+                            picker?.listFailed("\(self.pcLabel(host)) didn't send its list of apps. "
+                                               + "Choose Back, then connect again.")
+                        }
                         self.pickerApps = apps
                         self.openPending(windows: windows, apps: apps, host: host, agent: agent)
-                    }
-                }
-                // A PC slow to read its Start Menu: what is open can be
-                // streamed meanwhile, and is not kept back for it.
-                if reuse == nil, let windows, !windows.isEmpty {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.appsPatience) {
-                        guard shownWindows == nil, cachedApps == nil, agent.isSessionUp else { return }
-                        shownWindows = windows
-                        picker?.present(windows: windows, apps: nil)
                     }
                 }
                 if let reuse { present(reuse) } else { agent.apps(completion: present) }
@@ -1642,10 +1641,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
-
-    /// How long the first list waits for the installed apps before the open
-    /// windows are shown without them.
-    static var appsPatience: TimeInterval = 3
 
     /// What an open says when the PC does not tell which windows are open.
     private static func noWindowList(host: String) -> String {
@@ -3820,7 +3815,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// stream starts from: its callbacks would replace the stream's, and
     /// what is picked there opens a media session of its own, which ends
     /// this one. This one only lists, and hands what is picked to `add`.
-    private func showAddPicker(host: String, agent: AgentConnection) {
+    func showAddPicker(host: String, agent: AgentConnection) {
         let picker = AppPicker(host: host, adding: true, onChoose: { [weak self, weak agent] choice in
             guard let self, let agent, let picker = self.addPicker else { return }
             self.add(choice, host: host, agent: agent,
@@ -3845,14 +3840,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         picker.window.title = pcLabel(host)
         addPicker = picker
         addPickerApps = []
-        picker.show()
+        showList(picker, false)
 
         // Both lists, as the other picker asks for them: the Start Menu once,
         // and the windows again whenever the PC says one opened or closed.
         // Only the newest fill is shown; an older one that brought the Start
         // Menu still leaves it for the list on screen.
         var latestFill = 0
-        var shownWindows: [RemoteWindow] = []
+        var shownWindows: [RemoteWindow]?
+        /// The PC was asked for its apps and gave no list.
+        var appsMissing = false
         let fill: (_ includeApps: Bool) -> Void = { [weak self, weak agent, weak picker] includeApps in
             guard let self, let agent else { return }
             latestFill += 1
@@ -3872,34 +3869,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             return self.sayOffline(on: picker, agent: agent)
                         }
                         if let apps, !apps.isEmpty { self.addPickerApps = apps }
+                        if includeApps { appsMissing = apps == nil }
                         if mine == latestFill {
                             guard let windows else {
                                 Log.error("[app] \(host) gave no list of its windows")
-                                return picker.listFailed("\(self.pcLabel(host)) didn't send its list of "
-                                    + "windows and apps. Choose Cancel, then Add App again.")
+                                // Over a list from before, nothing: that one stands.
+                                if shownWindows == nil {
+                                    picker.listFailed("\(self.pcLabel(host)) didn't send its list of "
+                                        + "windows and apps. Choose Cancel, then Add App again.")
+                                }
+                                return
                             }
                             shownWindows = self.addable(windows)
                         } else if apps?.isEmpty != false {
                             return
                         }
-                        picker.present(windows: shownWindows, apps: self.addPickerApps)
+                        // With no list on screen yet its own windows will do;
+                        // none at all put the selection on the first app.
+                        guard let shown = shownWindows ?? windows.map(self.addable) else { return }
+                        shownWindows = shown
+                        picker.present(windows: shown, apps: self.addPickerApps)
+                        if appsMissing, self.addPickerApps.isEmpty {
+                            Log.error("[app] \(host) gave no list of its apps")
+                            picker.listFailed("\(self.pcLabel(host)) didn't send its list of apps. "
+                                              + "Choose Cancel, then Add App again.")
+                        }
                     }
                 }
-                guard includeApps else { return present([]) }
-                var answered = false
-                // As the other picker does for a PC slow to read its Start Menu.
-                if let windows {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.appsPatience) {
-                        guard let self, let picker, self.addPicker === picker, !answered,
-                              self.addPickerApps.isEmpty, agent.isSessionUp else { return }
-                        let addable = self.addable(windows)
-                        if !addable.isEmpty { picker.present(windows: addable, apps: nil) }
-                    }
-                }
-                agent.apps { apps in
-                    DispatchQueue.main.async { answered = true }
-                    present(apps)
-                }
+                if includeApps { agent.apps(completion: present) } else { present([]) }
             }
         }
         refillAddPicker = { [weak self] in fill(self?.addPickerApps.isEmpty == true) }
