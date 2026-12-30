@@ -1320,36 +1320,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // the next reconnect.
             let reuse = includeApps || cachedApps?.isEmpty == true ? nil : cachedApps
             agent.windows { windows in
-                let present: ([RemoteApp]) -> Void = { apps in
+                let present: ([RemoteApp]?) -> Void = { fresh in
                     DispatchQueue.main.async {
                         // Dropped while it was asked: no answer, not "none". The
                         // reconnect's greeting asks again.
                         guard let self, agent.isSessionUp else { return }
+                        // A good list is not replaced by an empty one, which
+                        // would list no apps until the next full fill.
+                        let fetched = reuse == nil
+                        if fetched, let fresh, !fresh.isEmpty || cachedApps == nil { cachedApps = fresh }
                         // Reused, the newest list there is now: a full fill
                         // may have landed since this one was asked for.
-                        let apps = reuse == nil ? apps : (cachedApps ?? apps)
-                        // An empty answer is also what a failed request gives,
-                        // and kept, it would list no apps until the next full
-                        // fill; a good list is not replaced by one.
-                        let fetched = reuse == nil
-                        if !fetched || !apps.isEmpty || cachedApps == nil { cachedApps = apps }
+                        let apps = cachedApps ?? []
                         guard mine == latestFill else {
                             // Its windows are older than the list on screen,
                             // but apps it fetched itself are newer: the Start
                             // Menu a reconnect re-read, which a quicker
                             // windows-only fill went ahead of with the old one.
-                            if fetched, !apps.isEmpty, let shownWindows {
-                                picker?.present(windows: shownWindows, apps: apps)
+                            // With no list on screen its windows will do, rather
+                            // than wait for the Start Menu to be read again.
+                            if fetched, !apps.isEmpty, let shown = shownWindows ?? windows {
+                                shownWindows = shown
+                                picker?.present(windows: shown, apps: apps)
                                 self.pickerApps = apps
-                                self.openPending(windows: shownWindows, apps: apps,
+                                self.openPending(windows: shown, apps: apps,
                                                  host: host, agent: agent)
                             }
+                            return
+                        }
+                        guard let windows, !windows.isEmpty || cachedApps != nil else {
+                            Log.error("[app] \(host) gave no list of its windows or apps")
+                            picker?.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
+                                               + "and apps. Choose Back, then connect again.")
                             return
                         }
                         shownWindows = windows
                         picker?.present(windows: windows, apps: apps)
                         self.pickerApps = apps
                         self.openPending(windows: windows, apps: apps, host: host, agent: agent)
+                    }
+                }
+                // A PC slow to read its Start Menu: what is open can be
+                // streamed meanwhile, and is not kept back for it.
+                if reuse == nil, let windows, !windows.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.appsPatience) {
+                        guard shownWindows == nil, cachedApps == nil, agent.isSessionUp else { return }
+                        shownWindows = windows
+                        picker?.present(windows: windows, apps: nil)
                     }
                 }
                 if let reuse { present(reuse) } else { agent.apps(completion: present) }
@@ -1485,7 +1502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // round trip and a second push can land inside it.
             agent.onDisplays = nil
             agent.apps { apps in
-                guard let match = apps.first(where: {
+                guard let match = apps?.first(where: {
                     $0.name.localizedCaseInsensitiveContains(query)
                 }) else {
                     Log.error("[app] no installed application matched \"\(query)\"")
@@ -1524,6 +1541,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent.windows { [weak self] windows in
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    // Not launched on no answer: open already, it would be a
+                    // second copy.
+                    guard let windows else {
+                        return self.failOpen(Self.noWindowList(host: self.pcLabel(host)), for: agent)
+                    }
                     if let existing = LaunchMatch.existing(app.name, path: app.path, in: windows,
                                                            installed: self.pickerApps) {
                         Log.info("[app] \"\(app.name)\" is already open; attaching to "
@@ -1582,6 +1604,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // matched on before launching, so try once more now.
                     agent.windows { windows in
                         DispatchQueue.main.async {
+                            guard let windows else {
+                                return failed(Self.noWindowList(host: self.pcLabel(host)))
+                            }
                             guard let existing = LaunchMatch.afterLaunch(
                                 app.name, path: app.path, in: windows, knownPIDs: knownPIDs,
                                 streamed: streamed) else {
@@ -1602,6 +1627,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // it appeared.
                 agent.windows { windows in
                     DispatchQueue.main.async {
+                        guard let windows else {
+                            return failed(Self.noWindowList(host: self.pcLabel(host)))
+                        }
                         guard let target = windows.first(where: { $0.id == id }) else {
                             failed("\(app.name) closed its first window, a splash or "
                                    + "update screen. Once it's ready, pick it from the open "
@@ -1613,6 +1641,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    /// How long the first list waits for the installed apps before the open
+    /// windows are shown without them.
+    static var appsPatience: TimeInterval = 3
+
+    /// What an open says when the PC does not tell which windows are open.
+    private static func noWindowList(host: String) -> String {
+        "\(host) didn't say which windows are open. Try again."
     }
 
     /// Says on the picker, still up, why there is no stream to look at.
@@ -1890,6 +1927,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             agent.windows { [weak self] windows in
                 guard let self else { return }
+                let windows = windows ?? []
                 let targets = queries.compactMap { needle in
                     windows.first { $0.title.localizedCaseInsensitiveContains(needle) }
                 }
@@ -2322,7 +2360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent.windows { [weak self, weak agent] listed in
                 DispatchQueue.main.async {
                     guard let self, let agent, self.agent === agent, agent.isConnected else { return }
-                    let now = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    let now = Dictionary((listed ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                     // Before they are placed again: where the display is now.
                     self.followDisplay(in: agent.displays, place: false, resized: true)
                     var stillThere = false
@@ -3826,26 +3864,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             agent.windows { [weak self] windows in
-                let present: ([RemoteApp]) -> Void = { apps in
+                let present: ([RemoteApp]?) -> Void = { apps in
                     DispatchQueue.main.async {
                         guard let self, let picker, self.addPicker === picker else { return }
                         // Dropped while it was asked: no answer, not "none".
                         guard agent.isSessionUp else {
                             return self.sayOffline(on: picker, agent: agent)
                         }
-                        if !apps.isEmpty { self.addPickerApps = apps }
+                        if let apps, !apps.isEmpty { self.addPickerApps = apps }
                         if mine == latestFill {
-                            let streamed = Set(self.appWindows.flatMap {
-                                [$0.remoteWindowID] + $0.ownedWindows.map(\.remoteWindowID)
-                            })
-                            shownWindows = Self.addable(windows, streamed: streamed)
-                        } else if apps.isEmpty {
+                            guard let windows else {
+                                Log.error("[app] \(host) gave no list of its windows")
+                                return picker.listFailed("\(self.pcLabel(host)) didn't send its list of "
+                                    + "windows and apps. Choose Cancel, then Add App again.")
+                            }
+                            shownWindows = self.addable(windows)
+                        } else if apps?.isEmpty != false {
                             return
                         }
                         picker.present(windows: shownWindows, apps: self.addPickerApps)
                     }
                 }
-                if includeApps { agent.apps(completion: present) } else { present([]) }
+                guard includeApps else { return present([]) }
+                var answered = false
+                // As the other picker does for a PC slow to read its Start Menu.
+                if let windows {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.appsPatience) {
+                        guard let self, let picker, self.addPicker === picker, !answered,
+                              self.addPickerApps.isEmpty, agent.isSessionUp else { return }
+                        let addable = self.addable(windows)
+                        if !addable.isEmpty { picker.present(windows: addable, apps: nil) }
+                    }
+                }
+                agent.apps { apps in
+                    DispatchQueue.main.async { answered = true }
+                    present(apps)
+                }
             }
         }
         refillAddPicker = { [weak self] in fill(self?.addPickerApps.isEmpty == true) }
@@ -3858,6 +3912,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fill(false)
         }
         fill(true)
+    }
+
+    /// Those of `windows` on no window here yet.
+    private func addable(_ windows: [RemoteWindow]) -> [RemoteWindow] {
+        Self.addable(windows, streamed: Set(appWindows.flatMap {
+            [$0.remoteWindowID] + $0.ownedWindows.map(\.remoteWindowID)
+        }))
     }
 
     /// Add App's list, with the connection to the PC down. `onReconnected`
@@ -3999,6 +4060,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent.windows { [weak self] windows in
                 DispatchQueue.main.async {
                     guard let self, self.agent === agent else { return done() }
+                    guard let windows else {
+                        done()
+                        return report.failed(Self.noWindowList(host: self.pcLabel(host)))
+                    }
                     // Among the windows not streamed yet: one on screen already
                     // is brought forward, not added, and asking for its app
                     // again wants another window of it.
@@ -4036,10 +4101,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let report = report(on: picker)
         let cached = addPickerApps
         agent.windows { [weak self] windows in
-            let found: ([RemoteApp]) -> Void = { apps in
+            let found: ([RemoteApp]?) -> Void = { apps in
                 DispatchQueue.main.async {
                     self?.addingFromLink = false
                     guard let self, self.addPicker === picker else { return }
+                    // No answer is not a PC without the app.
+                    guard let windows, let apps else {
+                        return report.failed("\(self.pcLabel(host)) didn't send its list of windows "
+                                             + "and apps. Try again.")
+                    }
                     guard let choice = Self.choice(for: link, windowID: nil, windows: windows,
                                                    apps: apps) else {
                         return report.failed("\(link.name) isn't on \(self.pcLabel(host)) any "
@@ -4148,8 +4218,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         return
                     }
                     // No apps is no answer, not a PC without any; see
-                    // `openPending`.
-                    guard !apps.isEmpty else {
+                    // `openPending`. Nor is no list of windows one without the
+                    // window: it would be started a second time.
+                    guard let windows, let apps, !apps.isEmpty else {
                         self.isBringingBack = false
                         self.bringBackTries += 1
                         guard self.bringBackTries < 5 else {
@@ -4297,7 +4368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // scale grows. A dialog is not in that list, so the host is
             // asked about it alone.
             agent.windows { [weak self, weak agent] listed in
-                if let found = listed.first(where: { $0.id == opened.id }) {
+                if let found = listed?.first(where: { $0.id == opened.id }) {
                     DispatchQueue.main.async {
                         self?.followOnATile(opened, as: found, answered: true, reason: reason)
                     }

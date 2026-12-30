@@ -1872,11 +1872,13 @@ public final class AgentConnection {
     // MARK: - Requests
 
     /// Ask for the host's current top-level windows.
-    public func windows(completion: @escaping ([RemoteWindow]) -> Void) {
+    /// Nil when the host gave no list -- the connection went, or it answered
+    /// with something else -- which is not a PC with nothing to list.
+    public func windows(completion: @escaping ([RemoteWindow]?) -> Void) {
         send(["cmd": "windows"]) { result in
             guard case .success(let message) = result,
                   let raw = message["windows"] as? [[String: Any]] else {
-                completion([])
+                completion(nil)
                 return
             }
             completion(raw.compactMap(Self.parseWindow))
@@ -3042,11 +3044,13 @@ public final class AgentConnection {
     }
 
     /// Applications the host can launch, from its Start Menu shortcuts.
-    public func apps(completion: @escaping ([RemoteApp]) -> Void) {
+    /// Nil when the host gave no list -- the connection went, or it answered
+    /// with something else -- which is not a PC with nothing to list.
+    public func apps(completion: @escaping ([RemoteApp]?) -> Void) {
         send(["cmd": "apps"]) { result in
             guard case .success(let message) = result,
                   let raw = message["apps"] as? [[String: Any]] else {
-                completion([])
+                completion(nil)
                 return
             }
             completion(raw.compactMap { entry in

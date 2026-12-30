@@ -220,7 +220,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         let answered = expectation(description: "windows answered")
         var titles: [String] = []
         agent.windows { windows in
-            titles = windows.map(\.title)
+            titles = windows?.map(\.title) ?? []
             answered.fulfill()
         }
         answer.signal()
@@ -326,8 +326,8 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         var titles: [String]?, apps: [String?]?
         agent.connect()
         agent.windows { windows in
-            titles = windows.map(\.title)
-            apps = windows.map(\.appPath)
+            titles = windows?.map(\.title)
+            apps = windows?.map(\.appPath)
             answered.fulfill()
         }
         wait(for: [answered], timeout: 8)
@@ -1507,7 +1507,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         let windowsAnswered = expectation(description: "windows answered")
         var titles: [String]?
         agent.windows { windows in
-            titles = windows.map(\.title)
+            titles = windows?.map(\.title)
             windowsAnswered.fulfill()
         }
         XCTAssertEqual(requested.wait(timeout: .now() + 5), .success)
@@ -1517,7 +1517,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         let appsAnswered = expectation(description: "apps answered")
         var names: [String]?
         agent.apps { apps in
-            names = apps.map(\.name)
+            names = apps?.map(\.name)
             appsAnswered.fulfill()
         }
         answer.signal()

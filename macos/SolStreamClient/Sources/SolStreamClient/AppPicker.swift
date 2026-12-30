@@ -47,6 +47,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var isAsking = true { didSet { if isAsking != oldValue { refreshEmpty() } } }
     /// The PC's list has arrived at least once.
     private var hasPresented = false
+    /// The open windows are listed and the installed apps are not yet.
+    private var appsToCome = false
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var hasBeenShown = false
     private let spinner = NSProgressIndicator()
@@ -354,7 +356,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     // MARK: - Contents
 
-    func present(windows: [RemoteWindow], apps: [RemoteApp]) {
+    /// - Parameter apps: nil while the PC is still listing them.
+    func present(windows: [RemoteWindow], apps: [RemoteApp]?) {
         // This is now a refresh as well as a first fill: the host says whenever a
         // window opens or closes anywhere on the PC. Two things follow.
         //
@@ -383,7 +386,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                 choice: .running($0),
                 drawsOwnControls: !$0.hidesCaptionWhenCropped)
         }
-        built += apps.map {
+        built += (apps ?? []).map {
             Row(title: $0.name, subtitle: "Installed app", key: Self.key(of: .launch($0)),
                 isRunning: false, choice: .launch($0))
         }
@@ -393,7 +396,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         quittingKeys.formIntersection(built.map(\.key))
         hasPresented = true
         isAsking = false
-        if !isBusy { setSpinning(false) }
+        appsToCome = apps == nil
+        if !isBusy { setSpinning(appsToCome && !showsFailure) }
         // A failure stays said until somebody does something: a refresh of
         // the lists -- which follows a failed open -- would otherwise put the
         // counts over the reason a moment after it appeared.
@@ -444,7 +448,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private func sayCounts() {
         let windows = allRows.filter(\.isRunning).count, apps = allRows.count - windows
         let said = [note, told].compactMap { $0 }.joined(separator: " ")
-        statusLabel.stringValue = [said, Self.countsText(windows: windows, apps: apps)]
+        let counts = appsToCome
+            ? "\(Self.countsText(windows: windows, apps: 0)) · still listing the apps…"
+            : Self.countsText(windows: windows, apps: apps)
+        statusLabel.stringValue = [said, counts]
             .filter { !$0.isEmpty }.joined(separator: "\n")
         statusLabel.textColor = DS.textMuted
     }
@@ -532,6 +539,13 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         MainActor.assumeIsolated { _ = statusVoice.say(message, priority: .high) }
     }
 
+    /// The PC answered without a list. Said when there is none to go on
+    /// showing: an empty one read as a PC with nothing on it.
+    func listFailed(_ message: String) {
+        guard !hasPresented, !isBusy, !showsFailure else { return }
+        showFailure(message)
+    }
+
     private lazy var statusVoice = MainActor.assumeIsolated { DS.Announcer() }
 
     /// The connection is back. Its failure no longer stands, nor does a wait
@@ -544,6 +558,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         guard !isBusy, showsFailure ? failureIsConnection : !spinner.isHidden && !toOpen else { return }
         showsFailure = false
         failureIsConnection = false
+        appsToCome = false
         setSpinning(false)
         if hasPresented {
             sayCounts()
@@ -687,7 +702,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private func refreshEmpty() {
         let typed = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         let empty = isAsking ? "Asking the PC what it can run…"
-            : Self.emptyText(query: typed, hasPresented: hasPresented)
+            : Self.emptyText(query: typed, hasPresented: hasPresented, appsToCome: appsToCome)
         emptyLabel.stringValue = empty ?? ""
         emptyLabel.isHidden = !rows.isEmpty || empty == nil
         // Read out by VoiceOver on reaching the list, which is otherwise
@@ -698,9 +713,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     /// What the list says when it shows nothing: why, and the way out.
-    static func emptyText(query: String, hasPresented: Bool) -> String? {
+    static func emptyText(query: String, hasPresented: Bool, appsToCome: Bool = false) -> String? {
         guard hasPresented else { return nil }
         if !query.isEmpty {
+            if appsToCome {
+                return "No open window matches \u{201C}\(query)\u{201D}. The PC is still listing its apps."
+            }
             return "Nothing on the PC matches \u{201C}\(query)\u{201D}."
         }
         return "The PC has no open windows or apps to show."

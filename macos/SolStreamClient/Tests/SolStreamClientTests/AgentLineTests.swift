@@ -273,12 +273,12 @@ final class AgentLineTests: XCTestCase {
         ], dropped: dropped) { agent in
             let windowsAnswered = expectation(description: "windows reached its request")
             agent.windows { windows in
-                XCTAssertEqual(windows.map(\.title), ["Paramètres"])
+                XCTAssertEqual(windows?.map(\.title), ["Paramètres"])
                 windowsAnswered.fulfill()
             }
             let appsAnswered = expectation(description: "apps reached its request")
             agent.apps { apps in
-                XCTAssertEqual(apps.map(\.name), ["Bloc-notes"])
+                XCTAssertEqual(apps?.map(\.name), ["Bloc-notes"])
                 appsAnswered.fulfill()
             }
             wait(for: [windowsAnswered, appsAnswered], timeout: 5, enforceOrder: true)
@@ -297,12 +297,12 @@ final class AgentLineTests: XCTestCase {
         ], dropped: dropped) { agent in
             let windowsAnswered = expectation(description: "windows was answered")
             agent.windows { windows in
-                XCTAssertEqual(windows.map(\.title), [], "its reply was in the dropped line")
+                XCTAssertEqual(windows?.map(\.title), nil, "its reply was in the dropped line")
                 windowsAnswered.fulfill()
             }
             let appsAnswered = expectation(description: "apps was answered")
             agent.apps { apps in
-                XCTAssertEqual(apps.map(\.name), [], "the session it was asked on is gone")
+                XCTAssertEqual(apps?.map(\.name), nil, "the session it was asked on is gone")
                 appsAnswered.fulfill()
             }
             wait(for: [dropped, windowsAnswered, appsAnswered], timeout: 5)
