@@ -265,8 +265,17 @@ final class Updater {
         timers = [first, daily]
     }
 
+    /// A download failed in a way that may pass, after the check that found it
+    /// had been stamped as the day's: a stream kept it waiting.
+    private var triesAgainSoon = false
+
+    private func stampCheck() {
+        triesAgainSoon = false
+        defaults.set(Date(), forKey: Key.lastCheck)
+    }
+
     var isDue: Bool {
-        guard let lastCheck else { return true }
+        guard let lastCheck, !triesAgainSoon else { return true }
         let elapsed = Date().timeIntervalSince(lastCheck)
         // A check stamped while the clock ran ahead is in the future once it
         // is put right; waiting for real time to catch up could take weeks.
@@ -323,7 +332,7 @@ final class Updater {
             // is stamped once its download is in (see `download`), so one
             // whose download failed is tried again within the hour rather
             // than a day later.
-            if case .newer = outcome {} else { defaults.set(Date(), forKey: Key.lastCheck) }
+            if case .newer = outcome {} else { stampCheck() }
             switch outcome {
             case .nothingVisible:
                 Log.info("[update] checked: nothing published that this Mac can see "
@@ -342,7 +351,7 @@ final class Updater {
                 if let downloaded, downloaded.version == version,
                    FileManager.default.fileExists(atPath: downloaded.zip.path) {
                     // Already here: not fetched again, and checked for today.
-                    defaults.set(Date(), forKey: Key.lastCheck)
+                    stampCheck()
                     state = readyState(version)
                 } else {
                     state = .available(version)
@@ -351,7 +360,7 @@ final class Updater {
                     } else {
                         // Nothing to fetch now: stamped, or a copy sitting on
                         // this release would ask GitHub again every hour.
-                        defaults.set(Date(), forKey: Key.lastCheck)
+                        stampCheck()
                     }
                 }
             }
@@ -469,7 +478,7 @@ final class Updater {
         do {
             let (zip, sha256) = try await fetchVerified(release)
             downloaded = (version, zip, sha256)
-            defaults.set(Date(), forKey: Key.lastCheck)
+            stampCheck()
             let size = (try? zip.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
             Log.info("[update] \(version) downloaded and verified "
                      + "(\(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)))")
@@ -484,7 +493,7 @@ final class Updater {
             } else {
                 // As when nothing could be fetched: an archive kept here that
                 // is not the release's would be asked about every hour.
-                defaults.set(Date(), forKey: Key.lastCheck)
+                stampCheck()
             }
         } catch {
             let failure = UpdateError(error)
@@ -499,7 +508,7 @@ final class Updater {
             case .http(let status) where status >= 500: mayPass = true
             default: mayPass = false
             }
-            if !mayPass { defaults.set(Date(), forKey: Key.lastCheck) }
+            if !mayPass { stampCheck() } else if session != .streaming { triesAgainSoon = true }
             // During a stream this was only a look at an archive kept here:
             // the update is still there, and downloads after the stream.
             state = mayPass && session == .streaming ? .available(version) : .failed(failure.reason)

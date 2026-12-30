@@ -1436,7 +1436,11 @@ std::vector<AppEntry> EnumerateApps() {
         }
     }
     std::sort(apps.begin(), apps.end(), [](const AppEntry& a, const AppEntry& b) {
-        return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
+        const int order = _stricmp(a.name.c_str(), b.name.c_str());
+        // Of two by one name the same is always first, and kept: the Mac knows
+        // the application by its path, and a sort that put either first
+        // changed it when something else was installed.
+        return order != 0 ? order < 0 : _wcsicmp(a.path.c_str(), b.path.c_str()) < 0;
     });
     // The per-user and all-users trees overlap heavily.
     apps.erase(std::unique(apps.begin(), apps.end(), [](const AppEntry& a, const AppEntry& b) {

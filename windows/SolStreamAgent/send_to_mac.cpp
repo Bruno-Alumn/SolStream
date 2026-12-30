@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <shlobj.h>
 
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -27,6 +28,9 @@ struct Offer {
     DWORD volume = 0;
     unsigned long long index = 0;
     FILETIME written{};
+    /// When its last chunk was read, or 0. Kept a little longer after that:
+    /// the Mac may never have got the answer, and then asks for it again.
+    ULONGLONG served = 0;
 };
 
 /// Opened to be read, sharing with whoever else has it open.
@@ -56,17 +60,33 @@ std::string UnreadableReason(DWORD error) {
 
 std::mutex g_offers_cs;
 std::map<uint64_t, Offer> g_offers;  // guarded by g_offers_cs
-uint64_t g_next_offer = 1;           // guarded by g_offers_cs
+uint64_t g_next_offer = 0;           // guarded by g_offers_cs; 0 until the first
 
 constexpr ULONGLONG kOfferLifetimeMs = 30 * 60 * 1000;
+constexpr ULONGLONG kServedLifetimeMs = 5 * 60 * 1000;
+unsigned long long SystemClock() { return GetTickCount64(); }
+unsigned long long (*g_clock)() = SystemClock;
 constexpr size_t kMaxOffers = 16;
 constexpr wchar_t kVerbKey[] = L"Classes\\*\\shell\\SolStream.SendToMac";
 
-/// Offers past their half hour. Call with g_offers_cs held.
+/// Offers past their half hour, and those fetched whole a while ago. Call with
+/// g_offers_cs held.
 void ForgetExpired(ULONGLONG now) {
     for (auto it = g_offers.begin(); it != g_offers.end();) {
-        it = now - it->second.made >= kOfferLifetimeMs ? g_offers.erase(it) : std::next(it);
+        const Offer& offer = it->second;
+        const bool over = offer.served ? now - offer.served >= kServedLifetimeMs
+                                       : now - offer.made >= kOfferLifetimeMs;
+        it = over ? g_offers.erase(it) : std::next(it);
     }
+}
+
+/// A number no earlier run of the host gave out: the Mac goes on with a file
+/// by its number after the host restarts, and must not be given another's.
+/// Seconds since 1601, which the numbers given out cannot outrun.
+uint64_t FirstOfferNumber() {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    return ((static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime) / 10000000;
 }
 
 constexpr char kChanged[] =
@@ -147,15 +167,20 @@ uint64_t AddFileOffer(const std::wstring& path, std::string& error, bool* full) 
     offer.index = (static_cast<unsigned long long>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
     offer.written = info.ftLastWriteTime;
     std::lock_guard<std::mutex> lock(g_offers_cs);
-    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG now = g_clock();
     ForgetExpired(now);
-    if (g_offers.size() >= kMaxOffers) {
+    const auto open = std::count_if(g_offers.begin(), g_offers.end(),
+                                    [](const auto& entry) { return !entry.second.served; });
+    if (static_cast<size_t>(open) >= kMaxOffers) {
         error = "SolStream is already sending 16 files. Wait for them to arrive, then "
                 "send the rest.";
         if (full) {
             *full = true;
         }
         return 0;
+    }
+    if (!g_next_offer) {
+        g_next_offer = FirstOfferNumber();
     }
     const uint64_t id = g_next_offer++;
     offer.made = now;
@@ -166,7 +191,7 @@ uint64_t AddFileOffer(const std::wstring& path, std::string& error, bool* full) 
 std::string FileOfferJson(uint64_t id) {
     std::lock_guard<std::mutex> lock(g_offers_cs);
     const auto found = g_offers.find(id);
-    if (found == g_offers.end()) {
+    if (found == g_offers.end() || found->second.served) {
         return {};
     }
     const std::wstring& path = found->second.path;
@@ -180,7 +205,7 @@ std::string DownloadJson(long long id, long long offset) {
     Offer offer;
     {
         std::lock_guard<std::mutex> lock(g_offers_cs);
-        ForgetExpired(GetTickCount64());
+        ForgetExpired(g_clock());
         const auto found = id > 0 ? g_offers.find(static_cast<uint64_t>(id)) : g_offers.end();
         if (found == g_offers.end()) {
             return Fail("The PC no longer has that file on offer. Send it again from the PC.");
@@ -240,15 +265,20 @@ std::string DownloadJson(long long id, long long offset) {
     }
     {
         std::lock_guard<std::mutex> lock(g_offers_cs);
-        if (static_cast<unsigned long long>(offset) + length == offer.size) {
-            g_offers.erase(static_cast<uint64_t>(id));
+        const ULONGLONG now = g_clock();
+        const auto served = g_offers.find(static_cast<uint64_t>(id));
+        if (served != g_offers.end()
+            && static_cast<unsigned long long>(offset) + length == offer.size) {
+            served->second.served = (std::max)(now, 1ULL);
         }
-        // Served: every open offer gets another half hour, not only this one.
-        // The Mac fetches one file at a time, and a small file sent after a
-        // large one waits its turn for as long as the large one takes.
-        const ULONGLONG now = GetTickCount64();
-        for (auto& open : g_offers) {
-            open.second.made = now;
+        // Served: the offers made after this one get another half hour too.
+        // The Mac fetches one file at a time, in order, and a small file sent
+        // after a large one waits its turn for as long as the large one takes.
+        // Not those made before: the Mac has passed them by -- it quit, say --
+        // and renewed with the rest they never ran out, and held the slots.
+        for (auto open = g_offers.lower_bound(static_cast<uint64_t>(id)); open != g_offers.end();
+             ++open) {
+            open->second.made = now;
         }
     }
     return "{\"type\":\"download\",\"ok\":true,\"id\":" + std::to_string(id)
@@ -259,6 +289,10 @@ std::string DownloadJson(long long id, long long offset) {
 void ForgetFileOffer(uint64_t id) {
     std::lock_guard<std::mutex> lock(g_offers_cs);
     g_offers.erase(id);
+}
+
+void SetOfferClock(unsigned long long (*clock)()) {
+    g_clock = clock ? clock : SystemClock;
 }
 
 bool FirstToSay(const std::wstring& what) {

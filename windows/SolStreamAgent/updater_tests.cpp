@@ -2591,9 +2591,56 @@ void TestFileOffers() {
         offset += static_cast<long long>(bytes.size());
     }
     CHECK(fetched == body);
-    // The last chunk closed the offer.
-    CHECK(DownloadJson(static_cast<long long>(id), 0).find("\"ok\":false") != std::string::npos);
+    // The last chunk closed the offer, but can be asked for again: its answer
+    // may have been lost.
+    static unsigned long long clock_ms;
+    clock_ms = GetTickCount64();
+    SetOfferClock([]() -> unsigned long long { return clock_ms; });
     CHECK(FileOfferJson(id).empty());
+    CHECK(DownloadJson(static_cast<long long>(id), kTransferChunkBytes).find("\"ok\":true")
+          != std::string::npos);
+    clock_ms += 6 * 60 * 1000;
+    CHECK(DownloadJson(static_cast<long long>(id), kTransferChunkBytes).find("\"ok\":false")
+          != std::string::npos);
+
+    // Fifteen the Mac quit on run out, though later ones go on being fetched;
+    // those queued behind the one being fetched do not, and one fetched whole
+    // holds no slot.
+    {
+        std::vector<uint64_t> left;
+        for (int i = 0; i < 15; ++i) {
+            left.push_back(AddFileOffer(file, error));
+            CHECK(left.back() != 0);
+        }
+        const uint64_t large = AddFileOffer(file, error);
+        CHECK(large != 0);
+        bool no_room = false;
+        CHECK(AddFileOffer(file, error, &no_room) == 0 && no_room);
+        clock_ms += 20 * 60 * 1000;
+        CHECK(DownloadJson(static_cast<long long>(large), 0).find("\"ok\":true") != std::string::npos);
+        clock_ms += 20 * 60 * 1000;
+        std::vector<uint64_t> queued;
+        for (int i = 0; i < 15; ++i) {
+            queued.push_back(AddFileOffer(file, error));
+            CHECK(queued.back() != 0);
+        }
+        CHECK(FileOfferJson(left.front()).empty() && FileOfferJson(left.back()).empty());
+        for (int i = 0; i < 3; ++i) {
+            clock_ms += 20 * 60 * 1000;
+            CHECK(DownloadJson(static_cast<long long>(large), 0).find("\"ok\":true")
+                  != std::string::npos);
+        }
+        CHECK(!FileOfferJson(queued.back()).empty());
+        CHECK(DownloadJson(static_cast<long long>(large), kTransferChunkBytes).find("\"ok\":true")
+              != std::string::npos);
+        const uint64_t next = AddFileOffer(file, error);
+        CHECK(next != 0);
+        ForgetFileOffer(next);
+        for (const uint64_t offered : queued) {
+            ForgetFileOffer(offered);
+        }
+    }
+    SetOfferClock(nullptr);
 
     // An empty file is one empty chunk.
     const std::wstring empty = folder + L"\\empty.txt";

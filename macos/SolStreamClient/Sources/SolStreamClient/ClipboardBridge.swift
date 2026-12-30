@@ -491,8 +491,7 @@ final class ClipboardBridge {
     /// way.
     private static func isSamePC(_ a: String?, _ b: String?) -> Bool {
         guard let a, let b else { return a == b }
-        return TokenStore.sameHost(a, b)
-            || TokenStore.addresses(pairedLike: a, named: nil).contains { TokenStore.sameHost($0, b) }
+        return TokenStore.isSamePC(a, b)
     }
 
     /// Files already on the clipboard when this bridge takes it as its

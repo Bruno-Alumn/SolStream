@@ -35,14 +35,18 @@ std::string FileOfferJson(uint64_t id);
 /// `message` for the person who sent it. Refused once the file is not the one
 /// offered as it was then -- another file, a new size, saved since -- and the
 /// offer withdrawn with it, as it is when the file is gone. The last
-/// chunk closes the offer, and each one served gives every open offer another
-/// half hour, so neither a slow transfer of a large file nor the files queued
-/// behind it run out of time.
+/// chunk frees the offer's slot, and can be asked for again for five minutes,
+/// should its answer be lost. Each chunk served gives its offer and every later
+/// one another half hour, so neither a slow transfer of a large file nor the
+/// files queued behind it run out of time.
 std::string DownloadJson(long long id, long long offset);
 
 /// Close offer `id`: the Mac gave up on it (`"cancel":1`), or it was never
 /// told of it. Its slot is free again at once.
 void ForgetFileOffer(uint64_t id);
+
+/// For the tests: the milliseconds offers are timed by; null for the system's.
+void SetOfferClock(unsigned long long (*clock)());
 
 /// Whether a click that the running host answered with `answer` (see
 /// SendFileToRunningHost) and that could not send is refused for a reason

@@ -15,6 +15,9 @@ final class FileReceiver {
         let id: UInt64
         let name: String
         let size: Int64
+        /// What has come of it so far, when the connection went in the middle:
+        /// it goes on from there.
+        var part: URL? = nil
     }
 
     /// What to tell the person: a file arrived, or why it didn't.
@@ -55,8 +58,11 @@ final class FileReceiver {
         }
     }
 
+    /// For the tests: a folder in place of the person's Downloads.
+    static var folderOverride: URL?
+
     static var folder: URL {
-        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        folderOverride ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("SolStream", isDirectory: true)
     }
 
@@ -66,7 +72,9 @@ final class FileReceiver {
 
     func receive(_ offer: Offer) {
         guard !abandoned else { return }
-        queue.append(offer)
+        // In the order offered, for one handed on by the receiver before: the
+        // host lets an offer run out once later ones are being fetched.
+        queue.insert(offer, at: queue.firstIndex { $0.id > offer.id } ?? queue.endIndex)
         next()
     }
 
@@ -81,12 +89,15 @@ final class FileReceiver {
         abandoned = true
         let waiting = queue
         queue.removeAll()
-        if receiver.agent.hostName == agent.hostName {
+        if TokenStore.isSamePC(receiver.agent.hostName, agent.hostName) {
             successor = receiver
             for offer in waiting { receiver.receive(offer) }
             return
         }
-        for offer in waiting { agent.cancelDownload(id: offer.id) }
+        for offer in waiting {
+            agent.cancelDownload(id: offer.id)
+            Self.removePart(of: offer)
+        }
         let lost = waiting.map { Self.safeName($0.name) }
         guard !lost.isEmpty else { return }
         onReport?(lost.count == 1
@@ -107,6 +118,7 @@ final class FileReceiver {
         // is told to wait for files that are not on their way.
         func refuse(_ report: String) {
             agent.cancelDownload(id: offer.id)
+            Self.removePart(of: offer)
             done(report)
         }
         do {
@@ -118,21 +130,27 @@ final class FileReceiver {
                                                         .volumeAvailableCapacityKey])
         if let free = Self.free(purging: room?.volumeAvailableCapacityForImportantUsage,
                                 plain: room?.volumeAvailableCapacity),
-           !Self.hasRoom(for: offer.size, free: free) {
+           !Self.hasRoom(for: offer.size - Self.bytes(in: offer.part), free: free) {
             return refuse("Couldn't save \(name): there isn't enough room on this Mac. Free up "
                           + "some space and send it again.")
         }
-        let partial = folder.appendingPathComponent(".\(UUID().uuidString)\(Self.partSuffix)")
-        guard FileManager.default.createFile(atPath: partial.path, contents: nil),
-              let handle = try? FileHandle(forWritingTo: partial) else {
+        let partial = Self.partToGoOn(with: offer)
+            ?? folder.appendingPathComponent(".\(UUID().uuidString)\(Self.partSuffix)")
+        guard FileManager.default.fileExists(atPath: partial.path)
+                || FileManager.default.createFile(atPath: partial.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: partial),
+              let start = try? handle.seekToEnd() else {
             return refuse("Couldn't save \(name) in Downloads › SolStream.")
         }
-        Log.info("[files] receiving \(offer.size) bytes from the PC")
-        lastPercent = 0
-        onProgress?(Self.receivingText(name: name, percent: 0, queued: queue.count))
+        Log.info("[files] receiving \(offer.size) bytes from the PC"
+                 + (start > 0 ? ", going on at \(start)" : ""))
+        lastPercent = Self.percent(received: Int64(start), of: offer.size)
+        if offer.size == 0 { lastPercent = 0 }
+        onProgress?(Self.receivingText(name: name, percent: lastPercent, queued: queue.count))
         // Held strongly until the download ends, replaced or not: the part file
         // is this closure's to move or delete either way.
-        agent.download(id: offer.id, size: offer.size, into: handle, progress: { received in
+        agent.download(id: offer.id, size: offer.size, from: Int64(start), into: handle,
+                       progress: { received in
             // Told on the connection's queue; said on the main one, once a percent.
             DispatchQueue.main.async {
                 // Still this receiver's, replaced or not, until it ends.
@@ -149,20 +167,23 @@ final class FileReceiver {
             case .done:
                 break
             case .lost:
-                // From the start again once there is a connection: the host
-                // still has the offer, and a part file can't be resumed into.
-                try? FileManager.default.removeItem(at: partial)
+                // From here on once there is a connection: the host still has
+                // the offer. From the start each time, a large file over a
+                // link that drops never came to its end.
+                var rest = offer
+                rest.part = partial
                 self.current = nil
                 if self.abandoned {
                     if let successor = self.successor {
-                        successor.receive(offer)
+                        successor.receive(rest)
                     } else {
+                        Self.removePart(of: rest)
                         self.onReport?("\(name) didn't arrive: the connection to the PC was "
                                        + "lost. Send it again.")
                     }
                     return
                 }
-                self.queue.insert(offer, at: 0)
+                self.queue.insert(rest, at: 0)
                 // Not a percent left standing over a connection that went.
                 self.onProgress?(Self.waitingText(name: name))
                 return self.waitForConnection(since: Date())
@@ -204,6 +225,7 @@ final class FileReceiver {
         if Date().timeIntervalSince(since) > Self.reconnectPatience {
             paused = false
             let lost = queue.map { Self.safeName($0.name) }
+            queue.forEach(Self.removePart)
             queue.removeAll()
             guard !lost.isEmpty else { return }
             onReport?(lost.count == 1
@@ -215,6 +237,26 @@ final class FileReceiver {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.waitForConnection(since: since)
         }
+    }
+
+    private static func removePart(of offer: Offer) {
+        if let part = offer.part { try? FileManager.default.removeItem(at: part) }
+    }
+
+    private static func bytes(in part: URL?) -> Int64 {
+        guard let part, let size = try? FileManager.default
+            .attributesOfItem(atPath: part.path)[.size] as? NSNumber else { return 0 }
+        return size.int64Value
+    }
+
+    /// The part file `offer` goes on in: nil when there is none, or it is not
+    /// a beginning of it -- another copy of SolStream sweeps old ones away.
+    private static func partToGoOn(with offer: Offer) -> URL? {
+        guard let part = offer.part else { return nil }
+        let come = bytes(in: part)
+        if come > 0, come < offer.size { return part }
+        removePart(of: offer)
+        return nil
     }
 
     private func done(_ report: String) {
@@ -231,7 +273,7 @@ final class FileReceiver {
 
     /// What the progress line says while the connection is away.
     static func waitingText(name: String) -> String {
-        "The connection to the PC dropped. \(AppWindow.shortName(name)) comes again once it's back."
+        "The connection to the PC dropped. \(AppWindow.shortName(name)) goes on once it's back."
     }
 
     /// How far `received` bytes are into a file of `size`, in whole percent;

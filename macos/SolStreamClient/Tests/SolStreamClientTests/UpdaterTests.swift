@@ -388,6 +388,25 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(updater.state, .failed("GitHub had a problem (error 502). Check again later."))
     }
 
+    /// The same for one a stream kept waiting: the check that found it was
+    /// stamped as the day's, and its failed download was left for tomorrow.
+    @MainActor
+    func testADownloadThatFailsAfterAStreamIsTriedAgainSoon() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        updater.session = .streaming
+        await updater.check()
+        XCTAssertFalse(updater.isDue, "asked again every hour of the stream")
+        StubProtocol.serve(release.zipAddress, status: 503, body: Data())
+        updater.session = .none
+        while true {
+            if case .failed = updater.state { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(updater.isDue, "put off for a day")
+    }
+
     func testTheSessionKeepsNothingBetweenChecks() {
         let configuration = UpdateTransport.defaultConfiguration()
         XCTAssertNil(configuration.httpCookieStorage)

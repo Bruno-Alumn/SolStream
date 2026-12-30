@@ -239,6 +239,12 @@ public enum TokenStore {
         return their.caseInsensitiveCompare(our) == .orderedSame
     }
 
+    /// Whether two addresses are the same PC's: found at another address, or
+    /// one written another way.
+    public static func isSamePC(_ a: String, _ b: String) -> Bool {
+        sameHost(a, b) || addresses(pairedLike: a, named: nil).contains { sameHost($0, b) }
+    }
+
     /// Every address the PC at `address` is paired at: that one, and the
     /// others recorded under its name -- `name`, or the one its greeting gave
     /// at `address` -- that hold the same token. Two PCs can share a name; a

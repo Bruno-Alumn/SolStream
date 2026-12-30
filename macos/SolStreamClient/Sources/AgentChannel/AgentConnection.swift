@@ -2638,14 +2638,17 @@ public final class AgentConnection {
     }
 
     /// Fetch offered file `id`, `size` bytes, into `handle`, a chunk at a time,
-    /// so a large file is never in memory whole. Answers on the main queue
+    /// so a large file is never in memory whole. From `start`, for one whose
+    /// first bytes are in `handle` already: the host serves any part of a file,
+    /// and refuses all of one that has changed since it was offered. Answers on the main queue
     /// with whether every byte came, in order.
     ///
     /// `completion` says how it ended: see `DownloadOutcome`.
-    public func download(id: UInt64, size: Int64, into handle: FileHandle,
+    public func download(id: UInt64, size: Int64, from start: Int64 = 0,
+                         into handle: FileHandle,
                          progress: ((Int64) -> Void)? = nil,
                          completion: @escaping (DownloadOutcome) -> Void) {
-        var received: Int64 = 0
+        var received = start
         func finish(_ outcome: DownloadOutcome) {
             DispatchQueue.main.async { completion(outcome) }
         }
@@ -2907,6 +2910,7 @@ public final class AgentConnection {
         private let queue = DispatchQueue(label: "com.solstream.upload")
         private var handle: FileHandle?
         private var size = 0
+        private var read = 0
 
         init(_ file: URL) { self.file = file }
 
@@ -2921,7 +2925,12 @@ public final class AgentConnection {
                         self.handle = try FileHandle(forReadingFrom: self.file)
                         self.size = try self.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                     }
-                    let chunk = try self.handle?.read(upToCount: count) ?? Data()
+                    // Up to the size announced and no further: a log still being
+                    // written has more by now, and the host turns down a file
+                    // that is longer than it was told.
+                    let wanted = min(count, self.size - self.read)
+                    let chunk = wanted > 0 ? try self.handle?.read(upToCount: wanted) ?? Data() : Data()
+                    self.read += chunk.count
                     return (chunk, chunk.base64EncodedString(), self.size)
                 })
             }
