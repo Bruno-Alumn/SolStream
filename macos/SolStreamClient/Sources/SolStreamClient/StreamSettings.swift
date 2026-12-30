@@ -284,7 +284,7 @@ final class StreamSettings {
 
         var detail: String {
             switch self {
-            case .automatic: return "Low latency on your home network, smooth over Tailscale."
+            case .automatic: return "Low latency at home, smooth over Tailscale."
             case .lowLatency: return "Least delay. Wired or strong Wi-Fi."
             case .steady: return "A little more delay, no crackle on busy Wi-Fi or the internet."
             }

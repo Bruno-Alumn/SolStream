@@ -74,7 +74,13 @@ final class QualityPillTests: XCTestCase {
         XCTAssertEqual(sound.itemTitles, StreamSettings.SoundQuality.allCases.map(\.title))
         XCTAssertEqual(sound.titleOfSelectedItem, "High")
         XCTAssertTrue(sound.isEnabled)
-        XCTAssertTrue(Self.words(in: detail).contains("256 kbps. Changing it restarts the picture briefly."))
+        XCTAssertTrue(Self.words(in: detail).contains("256 kbps."))
+        XCTAssertEqual(Self.words(in: detail).filter { $0.contains("restarts the picture") }.count, 1,
+                       "what a new quality costs should be said once, for both menus")
+        // What the sound is doing is under its volume, not under its quality.
+        let order = Self.words(in: detail)
+        let playing = try XCTUnwrap(order.firstIndex(of: "Playing from the PC."))
+        XCTAssertLessThan(playing, try XCTUnwrap(order.firstIndex(of: "Sound quality")))
 
         let mute = try XCTUnwrap(Self.muteButton(in: detail), "no mute button in the popover")
         let link = try XCTUnwrap(Self.settingsLink(in: detail), "no way to Settings in the popover")
@@ -305,7 +311,7 @@ final class QualityPillTests: XCTestCase {
         menu.sendAction(menu.action, to: menu.target)
         XCTAssertEqual(StreamSettings.shared.soundQuality, .dataSaver)
         XCTAssertEqual(restarts, [true], "a new sound quality must ask for the stream to restart")
-        XCTAssertTrue(Self.words(in: detail).contains("64 kbps. Changing it restarts the picture briefly."),
+        XCTAssertTrue(Self.words(in: detail).contains("64 kbps."),
                       "the note still describes the old quality")
         Self.assertInside(detail, [try XCTUnwrap(Self.settingsLink(in: detail))])
 

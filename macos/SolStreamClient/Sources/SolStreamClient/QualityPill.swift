@@ -301,8 +301,8 @@ final class QualityPill: DS.Box {
         self.soundControls = soundControls
         self.soundNote = soundNote
 
-        // The sound's quality sits under its volume, and its note under the
-        // volume's, so everything about the sound is one group. Named in full:
+        // The sound's quality sits under its volume, so everything about the
+        // sound is one group. Named in full:
         // "Quality" in a popover that has the video's as well could be either.
         let soundQuality = NSPopUpButton(frame: .zero, pullsDown: false)
         soundQuality.fill(with: StreamSettings.SoundQuality.allCases, selected: settings.soundQuality,
@@ -376,8 +376,8 @@ final class QualityPill: DS.Box {
             hostDisplay.view,
             DS.hairlineView(),
             soundRow,
-            soundQualityRow,
             soundNote,
+            soundQualityRow,
             soundQualityNote,
             mouseRow,
             mouseHint,
@@ -395,14 +395,13 @@ final class QualityPill: DS.Box {
         }
         stack.setCustomSpacing(DS.Space.x2, after: row)
         // A note sits under its own row, closer to it than to the next one.
-        // The sound's two rows are one group, with their two notes under both.
-        for (settingRow, itsNote) in [(soundQualityRow, soundQualityNote), (mouseRow, mouseHint),
-                                      (videoRow, qualityNote)] {
+        for (settingRow, itsNote) in [(soundRow, soundNote), (soundQualityRow, soundQualityNote),
+                                      (mouseRow, mouseHint), (videoRow, qualityNote)] {
             stack.setCustomSpacing(DS.Space.x1, after: settingRow)
             stack.setCustomSpacing(DS.Space.x4, after: itsNote)
         }
-        stack.setCustomSpacing(DS.Space.x2, after: soundRow)
-        stack.setCustomSpacing(2, after: soundNote)
+        // The sound's two rows are one group.
+        stack.setCustomSpacing(6, after: soundNote)
         stack.setCustomSpacing(DS.Space.x3, after: footer)
         stack.edgeInsets = NSEdgeInsets(top: DS.Space.x5, left: DS.Space.x5,
                                         bottom: DS.Space.x4, right: DS.Space.x5)
@@ -665,22 +664,22 @@ final class QualityPill: DS.Box {
         SettingsPane.modeDetail(mode, followsCursor: followsGame)
     }
 
-    /// The sound's quality, said as the video's is: what it costs, and that
-    /// choosing it restarts the stream. A host that ignored it is said to
+    /// The sound's quality, said as what it costs; that choosing it restarts
+    /// the stream is under the video's, for both. A host that ignored it is said to
     /// have, because otherwise the menu would claim 64 kbps of a stream that
     /// is still sending 1.5 Mbps.
     private static func soundQualityNote(_ quality: StreamSettings.SoundQuality, pinned: Bool,
                                          ignored: Bool) -> String {
         if pinned { return "Set by --sound-quality for this run." }
         if ignored { return "SolStream on the PC predates this, so it sends uncompressed sound." }
-        return "\(quality.rate). Changing it restarts the picture briefly."
+        return "\(quality.rate)."
     }
 
     /// What the quality means, and that choosing it is not free: the PC's
     /// encoder is set when the stream opens, so a new quality opens it again.
     private static func qualityNote(_ quality: StreamSettings.VideoQuality, pinned: Bool) -> String {
         pinned ? "Set by --bitrate for this run."
-            : "\(quality.detail) Changing it restarts the picture briefly."
+            : "\(quality.detail) Changing quality restarts the picture."
     }
 
     private static func hostDisplayText(_ stats: Stats) -> String {
