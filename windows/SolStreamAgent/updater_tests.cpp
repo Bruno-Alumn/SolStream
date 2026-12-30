@@ -2599,7 +2599,14 @@ void TestFileOffers() {
     CHECK(FileOfferJson(id).empty());
     CHECK(DownloadJson(static_cast<long long>(id), kTransferChunkBytes).find("\"ok\":true")
           != std::string::npos);
-    clock_ms += 6 * 60 * 1000;
+    // Then from the start, which takes as long as it takes.
+    clock_ms += 25 * 60 * 1000;
+    CHECK(DownloadJson(static_cast<long long>(id), 0).find("\"ok\":true") != std::string::npos);
+    CHECK(!FileOfferJson(id).empty());
+    clock_ms += 25 * 60 * 1000;
+    CHECK(DownloadJson(static_cast<long long>(id), kTransferChunkBytes).find("\"ok\":true")
+          != std::string::npos);
+    clock_ms += 31 * 60 * 1000;
     CHECK(DownloadJson(static_cast<long long>(id), kTransferChunkBytes).find("\"ok\":false")
           != std::string::npos);
 
@@ -2619,6 +2626,7 @@ void TestFileOffers() {
         clock_ms += 20 * 60 * 1000;
         CHECK(DownloadJson(static_cast<long long>(large), 0).find("\"ok\":true") != std::string::npos);
         clock_ms += 20 * 60 * 1000;
+        CHECK(DownloadJson(static_cast<long long>(large), 0).find("\"ok\":true") != std::string::npos);
         std::vector<uint64_t> queued;
         for (int i = 0; i < 15; ++i) {
             queued.push_back(AddFileOffer(file, error));

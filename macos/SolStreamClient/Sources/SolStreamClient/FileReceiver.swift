@@ -34,6 +34,8 @@ final class FileReceiver {
     private var current: String? {
         didSet { TransferHold.shared.set(current != nil, for: ObjectIdentifier(self)) }
     }
+    /// Where it is being written.
+    private var currentPart: URL?
     /// Waiting for the connection to come back, with the rest still queued.
     private var paused = false
     /// Replaced by a new connection's receiver: nothing more is fetched here.
@@ -107,6 +109,14 @@ final class FileReceiver {
               + "again from the first one.")
     }
 
+    /// SolStream is quitting: no part of a file that will not be finished stays
+    /// in Downloads, hidden and as large as what had come of it.
+    func removeParts() {
+        abandoned = true
+        queue.forEach(Self.removePart)
+        if let currentPart { try? FileManager.default.removeItem(at: currentPart) }
+    }
+
     private func next() {
         guard !abandoned, !paused, current == nil, !queue.isEmpty else { return }
         let offer = queue.removeFirst()
@@ -144,6 +154,7 @@ final class FileReceiver {
         }
         Log.info("[files] receiving \(offer.size) bytes from the PC"
                  + (start > 0 ? ", going on at \(start)" : ""))
+        currentPart = partial
         lastPercent = Self.percent(received: Int64(start), of: offer.size)
         if offer.size == 0 { lastPercent = 0 }
         onProgress?(Self.receivingText(name: name, percent: lastPercent, queued: queue.count))
@@ -163,6 +174,7 @@ final class FileReceiver {
             }
         }) { outcome in
             try? handle.close()
+            self.currentPart = nil
             switch outcome {
             case .done:
                 break
@@ -249,12 +261,17 @@ final class FileReceiver {
         return size.int64Value
     }
 
+    /// A host up to 2.9.0 numbers its offers from 1 each time it starts, so
+    /// after a restart a number may be another file's; later ones never give
+    /// a number twice, and start far above this.
+    private static let firstLastingNumber: UInt64 = 1 << 32
+
     /// The part file `offer` goes on in: nil when there is none, or it is not
     /// a beginning of it -- another copy of SolStream sweeps old ones away.
     private static func partToGoOn(with offer: Offer) -> URL? {
         guard let part = offer.part else { return nil }
         let come = bytes(in: part)
-        if come > 0, come < offer.size { return part }
+        if come > 0, come < offer.size, offer.id >= firstLastingNumber { return part }
         removePart(of: offer)
         return nil
     }

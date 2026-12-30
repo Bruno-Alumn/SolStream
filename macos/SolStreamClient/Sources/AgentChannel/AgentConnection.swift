@@ -2922,8 +2922,13 @@ public final class AgentConnection {
             queue.async {
                 then(Result {
                     if self.handle == nil {
-                        self.handle = try FileHandle(forReadingFrom: self.file)
-                        self.size = try self.file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                        // The size of what is opened, as it is now. The URL
+                        // goes on giving the size it had when it was dropped,
+                        // and a file saved since was cut off there.
+                        let handle = try FileHandle(forReadingFrom: self.file)
+                        self.size = Int(try handle.seekToEnd())
+                        try handle.seek(toOffset: 0)
+                        self.handle = handle
                     }
                     // Up to the size announced and no further: a log still being
                     // written has more by now, and the host turns down a file

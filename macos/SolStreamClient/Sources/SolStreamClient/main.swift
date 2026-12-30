@@ -535,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // us go, or it stays busy for every other client.
         session?.stop()
         PromisedFiles.removeAll()
+        fileReceiver?.removeParts()
         // Last, as it holds the quit for a second or two: an update promised
         // for when the stream closes, which is now. The PC is let go first,
         // not left connected to a Mac that is only unpacking.

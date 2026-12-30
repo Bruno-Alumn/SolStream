@@ -5,6 +5,8 @@ import XCTest
 /// Files between the Mac and the PC over a connection that drops, moves to
 /// another address, or a file that is still being written.
 final class FileTransferTests: XCTestCase {
+    /// As a host after 2.9.0 gives them out.
+    private static let number: UInt64 = 13_400_000_000_000
     private var folder: URL!
     private var received: URL!
     private let namesBefore = TokenStore.namesDefaults
@@ -88,7 +90,7 @@ final class FileTransferTests: XCTestCase {
         let arrived = expectation(description: "arrived")
         var report = ""
         receiver.onReport = { report = $0; arrived.fulfill() }
-        receiver.receive(.init(id: 7, name: "film.mov", size: Int64(offered.body.count)))
+        receiver.receive(.init(id: Self.number, name: "film.mov", size: Int64(offered.body.count)))
         wait(for: [arrived], timeout: 40)
         XCTAssertTrue(report.hasPrefix("film.mov arrived"), report)
         XCTAssertEqual(offered.offsets, [0, 1000, 2000], "parts were fetched again")
@@ -107,11 +109,43 @@ final class FileTransferTests: XCTestCase {
         let receiver = FileReceiver(agent: agent)
         let arrived = expectation(description: "arrived")
         receiver.onReport = { _ in arrived.fulfill() }
-        receiver.receive(.init(id: 7, name: "film.mov", size: Int64(offered.body.count),
+        receiver.receive(.init(id: Self.number, name: "film.mov", size: Int64(offered.body.count),
                                part: received.appendingPathComponent(".gone.solstream-part")))
         wait(for: [arrived], timeout: 10)
         XCTAssertEqual(offered.offsets, [0, 1000, 2000])
         XCTAssertEqual(try Data(contentsOf: received.appendingPathComponent("film.mov")), offered.body)
+    }
+
+    /// A host up to 2.9.0 may have given the number to another file since.
+    func testAnOlderHostsFileStartsAgain() throws {
+        let offered = Offered()
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { $0["cmd"] as? String == "download" ? offered.answer($0) : #"{"ok":false}"# }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        let receiver = FileReceiver(agent: agent)
+        let arrived = expectation(description: "arrived")
+        receiver.onReport = { _ in arrived.fulfill() }
+        let part = received.appendingPathComponent(".old.solstream-part")
+        try Data(count: 1000).write(to: part)
+        receiver.receive(.init(id: 1, name: "disk.img", size: Int64(offered.body.count), part: part))
+        wait(for: [arrived], timeout: 10)
+        XCTAssertEqual(offered.offsets, [0, 1000, 2000])
+        XCTAssertEqual(try Data(contentsOf: received.appendingPathComponent("disk.img")), offered.body)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: received.path), ["disk.img"])
+    }
+
+    /// Quitting leaves nothing half come in Downloads.
+    func testQuittingRemovesTheParts() throws {
+        let receiver = FileReceiver(agent: AgentConnection(host: "192.0.2.5"))
+        let part = received.appendingPathComponent(".a.solstream-part")
+        try Data(count: 5).write(to: part)
+        receiver.receive(.init(id: Self.number, name: "a.txt", size: 10, part: part))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: part.path))
+        receiver.removeParts()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: received.path), [])
     }
 
     /// Queued from the PC at one address, and fetched at its other; at another
@@ -128,7 +162,7 @@ final class FileTransferTests: XCTestCase {
             // Never connected: the first is lost at once and waits.
             let receiver = FileReceiver(agent: AgentConnection(host: "192.0.2.5"))
             try Data(count: 5).write(to: part)
-            receiver.receive(.init(id: 1, name: "a.txt", size: 10, part: part))
+            receiver.receive(.init(id: Self.number, name: "a.txt", size: 10, part: part))
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             XCTAssertTrue(receiver.hasFilesToCome)
             return receiver
@@ -150,6 +184,32 @@ final class FileTransferTests: XCTestCase {
         XCTAssertEqual(reports.count, 1)
         XCTAssertTrue(reports.first?.contains("another PC") == true, "\(reports)")
         XCTAssertFalse(FileManager.default.fileExists(atPath: part.path), "the part was left behind")
+    }
+
+    /// Saved larger between the drop and its turn: the whole of it is sent. Its
+    /// URL still gives the size read at the drop.
+    func testAFileSavedBeforeItsTurnIsSentWhole() throws {
+        let file = folder.appendingPathComponent("notes.txt")
+        try Data(count: 1000).write(to: file)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, 1000)
+        let saved = Data(repeating: 7, count: 5000)
+        try saved.write(to: URL(fileURLWithPath: file.path))
+        let lock = NSLock()
+        var come = Data()
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { request in
+                guard let data = Data(base64Encoded: request["data"] as? String ?? ""),
+                      let total = request["total"] as? Int else { return #"{"ok":false}"# }
+                let count = lock.withLock { come += data; return come.count }
+                return #"{"ok":true,"done":\#(count == total),"path":"C:\\notes.txt"}"#
+            }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        let sent = expectation(description: "sent")
+        agent.upload(file, as: "notes.txt") { _ in sent.fulfill() }
+        wait(for: [sent], timeout: 10)
+        XCTAssertEqual(lock.withLock { come }, saved)
     }
 
     /// A log still being written: sent as it was when dropped. The PC turns
