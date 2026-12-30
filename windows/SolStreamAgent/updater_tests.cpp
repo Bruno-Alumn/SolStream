@@ -53,6 +53,7 @@
 #include "display_setup.h"
 #include "transfer.h"
 #include "app_ids.h"
+#include "app_order.h"
 #include "wake.h"
 #include "driver_install.h"
 #include "foreground.h"
@@ -2543,6 +2544,31 @@ void TestAgentRules() {
         LogBudget quiet;
         for (uint64_t now = 0; now < 600000; now += 1000) {
             CHECK(quiet.Spend(now, missed) && missed == 0);
+        }
+    }
+}
+
+/// Of two shortcuts by one name the same is listed however they were found and
+/// whatever else is installed. Enough others that a sort moves equal names.
+void TestAppOrder() {
+    struct App {
+        std::string name;
+        std::wstring path;
+    };
+    const App all_users{"Paint", L"C:\\ProgramData\\Start\\Paint.lnk"};
+    const App personal{"paint", L"C:\\Users\\me\\Start\\Paint.lnk"};
+    for (int others = 0; others < 200; ++others) {
+        for (const bool personal_first : {false, true}) {
+            std::vector<App> apps;
+            apps.push_back(personal_first ? personal : all_users);
+            for (int i = 0; i < others; ++i) {
+                const int n = (i * 7919) % 211;
+                apps.push_back({"App " + std::to_string(n), L"C:\\" + std::to_wstring(n) + L".lnk"});
+            }
+            apps.push_back(personal_first ? all_users : personal);
+            SortAndKeepOneOfEach(apps);
+            CHECK(apps.size() == static_cast<size_t>(others) + 1);
+            CHECK(apps.back().path == all_users.path);
         }
     }
 }
@@ -7877,6 +7903,7 @@ int wmain(int argc, wchar_t** argv) {
     TestRecordedDevice();
     TestDriverRecords(scratch);
     TestWaitsForRestart();
+    TestAppOrder();
     TestFileOffers();
     TestPushFeatures();
     TestOwnSize();
