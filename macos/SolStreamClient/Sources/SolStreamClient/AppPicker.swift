@@ -647,7 +647,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     // MARK: - Ranking
 
     @objc private func searchChanged() {
-        showsFailure = false
+        // The connection's failure is not over for being typed under:
+        // `connectionIsBack` takes it away.
+        if !failureIsConnection { showsFailure = false }
         applyFilter()
     }
 

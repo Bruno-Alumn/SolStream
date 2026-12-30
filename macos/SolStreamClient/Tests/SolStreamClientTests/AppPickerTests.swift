@@ -344,6 +344,13 @@ final class AppPickerTests: XCTestCase {
         XCTAssertEqual(picker.statusText, "")
         XCTAssertEqual(spinning(in: picker), 1)
 
+        // The same with something typed meanwhile.
+        picker.showFailure("Can't reach pc.", isConnection: true)
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        picker.connectionIsBack()
+        XCTAssertEqual(picker.statusText, "")
+        XCTAssertEqual(spinning(in: picker), 1)
+
         picker.showWaiting("No answer from pc yet.")
         picker.connectionIsBack(toOpen: true)
         XCTAssertEqual(picker.statusText, "No answer from pc yet.", "a launcher's wait goes on")

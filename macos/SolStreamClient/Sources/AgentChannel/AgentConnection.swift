@@ -1502,8 +1502,10 @@ public final class AgentConnection {
                     self.report(.failed("The connection to \(self.shownName) dropped. "
                                         + "SolStream is reconnecting."))
                 }
-                self.failPending(error)
+                // Lost first: what a failed request answers with is no list of the
+                // PC's, and is known by there being no session.
                 self.noteConnectionLost()
+                self.failPending(error)
                 // Nil it, or `connect()` early-returns on a dead NWConnection
                 // for the rest of this object's life and no reconnect — manual
                 // or automatic — can ever succeed.
