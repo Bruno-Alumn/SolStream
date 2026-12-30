@@ -13,7 +13,7 @@ final class AppPickerTests: XCTestCase {
     private var cancels = 0
     private var chosen: [String] = []
 
-    private func makePicker() -> AppPicker {
+    private func makePicker(filled: Bool = true) -> AppPicker {
         _ = NSApplication.shared
         cancels = 0
         chosen = []
@@ -22,7 +22,7 @@ final class AppPickerTests: XCTestCase {
         }, onCancel: { [weak self] in self?.cancels += 1 })
         let apps = ["Chrome", "Chess", "Calculator", "Notepad"]
             .map { RemoteApp(name: $0, path: "C:\\\($0).lnk") }
-        picker.present(windows: [], apps: apps)
+        if filled { picker.present(windows: [], apps: apps) }
         return picker
     }
 
@@ -333,6 +333,80 @@ final class AppPickerTests: XCTestCase {
         picker.connectionIsBack()
         picker.present(windows: [], apps: [])
         XCTAssertEqual(picker.statusText, "Notepad didn't open a window.")
+    }
+
+    /// Back before the first list: neither the failure nor a wait for the PC
+    /// stays up while it is fetched, or while a token is typed.
+    func testTheFirstListIsWaitedForOnceThePCAnswers() {
+        let picker = makePicker(filled: false)
+        picker.showFailure("Can't reach pc.", isConnection: true)
+        picker.connectionIsBack()
+        XCTAssertEqual(picker.statusText, "")
+        XCTAssertEqual(spinning(in: picker), 1)
+
+        picker.showWaiting("No answer from pc yet.")
+        picker.connectionIsBack(toOpen: true)
+        XCTAssertEqual(picker.statusText, "No answer from pc yet.", "a launcher's wait goes on")
+        picker.connectionIsBack()
+        XCTAssertEqual(picker.statusText, "")
+        XCTAssertEqual(spinning(in: picker), 1)
+
+        // With a list up, its counts.
+        picker.present(windows: [], apps: [RemoteApp(name: "Notepad", path: "C:\\Notepad.lnk")])
+        picker.showWaiting("Reconnecting to pc…")
+        picker.connectionIsBack()
+        XCTAssertEqual(picker.statusText, "1 app")
+        XCTAssertEqual(spinning(in: picker), 0)
+
+        // Not over an app being opened.
+        picker.showBusy("Opening…")
+        picker.connectionIsBack()
+        XCTAssertEqual(picker.statusText, "Opening…")
+    }
+
+    private func views(in view: NSView?) -> [NSView] {
+        (view?.subviews ?? []).flatMap { [$0] + views(in: $0) }
+    }
+
+    private func spinning(in picker: AppPicker) -> Int {
+        views(in: picker.window.contentView).filter { $0 is NSProgressIndicator && !$0.isHidden }.count
+    }
+
+    /// An icon that comes redraws its row in place; the row is still selected.
+    func testTheSelectedRowStillSaysOpenWhenItsIconComes() throws {
+        let picker = makePicker()
+        let table = try XCTUnwrap(find(NSTableView.self, in: picker.window.contentView))
+        picker.window.layoutIfNeeded()
+        func verb() -> [String] {
+            views(in: table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+                .compactMap { ($0 as? NSTextField)?.stringValue }.filter { $0.hasPrefix("Open") }
+        }
+        XCTAssertEqual(verb(), ["Open  ↩"])
+        table.reloadData(forRowIndexes: [0], columnIndexes: [0])
+        picker.window.layoutIfNeeded()
+        XCTAssertEqual(verb(), ["Open  ↩"])
+    }
+
+    /// The end of a failure says what to do: all of it shows at any width.
+    /// And a long PC name does not hold the window wide.
+    func testALongFailureShowsWholeInTheSmallestWindow() throws {
+        let host = "a-very-long-machine-name-studio-pc.tailnet-1234.ts.net"
+        let picker = AppPicker(host: host, onChoose: { _ in }, onCancel: {})
+        let window = picker.window
+        let message = AppDelegate.launchTroubleText(.needsApproval, app: "Registry Editor", host: "STUDIO-PC")
+        for width in [440, 480, 600] as [CGFloat] {
+            for waits in [false, true] {
+                window.setContentSize(NSSize(width: width, height: 600))
+                if waits { picker.showWaiting(message) } else { picker.showFailure(message) }
+                window.layoutIfNeeded()
+                XCTAssertEqual(window.frame.width, width)
+                let label = try XCTUnwrap(views(in: window.contentView)
+                    .compactMap { $0 as? NSTextField }.first { $0.stringValue == message })
+                let needs = try XCTUnwrap(label.cell).cellSize(
+                    forBounds: NSRect(x: 0, y: 0, width: label.frame.width, height: 10_000)).height
+                XCTAssertGreaterThanOrEqual(label.frame.height, needs - 0.5, "cut off at \(width), waits \(waits): \(label.frame.width) laid out for \(label.preferredMaxLayoutWidth)")
+            }
+        }
     }
 
     func testAnOpenThatFailedOfflineBlamesTheConnection() {

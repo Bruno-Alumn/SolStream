@@ -41,9 +41,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// Said over the list when it has nothing in it: see `emptyText`.
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let listSpinner = NSProgressIndicator()
-    /// The first list is on its way and the footer has nothing to say. Over
-    /// for good once it has: a failure and "Opening…" are said down there,
-    /// beside the buttons, and not contradicted from up here.
+    /// The first list is on its way and the footer has nothing to say. When it
+    /// has -- a failure, "Opening…" -- that is said down there, beside the
+    /// buttons, and not contradicted from up here.
     private var isAsking = true { didSet { if isAsking != oldValue { refreshEmpty() } } }
     /// The PC's list has arrived at least once.
     private var hasPresented = false
@@ -131,6 +131,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         ]))
         subheading.attributedStringValue = lead
         subheading.lineBreakMode = .byTruncatingMiddle
+        // A long tailnet name is cut short, not made the window's width.
+        subheading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         searchField.placeholder = "Search"
         searchField.target = self
@@ -239,7 +241,6 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         statusLabel.maximumNumberOfLines = 9
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        statusLabel.preferredMaxLayoutWidth = 260
 
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -291,6 +292,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -inset * 2).isActive = true
         }
         window.contentView = content
+        fitStatus()
         refreshEmpty()
     }
 
@@ -331,6 +333,20 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     private var place: WindowPlace.Slot { adding ? .addApp : .appList }
+
+    func windowDidResize(_ notification: Notification) { fitStatus() }
+
+    /// The width the footer's text is laid out for: what the buttons leave it.
+    /// Held at one width, it was given too few lines in a narrow window, and
+    /// the end of a failure, which says what to do, was cut off.
+    private func fitStatus() {
+        let buttons = backButton.fittingSize.width + openButton.fittingSize.width
+        let spinning = spinner.isHidden ? 0 : spinner.fittingSize.width + DS.Space.x2
+        let room = window.contentLayoutRect.width - DS.Metric.inset * 2 - buttons - spinning
+            - DS.Space.x3 * 3
+        let width = max(min(room, 260), 80)
+        if statusLabel.preferredMaxLayoutWidth != width { statusLabel.preferredMaxLayoutWidth = width }
+    }
 
     func windowDidMove(_ notification: Notification) {
         WindowPlace.remember(window, as: place)
@@ -518,13 +534,23 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     private lazy var statusVoice = MainActor.assumeIsolated { DS.Announcer() }
 
-    /// The connection is back. Its failure no longer stands, and the refill
-    /// that follows puts the counts in its place; red beside a list that
-    /// works said the PC could not be reached when it could.
-    func connectionIsBack() {
-        guard showsFailure, failureIsConnection else { return }
+    /// The connection is back. Its failure no longer stands, nor does a wait
+    /// for it: the list's own wait takes their place, or its counts. Red over
+    /// a connection that works said the PC could not be reached when it
+    /// could, for as long as a token was being typed.
+    /// - Parameter toOpen: an app is waiting to be opened, and the wait being
+    ///   shown is for that too.
+    func connectionIsBack(toOpen: Bool = false) {
+        guard !isBusy, showsFailure ? failureIsConnection : !spinner.isHidden && !toOpen else { return }
         showsFailure = false
         failureIsConnection = false
+        setSpinning(false)
+        if hasPresented {
+            sayCounts()
+        } else {
+            statusLabel.stringValue = ""
+            isAsking = true
+        }
         // A drop after this is news again, in the same words or not.
         MainActor.assumeIsolated { statusVoice.reset() }
     }
@@ -615,6 +641,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private func setSpinning(_ spinning: Bool) {
         spinner.isHidden = !spinning
         if spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        fitStatus()
     }
 
     // MARK: - Ranking
@@ -1159,8 +1186,9 @@ private final class PickerCell: NSTableCellView {
         dotView.isHidden = dot == nil
         if let dot { dotView.state = dot }
         setAccessibilityLabel("\(title), \(subtitle)")
-        // The row view sets the real state when the cell lands in it.
-        setState(selected: false, hovered: false)
+        // The row view sets the real state when the cell lands in it, which one
+        // reloaded in place -- its icon came -- never leaves.
+        setState(selected: selected, hovered: hovered)
     }
 
     func setState(selected: Bool, hovered: Bool) {

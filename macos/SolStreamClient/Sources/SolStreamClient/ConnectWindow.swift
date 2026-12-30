@@ -460,14 +460,14 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
     // MARK: - State
 
-    /// Everything the row and the button say is derived from one state, so they
-    /// can never disagree with each other.
     /// A PC on the same switch answers in less than a millisecond, and "0 ms"
     /// reads as a number that was never taken.
     static func latencyText(_ latency: TimeInterval) -> String {
         latency < 0.001 ? "<1 ms" : "\(Int(latency * 1000)) ms"
     }
 
+    /// Everything the row and the button say is derived from one state, so they
+    /// can never disagree with each other.
     private func refresh() {
         // First, before anything below reads it: the hint and the Tailscale
         // line used to be decided from the last reading and then refreshed,
@@ -573,7 +573,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         // then is a placeholder -- and only once it has stayed put a moment.
         MainActor.assumeIsolated {
             if window.isKeyWindow, state.address.isEmpty || state.isReachable != nil {
-                hintVoice.sayWhenSettled(hintLabel.stringValue)
+                hintVoice.sayWhenSettled(ConnectHint.spoken(hintLabel.stringValue))
             } else {
                 hintVoice.hush()
             }
@@ -1440,7 +1440,12 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 /// were the ones cut off in the middle: ConnectHintTests measures them all.
 enum ConnectHint {
     static let pairingNeeded = "To pair, type in the token SolStream shows on the PC."
-    static let paired = "Connect to see its open windows and apps."
+    static let paired = "Connect to see the PC's open windows and apps."
+    /// The hint as VoiceOver says it: that the PC answers is in the row above,
+    /// which is not read out when it changes.
+    static func spoken(_ hint: String) -> String {
+        hint == paired ? "Paired and answering. " + hint : hint
+    }
     static func found(_ names: String) -> String { "Found \(names) on this network." }
     static let cannotSearch = "Can't search the network. Check this Mac is online and SolStream "
         + "has Local Network access, or type the PC's address."

@@ -137,13 +137,13 @@ enum TokenPrompt {
         private let body: NSTextField
         /// What is wrong with what was pasted, while something is.
         private let problem = NSTextField(wrappingLabelWithString: "")
-        /// The line with a red mark before it: the words themselves in the
-        /// secondary ink, as red caption text is too faint to read on the
-        /// light ground.
         private let stack = NSStackView()
         /// The token is data, so the field is mono; the box around it draws the
         /// hairline and, while it has focus, the accent ring.
         private lazy var fieldBox = DS.FieldBox(field: field)
+        /// The line with a red mark before it: the words themselves in the
+        /// secondary ink, as red caption text is too faint to read on the
+        /// light ground.
         private let problemRow: NSStackView = {
             let mark = NSImageView()
             mark.image = NSImage(systemSymbolName: "exclamationmark.circle.fill",

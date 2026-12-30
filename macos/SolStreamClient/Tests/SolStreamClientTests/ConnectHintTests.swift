@@ -22,6 +22,12 @@ final class ConnectHintTests: XCTestCase {
         }
     }
 
+    /// VoiceOver is told that the PC answers, which only the row shows.
+    func testAnAnswerIsSpoken() {
+        XCTAssertTrue(ConnectHint.spoken(ConnectHint.paired).hasPrefix("Paired and answering."))
+        XCTAssertEqual(ConnectHint.spoken(ConnectHint.asleep), ConnectHint.asleep)
+    }
+
     /// A PC answering at once is not "0 ms" away.
     func testAnAnswerInUnderAMillisecond() {
         XCTAssertEqual(ConnectWindow.latencyText(0.0004), "<1 ms")

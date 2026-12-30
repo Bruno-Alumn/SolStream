@@ -695,8 +695,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             // Listed again only over a live connection. One still connecting
             // or reconnecting fills the list when it greets, and asking now
-            // would answer with two empty lists -- shown as "0 windows open"
-            // over whatever the picker was saying.
+            // would answer with two empty lists -- shown as a PC with
+            // nothing on it, over whatever the picker was saying.
             if agent.isSessionUp { refillPicker?() }
             return
         }
@@ -1259,7 +1259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Another PC's answer, at an address its router handed on, is
                 // no reason to stop looking for this one.
                 if agent?.answeredByAnotherPC != true { self?.movedPC?.stop() }
-                picker?.connectionIsBack()
+                picker?.connectionIsBack(toOpen: self?.pendingOpen != nil)
             case .waiting(let message):
                 // The PC answered: it is awake, and saying what it waits on.
                 self?.launchWake?.stop()
@@ -1321,7 +1321,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent.windows { windows in
                 let present: ([RemoteApp]) -> Void = { apps in
                     DispatchQueue.main.async {
-                        guard let self else { return }
+                        // Dropped while it was asked: no answer, not "none". The
+                        // reconnect's greeting asks again.
+                        guard let self, agent.isSessionUp else { return }
                         // Reused, the newest list there is now: a full fill
                         // may have landed since this one was asked for.
                         let apps = reuse == nil ? apps : (cachedApps ?? apps)
@@ -1414,7 +1416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // That last is a connection in its reconnect backoff: the spinner
         // stays, the reconnect's own greeting fills the list, and `onState`
         // puts a real failure on screen. Asking now would get empty lists,
-        // which the picker would draw as a confident "0 windows open".
+        // which the picker would show as a PC with nothing on it.
     }
 
     /// Ask for the pairing token over `parent`, or report that there is none.
