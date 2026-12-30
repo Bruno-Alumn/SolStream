@@ -309,7 +309,8 @@ final class AppListMoveTests: XCTestCase {
         XCTAssertTrue(list.isOpening)
         func views(in view: NSView?) -> [NSView] { (view?.subviews ?? []).flatMap { [$0] + views(in: $0) } }
         let all = views(in: list.window.contentView)
-        XCTAssertEqual(all.compactMap { $0 as? NSProgressIndicator }.map(\.isHidden), [false])
+        // The footer's spins, and not the list's own as well.
+        XCTAssertEqual(all.compactMap { $0 as? NSProgressIndicator }.filter { !$0.isHidden }.count, 1)
         XCTAssertEqual(all.compactMap { $0 as? NSButton }.filter { $0.title == "Open" }.map(\.isEnabled),
                        [false])
         // From then on it is left alone, as any list with an open under way is.

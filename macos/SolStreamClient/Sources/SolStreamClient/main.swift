@@ -1003,7 +1003,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            over parent: NSWindow?) {
         guard let path = link.path else {
             Self.inform("SolStream can't tell which app this window belongs to",
-                        "Add the app itself to the Dock: right-click it under Installed apps.",
+                        "Add the app itself to the Dock: right-click it in the app list.",
                         over: parent)
             return
         }
@@ -1639,7 +1639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .needsApproval:
             // Not "try again": once approved the app is already running, and a
             // second launch of one that needs administrator rights asks again.
-            return "\(app) is waiting for an answer on \(host)'s own screen — usually "
+            return "\(app) is waiting for an answer on \(host)'s own screen, usually "
                 + "Windows asking for administrator permission, which can't be given from "
                 + "here. Answer it at the PC, then pick \(app)'s Open window row. To avoid "
                 + "this, turn off \"Run as administrator\" for the app on the PC."

@@ -264,13 +264,13 @@ final class AddAppTests: XCTestCase {
         _ = NSApplication.shared
         let picker = AppPicker(host: "pc", onChoose: { _ in }, onCancel: {})
         picker.present(windows: [window(1)], apps: [])
-        XCTAssertEqual(picker.statusText, "1 window open · 0 apps")
+        XCTAssertEqual(picker.statusText, "1 window open")
         picker.tell("Saved notes.txt")
-        XCTAssertEqual(picker.statusText, "Saved notes.txt\n1 window open · 0 apps")
+        XCTAssertEqual(picker.statusText, "Saved notes.txt\n1 window open")
         // After why the list is showing at all, and not over what it waits for.
         picker.note("The app closed.")
         picker.tell("Saved more.txt")
-        XCTAssertEqual(picker.statusText, "The app closed. Saved more.txt\n1 window open · 0 apps")
+        XCTAssertEqual(picker.statusText, "The app closed. Saved more.txt\n1 window open")
         picker.showWaiting("Waiting for pc")
         picker.tell("Saved again.txt")
         XCTAssertEqual(picker.statusText, "Waiting for pc")

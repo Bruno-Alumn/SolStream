@@ -185,8 +185,8 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(window.frame, opened)
 
         try pick("192.168.1.21", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
         XCTAssertFalse(shown(in: window).contains(words), "answering: nothing to recommend")
         XCTAssertEqual(window.frame, opened)
     }
@@ -223,8 +223,8 @@ final class ConnectWindowTests: XCTestCase {
         let world = World(tailscale: .connected(address: "100.88.1.4"), answering: ["100.101.102.103"])
         let (connect, window) = try makeWindow(world)
         try pick("100.101.102.103", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
 
         // Off, while the PC showed as answering: that answer came through a
         // tunnel that is gone, and a PC that answered is never asked again
@@ -245,8 +245,8 @@ final class ConnectWindowTests: XCTestCase {
         becomeKey(connect, window)
         XCTAssertFalse(shown(in: window).contains("Not answering"))
         XCTAssertTrue(shown(in: window).contains("Checking"))
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
     }
 
     /// Tailscale going down with the window still key -- switched off from
@@ -256,8 +256,8 @@ final class ConnectWindowTests: XCTestCase {
         let world = World(tailscale: .connected(address: "100.88.1.4"), answering: ["100.101.102.103"])
         let (connect, window) = try makeWindow(world)
         try pick("100.101.102.103", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
 
         world.tailscale = .installedButOff
         world.answering = []
@@ -276,7 +276,7 @@ final class ConnectWindowTests: XCTestCase {
         let world = World(tailscale: .connected(address: "100.88.1.4"), answering: ["100.101.102.103"])
         let (connect, window) = try makeWindow(world)
         try pick("100.101.102.103", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
 
         world.tailscale = .installedButOff
         world.answering = []
@@ -284,7 +284,7 @@ final class ConnectWindowTests: XCTestCase {
         connect.pathChanged(from: NWPathMonitor())
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
         XCTAssertEqual(world.probes, before)
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
 
         // The same change through the window's own way in is taken.
         connect.networkChanged()
@@ -299,8 +299,8 @@ final class ConnectWindowTests: XCTestCase {
         let world = World(tailscale: .connected(address: "100.88.1.4"), answering: ["100.101.102.103"])
         let (connect, window) = try makeWindow(world)
         try pick("100.101.102.103", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
 
         world.tailscale = .connected(address: "100.77.5.6")
         world.answering = []
@@ -343,10 +343,10 @@ final class ConnectWindowTests: XCTestCase {
         world.tailscale = .connected(address: "100.88.1.4")
         world.answering = ["100.101.102.103"]
         becomeKey(connect, window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
         // Long enough for the slow probe to have come back.
         RunLoop.main.run(until: Date().addingTimeInterval(0.8))
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
         XCTAssertFalse(shown(in: window).contains("Not answering"))
     }
 
@@ -363,9 +363,9 @@ final class ConnectWindowTests: XCTestCase {
         world.answering = ["100.101.102.103"]
         world.delayNext("100.101.102.103", by: 3.2)
         try pick("100.101.102.103", in: window)
-        waitUntil(5) { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil(5) { self.shown(in: window).contains(ConnectHint.paired) }
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
         XCTAssertEqual(world.probes, 1)
     }
 
@@ -413,14 +413,14 @@ final class ConnectWindowTests: XCTestCase {
         let world = World(tailscale: .connected(address: "100.88.1.4"), answering: ["192.168.1.21"])
         let (connect, window) = try makeWindow(world)
         try pick("192.168.1.21", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
         let probes = world.probes
 
         world.tailscale = .installedButOff
         becomeKey(connect, window)
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
         XCTAssertEqual(world.probes, probes)
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
     }
 
     // MARK: - An answer that has grown old
@@ -431,12 +431,12 @@ final class ConnectWindowTests: XCTestCase {
         let world = World(tailscale: .missing, answering: ["192.168.1.21"])
         let (connect, window) = try makeWindow(world)
         try pick("192.168.1.21", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
 
         world.answering = []
         connect.answerHoldsFor = 0
         becomeKey(connect, window)
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"), "no flicker while asked")
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired), "no flicker while asked")
         waitUntil { self.shown(in: window).contains("Not answering") }
         XCTAssertTrue(shown(in: window).contains("Not answering"))
     }
@@ -447,7 +447,7 @@ final class ConnectWindowTests: XCTestCase {
         let world = World(tailscale: .missing, answering: ["192.168.1.21"])
         let (connect, window) = try makeWindow(world)
         try pick("192.168.1.21", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
         world.answering = []
         let probes = world.probes
         connect.networkChanged(asIs: true)
@@ -470,7 +470,7 @@ final class ConnectWindowTests: XCTestCase {
         let (connect, window) = try makeWindow(world)
         connect.answerHoldsFor = 0
         connect.found([alpha])
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
         defaults.set(["192.168.1.20", "192.168.1.21"], forKey: "SolStream.recentHosts")
 
         world.answering = ["192.168.1.21"]
@@ -500,7 +500,7 @@ final class ConnectWindowTests: XCTestCase {
         let (connect, window) = try makeWindow(world)
         connect.answerHoldsFor = 0
         connect.scheduleProbe()
-        waitUntil(5) { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil(5) { self.shown(in: window).contains(ConnectHint.paired) }
         XCTAssertTrue(shown(in: window).contains("100.101.102.103"))
 
         world.answering = ["192.168.1.21"]
@@ -520,7 +520,7 @@ final class ConnectWindowTests: XCTestCase {
         defaults.set(["192.168.1.20", "192.168.1.21"], forKey: "SolStream.recentHosts")
         let (_, window) = try makeWindow(World(tailscale: .missing, answering: ["192.168.1.20"]))
         try pick("192.168.1.20", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
         XCTAssertTrue(shown(in: window).contains("STUDIO-PC"))
         XCTAssertTrue(shown(in: window).contains("192.168.1.20"), "and its address")
         let items = try XCTUnwrap(find(HostDropdown.self, in: window.contentView)).items
@@ -552,8 +552,8 @@ final class ConnectWindowTests: XCTestCase {
         addTeardownBlock { connect.close() }
         let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === connect })
         try pick("studio-pc", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
-        XCTAssertTrue(shown(in: window).contains("Reachable and paired"))
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
+        XCTAssertTrue(shown(in: window).contains(ConnectHint.paired))
         XCTAssertEqual(TokenStore.name(for: "studio-pc.local"), "STUDIO-PC")
     }
 
@@ -563,7 +563,7 @@ final class ConnectWindowTests: XCTestCase {
         connect.found([DiscoveredHost(name: "STUDIO-PC", address: "192.168.1.21"),
                        DiscoveredHost(name: "DEN-PC", address: "192.168.1.77")])
         try pick("studio-pc", in: window)
-        waitUntil { self.shown(in: window).contains("Reachable and paired") }
+        waitUntil { self.shown(in: window).contains(ConnectHint.paired) }
         XCTAssertTrue(shown(in: window).contains("192.168.1.21"))
     }
 

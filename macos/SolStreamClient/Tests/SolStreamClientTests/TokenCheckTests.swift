@@ -60,6 +60,9 @@ final class TokenCheckTests: XCTestCase {
         XCTAssertNil(answered ?? nil, "a bad token was sent on")
         XCTAssertEqual(sheet.problemShown, TokenPrompt.problemText(.notHex("O")))
         XCTAssertGreaterThan(sheet.window.frame.height, before)
+        // Beside the field it is about, not over the buttons.
+        let gaps = sheet.gapsAroundProblem
+        XCTAssertLessThan(gaps.above * 2, gaps.below)
         NotificationCenter.default.post(name: NSControl.textDidChangeNotification,
                                         object: try XCTUnwrap(Self.field(in: sheet.window.contentView)))
         XCTAssertNil(sheet.problemShown)

@@ -101,7 +101,7 @@ extension AppDelegate {
             return .status(title: "Reconnecting…", detail: channelTrouble ?? "")
         case (_, .stalled(let seconds)):
             return .status(title: "Reconnecting…",
-                           detail: "No picture for \(seconds)s — asking \(host) for a new frame")
+                           detail: "No picture for \(seconds) s. Asking \(host) for a new one.")
         case (.returning, _):
             return .status(title: "Reconnecting…", detail: "Waiting for \(host) to answer")
         case (.up, .lost):

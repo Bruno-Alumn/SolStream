@@ -76,6 +76,6 @@ final class StreamNoticeTests: XCTestCase {
         XCTAssertEqual(AppDelegate.notice(for: .stalled(seconds: 3), channel: .up, host: host,
                                           canRestart: true, finalErrorShown: false),
                        .status(title: "Reconnecting…",
-                               detail: "No picture for 3s — asking \(host) for a new frame"))
+                               detail: "No picture for 3 s. Asking \(host) for a new one."))
     }
 }

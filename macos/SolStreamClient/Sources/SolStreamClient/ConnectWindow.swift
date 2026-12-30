@@ -208,7 +208,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         let heading = DS.label("Connect to your PC", font: DS.title)
 
         let subheading = NSTextField(wrappingLabelWithString:
-            "SolStream streams one app from a Windows PC, not the whole desktop.")
+            "Its apps open in windows on this Mac.")
         subheading.font = DS.body
         subheading.textColor = DS.textSecondary
 
@@ -462,6 +462,12 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
     /// Everything the row and the button say is derived from one state, so they
     /// can never disagree with each other.
+    /// A PC on the same switch answers in less than a millisecond, and "0 ms"
+    /// reads as a number that was never taken.
+    static func latencyText(_ latency: TimeInterval) -> String {
+        latency < 0.001 ? "<1 ms" : "\(Int(latency * 1000)) ms"
+    }
+
     private func refresh() {
         // First, before anything below reads it: the hint and the Tailscale
         // line used to be decided from the last reading and then refreshed,
@@ -487,7 +493,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         case .some(true):
             parts.append(.words(state.isPaired ? "Paired" : "Not paired"))
             if let latency = state.latency {
-                parts.append(.data("\(Int(latency * 1000)) ms"))
+                parts.append(.data(Self.latencyText(latency)))
             }
             dotState = .live
         case .some(false):
@@ -649,7 +655,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             tailscaleWords.isHidden = true
             tailscaleLink.isHidden = false
             tailscaleLink.words = ConnectHint.localNetworkAction
-            stack.setCustomSpacing(DS.Space.x1, after: hintLabel)
+            stack.setCustomSpacing(DS.Space.x3, after: hintLabel)
             fitIfLayoutChanged(guide: !guide.isHidden, advice: ConnectHint.localNetworkAction)
             return
         }
@@ -663,9 +669,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             tailscaleWords.preferredMaxLayoutWidth = Self.width - DS.Metric.inset * 2
                 - tailscaleLink.intrinsicContentSize.width - tailscaleRow.spacing
         }
-        // The hint keeps a second line whatever it says, so with the line
-        // under it the gap is already a line tall and wants no more.
-        stack.setCustomSpacing(advice == nil ? DS.Space.x4 : DS.Space.x1, after: hintLabel)
+        // Less than to the buttons, but still a gap: under a hint of two
+        // lines the advice read as its third.
+        stack.setCustomSpacing(advice == nil ? DS.Space.x4 : DS.Space.x3, after: hintLabel)
         fitIfLayoutChanged(guide: !guide.isHidden, advice: advice?.words)
     }
 
@@ -784,7 +790,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// Ask a PC that had answered again, what it said staying up meanwhile.
     /// One that has not is asked every few seconds as it is (`recheckLater`);
     /// one that had was never asked again, and a window left open overnight
-    /// went on saying "Reachable and paired" of a PC asleep, with no Wake.
+    /// went on saying "Paired" of a PC asleep, with no Wake.
     private func askAgainIfOld(_ holdsFor: TimeInterval? = nil) {
         guard state.isReachable == true,
               Date().timeIntervalSince(answeredAt) > holdsFor ?? answerHoldsFor else { return }
@@ -1236,7 +1242,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// changes this Mac's network -- and nothing else tells this window.
     /// Switched from its menu-bar item, Tailscale leaves the window key, and
     /// a tunnel that drops by itself touches nothing at all. A PC that had
-    /// answered through it stayed "Reachable and paired" until Connect
+    /// answered through it stayed "Paired" until Connect
     /// failed.
     ///
     /// Watched on a queue of its own, and answered on the main thread
@@ -1433,8 +1439,8 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 /// as a probe comes back -- and the ones that said how to get past a problem
 /// were the ones cut off in the middle: ConnectHintTests measures them all.
 enum ConnectHint {
-    static let pairingNeeded = "Pairing needed — SolStream on the PC shows a token to type in."
-    static let paired = "Reachable and paired. Connecting is one step."
+    static let pairingNeeded = "To pair, type in the token SolStream shows on the PC."
+    static let paired = "Connect to see its open windows and apps."
     static func found(_ names: String) -> String { "Found \(names) on this network." }
     static let cannotSearch = "Can't search the network. Check this Mac is online and SolStream "
         + "has Local Network access, or type the PC's address."

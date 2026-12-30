@@ -140,6 +140,10 @@ enum TokenPrompt {
         /// The line with a red mark before it: the words themselves in the
         /// secondary ink, as red caption text is too faint to read on the
         /// light ground.
+        private let stack = NSStackView()
+        /// The token is data, so the field is mono; the box around it draws the
+        /// hairline and, while it has focus, the accent ring.
+        private lazy var fieldBox = DS.FieldBox(field: field)
         private let problemRow: NSStackView = {
             let mark = NSImageView()
             mark.image = NSImage(systemSymbolName: "exclamationmark.circle.fill",
@@ -177,10 +181,9 @@ enum TokenPrompt {
             body.stringValue = Self.bodyText(rejected: rejected)
             self.completion = completion
             self.host = host
-            problemRow.isHidden = true
             // A heading that went from one line to two, or back, resizes the
             // sheet with it.
-            fit()
+            showProblem(nil)
         }
 
         /// The sheet's size for what it shows now. Grown or shrunk from the
@@ -196,6 +199,15 @@ enum TokenPrompt {
                 window.setFrame(frame, display: true, animate: window.isVisible
                     && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
             }
+        }
+
+        /// For the tests: how far the line under the field is from the field
+        /// and from the buttons.
+        var gapsAroundProblem: (above: CGFloat, below: CGFloat) {
+            stack.layoutSubtreeIfNeeded()
+            let field = fieldBox.frame, line = problemRow.frame
+            let buttons = stack.arrangedSubviews.last?.frame ?? .zero
+            return (field.minY - line.maxY, line.minY - buttons.maxY)
         }
 
         /// For the tests: the line under the field, nil while hidden.
@@ -227,15 +239,14 @@ enum TokenPrompt {
             // a token the window has been displaying all along.
             rejected
                 ? """
-                The token may have changed on the PC, or a character was \
-                mistyped. Check it against "Pairing token" in SolStream on the PC.
+                The token may have changed, or a character was mistyped. \
+                Check it against "Pairing token" in SolStream on the PC.
                 """
                 : """
                 Open SolStream on the Windows PC. It shows the token, 32 letters \
                 and numbers, under "Pairing token".
 
-                Type it below — SolStream remembers it for this PC, so this \
-                is asked once.
+                Type it here once. This Mac remembers it for this PC.
                 """
         }
 
@@ -293,20 +304,20 @@ enum TokenPrompt {
             buttons.orientation = .horizontal
             buttons.spacing = DS.Space.x3
 
-            // The token is data, so the field is mono; the box around it draws
-            // the hairline and, while it has focus, the accent ring.
-            let fieldBox = DS.FieldBox(field: field)
-
             problem.font = DS.caption
             problem.textColor = DS.textSecondary
             problemRow.addArrangedSubview(problem)
 
-            let stack = NSStackView(views: [heading, body, fieldBox, problemRow, buttons])
+            stack.setViews([heading, body, fieldBox, problemRow, buttons], in: .top)
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = DS.Space.x2
             stack.setCustomSpacing(DS.Space.x4, after: body)
+            // The buttons stand 24 off whatever is above them; the line saying
+            // what is wrong belongs to the field, not to them. Hidden, it is
+            // out of the stack with the spacing after it.
             stack.setCustomSpacing(DS.Space.x6, after: fieldBox)
+            stack.setCustomSpacing(DS.Space.x6, after: problemRow)
             stack.translatesAutoresizingMaskIntoConstraints = false
             stack.setHuggingPriority(.init(1), for: .vertical)
 
@@ -335,8 +346,7 @@ enum TokenPrompt {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, !self.problemRow.isHidden else { return }
-                    self.problemRow.isHidden = true
-                    self.fit()
+                    self.showProblem(nil)
                 }
             }
             window.contentView = content
@@ -371,15 +381,20 @@ enum TokenPrompt {
                 finish(token)
             case .failure(let reason):
                 let text = TokenPrompt.problemText(reason)
-                problem.stringValue = text
-                problemRow.isHidden = false
-                fit()
+                showProblem(text)
                 NSSound.beep()
                 // Focus first: moving it makes VoiceOver say the field, which
                 // would cut the announcement off.
                 if field.currentEditor() == nil { window.makeFirstResponder(field) }
                 DS.announce(text)
             }
+        }
+
+        private func showProblem(_ text: String?) {
+            if let text { problem.stringValue = text }
+            problemRow.isHidden = text == nil
+            stack.setCustomSpacing(text == nil ? DS.Space.x6 : DS.Space.x2, after: fieldBox)
+            fit()
         }
 
         @objc private func dismiss() { finish(nil) }

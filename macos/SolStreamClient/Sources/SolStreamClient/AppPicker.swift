@@ -8,7 +8,7 @@ import AgentChannel
 ///
 /// One ranked list, no modes and no group headers. Windows already open sort
 /// first and carry a live dot; installed applications do not. The selected row
-/// says what Return will do — "Attach" or "Launch".
+/// says what Return will do.
 /// Typing re-ranks the whole list by match score with open windows keeping a
 /// bonus, because the thing you can see is usually the thing you meant.
 final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -21,8 +21,6 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private struct Row {
         let title: String
         let subtitle: String
-        /// Said only on the selected row; see `present`.
-        var note: String? = nil
         /// Stable across the list, so the tile colour never depends on position.
         let key: String
         let isRunning: Bool
@@ -30,8 +28,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         var score: Int = 0
 
         /// The application paints its own window buttons, which the crop cannot
-        /// remove without taking its tabs with them: what the note says.
-        var drawsOwnControls: Bool { note != nil }
+        /// remove without taking its tabs with them: what the tooltip says.
+        var drawsOwnControls = false
     }
 
     /// Not private: the token sheet hangs off it, so that asking for a token
@@ -42,6 +40,11 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private let scrollView = NSScrollView()
     /// Said over the list when it has nothing in it: see `emptyText`.
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
+    private let listSpinner = NSProgressIndicator()
+    /// The first list is on its way and the footer has nothing to say. Over
+    /// for good once it has: a failure and "Opening…" are said down there,
+    /// beside the buttons, and not contradicted from up here.
+    private var isAsking = true { didSet { if isAsking != oldValue { refreshEmpty() } } }
     /// The PC's list has arrived at least once.
     private var hasPresented = false
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
@@ -206,17 +209,25 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         emptyLabel.alignment = .center
         emptyLabel.isHidden = true
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        listCard.addSubview(emptyLabel)
+        // Asked for, and not here yet: said where the list will be, not in the
+        // footer under a large blank card.
+        listSpinner.style = .spinning
+        listSpinner.controlSize = .small
+        listSpinner.isDisplayedWhenStopped = false
+        let middle = NSStackView(views: [listSpinner, emptyLabel])
+        middle.orientation = .vertical
+        middle.spacing = DS.Space.x3
+        middle.translatesAutoresizingMaskIntoConstraints = false
+        listCard.addSubview(middle)
         NSLayoutConstraint.activate([
-            emptyLabel.centerXAnchor.constraint(equalTo: listCard.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: listCard.centerYAnchor),
+            middle.centerXAnchor.constraint(equalTo: listCard.centerXAnchor),
+            middle.centerYAnchor.constraint(equalTo: listCard.centerYAnchor),
             emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: listCard.widthAnchor,
                                               constant: -DS.Space.x6 * 2),
         ])
 
         statusLabel.font = DS.body
         statusLabel.textColor = DS.textMuted
-        statusLabel.stringValue = "Asking the PC what it can run…"
         // A failure message is a sentence, not a label. Left to size itself the
         // window grew wider than the screen to fit one on a single line, and the
         // end of the message — the part that says what to do — went off the
@@ -233,7 +244,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
-        spinner.startAnimation(nil)
+        setSpinning(false)
 
         openButton.target = self
         openButton.action = #selector(openTapped)
@@ -280,6 +291,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -inset * 2).isActive = true
         }
         window.contentView = content
+        refreshEmpty()
     }
 
     /// What is typed in the search field, for the list that takes this one's
@@ -348,14 +360,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // none, and Return after it failed opened the first app there was.
         let hadNone = keepKey == nil && !rows.isEmpty
         var built: [Row] = windows.map {
-            // Only the exception is noted, quietly: an application that draws
-            // its own window buttons, which therefore arrive inside the stream.
             Row(title: $0.title,
                 subtitle: "Open window",
-                note: $0.hidesCaptionWhenCropped ? nil : "own window buttons",
                 key: Self.key(of: .running($0)),
                 isRunning: true,
-                choice: .running($0))
+                choice: .running($0),
+                drawsOwnControls: !$0.hidesCaptionWhenCropped)
         }
         built += apps.map {
             Row(title: $0.name, subtitle: "Installed app", key: Self.key(of: .launch($0)),
@@ -366,6 +376,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // A row gone is a quit done; its marker goes with it.
         quittingKeys.formIntersection(built.map(\.key))
         hasPresented = true
+        isAsking = false
         if !isBusy { setSpinning(false) }
         // A failure stays said until somebody does something: a refresh of
         // the lists -- which follows a failed open -- would otherwise put the
@@ -406,12 +417,19 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
     }
 
+    /// What there is, and nothing about what there is none of: the empty list
+    /// says that itself.
+    static func countsText(windows: Int, apps: Int) -> String {
+        [windows > 0 ? "\(windows) window\(windows == 1 ? "" : "s") open" : nil,
+         apps > 0 ? "\(apps) app\(apps == 1 ? "" : "s")" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
     private func sayCounts() {
         let windows = allRows.filter(\.isRunning).count, apps = allRows.count - windows
         let said = [note, told].compactMap { $0 }.joined(separator: " ")
-        statusLabel.stringValue = (said.isEmpty ? "" : said + "\n")
-            + "\(windows) window\(windows == 1 ? "" : "s") open"
-            + " · \(apps) app\(apps == 1 ? "" : "s")"
+        statusLabel.stringValue = [said, Self.countsText(windows: windows, apps: apps)]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
         statusLabel.textColor = DS.textMuted
     }
 
@@ -488,6 +506,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     func showFailure(_ message: String, isConnection: Bool = false) {
         showsFailure = true
+        isAsking = false
         failureIsConnection = isConnection
         setSpinning(false)
         statusLabel.stringValue = message
@@ -514,6 +533,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// letting go of this Mac's last connection -- so a spinner, not red.
     func showWaiting(_ message: String) {
         showsFailure = false
+        isAsking = false
         setSpinning(true)
         statusLabel.stringValue = message
         statusLabel.textColor = DS.textMuted
@@ -527,7 +547,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// about a second: the cold-start line there promised a ten second wait
     /// for nothing, beside a status line that said "Opening…".
     static func busySubtitle(isRunning: Bool) -> String {
-        isRunning ? "Opening its window\u{2026}" : "Starting on the PC — usually 10 s cold"
+        isRunning ? "Opening its window\u{2026}" : "Starting on the PC. This can take 10 seconds."
     }
 
     /// A launch is slow — a cold start is many seconds — so the row grows a
@@ -537,6 +557,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     ///   one before it and has no rows yet; the selected one otherwise.
     func showBusy(_ message: String, key: String? = nil) {
         showsFailure = false
+        isAsking = false
         note = nil
         told = nil
         setSpinning(true)
@@ -628,17 +649,23 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
         openButton.isEnabled = !rows.isEmpty && !isBusy
-        // An empty card with the footer still counting the PC's apps read as
-        // broken. Nothing before the list first arrives: the footer is
-        // already saying it is being asked for.
+        refreshEmpty()
+        refreshHover()
+    }
+
+    /// An empty card says why it is empty: one with the footer still counting
+    /// the PC's apps read as broken.
+    private func refreshEmpty() {
         let typed = searchField.stringValue.trimmingCharacters(in: .whitespaces)
-        let empty = Self.emptyText(query: typed, hasPresented: hasPresented)
+        let empty = isAsking ? "Asking the PC what it can run…"
+            : Self.emptyText(query: typed, hasPresented: hasPresented)
         emptyLabel.stringValue = empty ?? ""
         emptyLabel.isHidden = !rows.isEmpty || empty == nil
         // Read out by VoiceOver on reaching the list, which is otherwise
         // simply empty.
         tableView.setAccessibilityHelp(rows.isEmpty ? empty : nil)
-        refreshHover()
+        listSpinner.isHidden = !isAsking
+        if isAsking { listSpinner.startAnimation(nil) } else { listSpinner.stopAnimation(nil) }
     }
 
     /// What the list says when it shows nothing: why, and the way out.
@@ -940,9 +967,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                        // Installed applications get no dot at all rather than a
                        // grey one: the dot means "this is live". A launch under
                        // way is the blue working dot.
-                       note: busy ? nil : entry.note,
-                       dot: busy ? .working : (entry.isRunning ? .live : nil),
-                       action: entry.isRunning ? "Attach" : "Launch")
+                       dot: busy ? .working : (entry.isRunning ? .live : nil))
         // The ×: open windows only, and not one being opened or quit.
         if onQuit != nil, entry.isRunning, !busy {
             let key = entry.key
@@ -955,8 +980,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         } else {
             cell.onQuit = nil
         }
-        // The longer story behind "own window buttons", for anybody who
-        // wonders: these keep their own minimise and close inside the picture.
+        // For anybody who wonders: these keep their own minimise and close
+        // inside the picture.
         cell.toolTip = entry.drawsOwnControls
             ? "This app draws its own window buttons, so they appear inside the streamed window."
             : nil
@@ -1049,9 +1074,9 @@ private final class PickerRowView: NSTableRowView {
 /// One row's contents: the tile, the title, a second line with the live dot,
 /// and — on the selected or hovered row only — the verb.
 ///
-/// The verb was on every row, in mono, beside a chip on most of them; a list of
-/// thirty rows each ending "Launch" is thirty times the same word. On the
-/// selected row it says what Return will do, which is the one place it helps.
+/// The verb is the Open button's own, and only where Return or a click would
+/// act on it. The second line is for open windows and work under way: under
+/// every installed app it was the same two words thirty times over.
 private final class PickerCell: NSTableCellView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("PickerCell")
 
@@ -1069,21 +1094,19 @@ private final class PickerCell: NSTableCellView {
     }
     private var selected = false
     private var hovered = false
-    private var action = ""
-    private var subtitle = ""
-    private var note: String?
+    private let secondLine: NSStackView
 
     /// Built once and reused by the table: the list reloads on every keystroke
     /// and every window opened on the PC.
     init() {
+        // A hidden dot is detached by the stack view, so a row without one
+        // does not keep its slot.
+        secondLine = NSStackView(views: [dotView, subtitleLabel])
         super.init(frame: .zero)
         identifier = Self.reuseIdentifier
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        // A hidden dot is detached by the stack view, so a row without one
-        // does not keep its slot.
-        let secondLine = NSStackView(views: [dotView, subtitleLabel])
         secondLine.orientation = .horizontal
         secondLine.alignment = .centerY
         secondLine.spacing = 6
@@ -1127,12 +1150,12 @@ private final class PickerCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(title: String, subtitle: String, note: String?, dot: DS.Dot.State?,
-                   action: String) {
+    /// - Parameter subtitle: drawn only beside a dot. VoiceOver, which has no
+    ///   other row to compare with, is told it always.
+    func configure(title: String, subtitle: String, dot: DS.Dot.State?) {
         titleLabel.stringValue = title
-        self.subtitle = subtitle
-        self.note = note
-        self.action = action
+        subtitleLabel.stringValue = subtitle
+        secondLine.isHidden = dot == nil
         dotView.isHidden = dot == nil
         if let dot { dotView.state = dot }
         setAccessibilityLabel("\(title), \(subtitle)")
@@ -1146,9 +1169,8 @@ private final class PickerCell: NSTableCellView {
         quitButton.isHidden = onQuit == nil || !(selected || hovered)
         quitButton.onSelectedRow = selected
         subtitleLabel.textColor = selected ? DS.accentTintInk : DS.textMuted
-        subtitleLabel.stringValue = (selected ? note : nil).map { "\(subtitle) · \($0)" } ?? subtitle
         actionLabel.textColor = selected ? DS.accentTintInk : DS.textMuted
-        actionLabel.stringValue = selected ? "\(action)  ↩" : (hovered ? action : "")
+        actionLabel.stringValue = selected ? "Open  ↩" : (hovered ? "Open" : "")
     }
 }
 

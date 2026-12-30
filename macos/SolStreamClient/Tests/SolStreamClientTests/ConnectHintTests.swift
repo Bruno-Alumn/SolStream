@@ -22,6 +22,13 @@ final class ConnectHintTests: XCTestCase {
         }
     }
 
+    /// A PC answering at once is not "0 ms" away.
+    func testAnAnswerInUnderAMillisecond() {
+        XCTAssertEqual(ConnectWindow.latencyText(0.0004), "<1 ms")
+        XCTAssertEqual(ConnectWindow.latencyText(0.001), "1 ms")
+        XCTAssertEqual(ConnectWindow.latencyText(0.0149), "14 ms")
+    }
+
     /// The search is said to have found nothing only once it has had its time,
     /// and only to somebody who has not named a PC.
     func testTheSearchIsGivenItsTime() {

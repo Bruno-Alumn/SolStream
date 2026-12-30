@@ -106,12 +106,12 @@ final class AppPickerTests: XCTestCase {
         for _ in 0..<2 {
             picker.present(windows: [], apps: apps)
             XCTAssertEqual(picker.statusText,
-                           "Calculator is no longer open on the PC.\n0 windows open · 1 app")
+                           "Calculator is no longer open on the PC.\n1 app")
         }
         picker.showBusy("Opening…")
         picker.clearBusy()
         picker.present(windows: [], apps: apps)
-        XCTAssertEqual(picker.statusText, "0 windows open · 1 app")
+        XCTAssertEqual(picker.statusText, "1 app")
     }
 
     /// After a reconnect, a window's number may be another window's.
@@ -323,7 +323,7 @@ final class AppPickerTests: XCTestCase {
         picker.showFailure("Can't reach pc.", isConnection: true)
         picker.connectionIsBack()
         picker.present(windows: [], apps: [RemoteApp(name: "Notepad", path: "C:\\Notepad.lnk")])
-        XCTAssertEqual(picker.statusText, "0 windows open · 1 app")
+        XCTAssertEqual(picker.statusText, "1 app")
     }
 
     /// Why an open failed stays until somebody acts, reconnect or not.
