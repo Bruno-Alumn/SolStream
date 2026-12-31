@@ -82,6 +82,9 @@ final class AppListAnswersTests: XCTestCase {
         waitUntil("both are listed") { self.rows(in: list) == 2 }
         XCTAssertEqual(list.statusText, "1 window open · 1 app")
         XCTAssertEqual(spinners(in: list), 0)
+        waitUntil("the windows are asked for again") {
+            lock.withLock { asked.filter { $0 == "windows" }.count == 2 }
+        }
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         XCTAssertEqual(lock.withLock { asked }.filter { ["windows", "apps"].contains($0) }, ["windows", "apps", "windows"])
     }
@@ -114,6 +117,61 @@ final class AppListAnswersTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         XCTAssertEqual(lock.withLock { asked }, ["windows", "apps", "windows"])
         XCTAssertEqual(rows(in: list), 1)
+    }
+
+    /// A list another has taken the place of asks for nothing more, whatever
+    /// was still to be asked: only the new one does.
+    func testAListPutAwayAsksNoMore() throws {
+        let read = DispatchSemaphore(value: 0)
+        defer { read.signal() }
+        let lock = NSLock()
+        var asked: [String] = []
+        _ = try list { command in
+            lock.withLock { asked.append(command) }
+            if command == "apps" { read.wait(); read.signal(); return Self.apps }
+            return command == "windows" ? Self.windows : Self.refused
+        }
+        waitUntil("asked for its apps") { lock.withLock { asked.contains("apps") } }
+        agent.onWindowsChanged?()
+        app.showPicker(host: "::1", reusing: agent)
+        let list = try XCTUnwrap(app.picker)
+        read.signal()
+        waitUntil("both are listed") { self.rows(in: list) == 2 }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(lock.withLock { asked }.filter { ["windows", "apps"].contains($0) },
+                       ["windows", "apps", "windows", "apps"])
+    }
+
+    /// Nothing open and no apps given, with the PC being asked again already:
+    /// the list says it is asking, not nothing at all.
+    func testAskedAgainAtOnceIsStillAsking() throws {
+        let lock = NSLock()
+        let first = DispatchSemaphore(value: 0), second = DispatchSemaphore(value: 0)
+        var asked = [String: Int]()
+        let main = try list { command in
+            let count = lock.withLock { asked[command, default: 0] += 1; return asked[command]! }
+            if command == "apps" {
+                if count % 2 == 1 { first.wait(); return Self.refused }
+                return Self.apps
+            }
+            guard command == "windows" else { return Self.refused }
+            if count % 2 == 0 { second.wait() }
+            return #"{"type":"windows","windows":[]}"#
+        }
+        for adding in [false, true] {
+            if adding { app.showAddPicker(host: "::1", agent: agent) }
+            let list = adding ? try XCTUnwrap(app.addPicker) : main
+            let before = adding ? 2 : 0
+            waitUntil("asked for its apps") { lock.withLock { asked["apps"] == before + 1 } }
+            agent.onWindowsChanged?()
+            first.signal()
+            waitUntil("asked again") { lock.withLock { asked["windows"] == before + 2 } }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            XCTAssertTrue(words(in: list).contains("Asking the PC what it can run…"), "a blank card")
+            XCTAssertNil(list.failureShown)
+            second.signal()
+            waitUntil("the app is listed") { list.statusText == "1 app" }
+        }
     }
 
     /// What is open is listed without the apps, and said to be without them;

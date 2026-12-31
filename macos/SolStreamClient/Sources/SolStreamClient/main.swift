@@ -1394,13 +1394,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         /// The windows are on show, from this answer or one before it.
         var hasWindows = false
         let fill = ListFill { [weak self, weak agent, weak picker] includeApps, answered in
-            guard let agent else { return }
+            // A list put away, or one there is another in place of, asks no
+            // more: its connection is a stream's now, or that other list's.
+            guard let self, let agent, let picker, self.picker === picker else { return }
+            // Down, the PC is asked nothing: held until it is back, the
+            // question would come beside the one its greeting asks.
+            guard agent.isSessionUp else {
+                _ = answered(false)
+                return
+            }
             // An empty list is asked for again: it is what a failed request
             // gives, and reused, a launcher waiting on its app waited until
             // the next reconnect.
             let reuse = includeApps || cachedApps?.isEmpty == true ? nil : cachedApps
-            let show: ([RemoteWindow]?, [RemoteApp]?) -> Void = { windows, fresh in
+            let show: ([RemoteWindow]?, [RemoteApp]?) -> Void = { [weak self] windows, fresh in
                 DispatchQueue.main.async {
+                    guard let self, self.picker === picker else { return }
                     // A good list is not replaced by an empty one, which
                     // would list no apps until the next full fill. Kept
                     // first: what is asked next goes by it.
@@ -1408,23 +1417,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let asksAgain = answered(reuse == nil && fresh?.isEmpty == false)
                     // Dropped while it was asked: no answer, not "none". The
                     // reconnect's greeting asks again.
-                    guard let self, agent.isSessionUp else { return }
+                    guard agent.isSessionUp else { return }
                     guard let windows else {
                         Log.error("[app] \(host) gave no list of its windows")
                         // Over a list from before, nothing: that one stands.
                         // But an app waiting to open would wait on. Nothing
                         // either while the PC is being asked again, as it is
                         // after a reconnect.
-                        if !asksAgain, !hasWindows || picker?.isIncomplete == true
+                        if !asksAgain, !hasWindows || picker.isIncomplete
                             || self.pendingOpen != nil {
                             self.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
                                             + "and apps.", on: picker)
                         }
                         return
                     }
+                    // Nothing to show yet, and more on its way: still asking.
+                    if asksAgain, cachedApps == nil, windows.isEmpty { return }
                     let apps = cachedApps ?? []
                     hasWindows = true
-                    picker?.present(windows: windows, apps: apps, complete: cachedApps != nil)
+                    picker.present(windows: windows, apps: apps, complete: cachedApps != nil)
                     if cachedApps == nil, !asksAgain {
                         Log.error("[app] \(host) gave no list of its apps")
                         self.listFailed("\(self.pcLabel(host)) didn't send its list of apps.",
@@ -3980,9 +3991,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                         return
                     }
-                    hasWindows = true
                     let incomplete = asksApps && apps == nil && self.addPickerApps.isEmpty
-                    picker.present(windows: self.addable(windows), apps: self.addPickerApps,
+                    let addable = self.addable(windows)
+                    // Nothing to show yet, and more on its way: still asking.
+                    if asksAgain, incomplete, addable.isEmpty { return }
+                    hasWindows = true
+                    picker.present(windows: addable, apps: self.addPickerApps,
                                    complete: !incomplete)
                     if incomplete, !asksAgain {
                         Log.error("[app] \(host) gave no list of its apps")
