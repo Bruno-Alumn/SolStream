@@ -144,6 +144,39 @@ final class AudioCodecTests: XCTestCase {
         }
     }
 
+    /// Several lost in a row: quieter each time, and after five the decoder
+    /// has nothing more to give, for the silence to take over. The next real
+    /// packet starts the count again.
+    func testManyLostPacketsFadeAway() throws {
+        let packets = try Self.packets(Self.libopus128k10ms)
+        let decoder = OpusDecoder()
+        for packet in packets.prefix(5) { decoder.decode(packet) { _ in } }
+        var loud: [Double] = []
+        while decoder.conceal({ samples in
+            loud.append((samples.reduce(0.0) { $0 + Double($1) * Double($1) }).squareRoot())
+        }), loud.count < 20 {}
+        XCTAssertEqual(loud.count, 5)
+        XCTAssertEqual(loud, loud.sorted(by: >), "louder again")
+        XCTAssertTrue(decoder.decode(packets[5]) { _ in })
+        XCTAssertTrue(decoder.conceal { _ in })
+        // Longer packets now: what is carried on is as long as those.
+        XCTAssertTrue(decoder.decode(try Self.packets(Self.libopus64k20ms)[0]) { _ in })
+        XCTAssertTrue(decoder.conceal { XCTAssertEqual($0.count, 1920) })
+    }
+
+    /// A hole the device has played silence over already gets nothing more.
+    func testAHoleHeardAlreadyIsNotFilled() throws {
+        let decoder = OpusDecoder()
+        for packet in try Self.packets(Self.libopus128k10ms).prefix(3) {
+            decoder.decode(packet) { _ in }
+        }
+        let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+        AudioRenderer.fill(1920, of: ring, with: decoder)
+        XCTAssertEqual(ring.available, 0)
+        AudioRenderer.fill(1920, of: ring, with: nil)
+        XCTAssertEqual(ring.available, 0)
+    }
+
     func testWhatCannotBeDecodedIsRefused() {
         let decoder = OpusDecoder()
         var called = false

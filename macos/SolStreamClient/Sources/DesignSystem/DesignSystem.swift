@@ -60,6 +60,10 @@ public enum DS {
     /// `raised` while the mouse is down on it. The hairline's own value, but
     /// under words, so it stays as it is when Increase Contrast darkens lines.
     public static let pressed = dynamic(dark: hex(0x2A2D35), light: hex(0xE4E1DA))
+    /// The disc behind a row's × under the pointer, and held down: `edge` and
+    /// `textFaint` as they are without Increase Contrast, for the × on it.
+    public static let disc = dynamic(dark: hex(0x3A3E48), light: hex(0xCFCBC2))
+    public static let discPressed = dynamic(dark: hex(0x5A5F6B), light: hex(0x9A9EA6))
     /// Separators and resting borders. One pixel, never a box.
     public static let hairline = dynamic(dark: hex(0x2A2D35), light: hex(0xE4E1DA),
                                          darkContrast: hex(0x7C818D),

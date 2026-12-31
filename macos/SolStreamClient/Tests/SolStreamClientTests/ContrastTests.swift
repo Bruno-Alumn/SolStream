@@ -52,9 +52,13 @@ final class ContrastTests: XCTestCase {
         for name in [NSAppearance.Name.darkAqua, .aqua] {
             let appearance = try XCTUnwrap(NSAppearance(named: name))
             let words = try luminance(DS.text, appearance)
-            let held = try luminance(DS.pressed, appearance)
-            XCTAssertGreaterThanOrEqual((max(words, held) + 0.05) / (min(words, held) + 0.05), 7,
-                                        "a pressed button's words, \(name.rawValue)")
+            // Fills that words or a glyph lie on, as they show it without it.
+            for (fill, colour, least) in [("pressed", DS.pressed, 7.0), ("disc", DS.disc, 7),
+                                          ("discPressed", DS.discPressed, 5)] {
+                let held = try luminance(colour, appearance)
+                XCTAssertGreaterThanOrEqual((max(words, held) + 0.05) / (min(words, held) + 0.05),
+                                            least, "text on \(fill), \(name.rawValue)")
+            }
             for (ink, colour, least) in least {
                 for (ground, fill) in [("ground", DS.ground), ("surface", DS.surface)] {
                     let a = try luminance(colour, appearance), b = try luminance(fill, appearance)

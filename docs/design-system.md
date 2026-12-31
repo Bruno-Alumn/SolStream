@@ -20,6 +20,7 @@ Every token is a role, with a dark and a light value. Drawing code never knows w
 | `surface` | `#17191E` | `#FFFFFF` | cards, fields, list background |
 | `raised` | `#20232A` | `#EFEDE8` | hovered row, secondary button, chips |
 | `pressed` | `#2A2D35` | `#E4E1DA` | a secondary button or segment held down (Mac) |
+| `disc`, `discPressed` | `#3A3E48`, `#5A5F6B` | `#CFCBC2`, `#9A9EA6` | behind a row's × under the pointer, and held down (Mac) |
 | `hairline` | `#2A2D35` | `#E4E1DA` | separators, resting borders |
 | `edge` | `#3A3E48` | `#CFCBC2` | hovered borders, floating panels |
 | `text` | `#F2F2F4` | `#17181B` | primary text |

@@ -40,6 +40,11 @@ final class OpusDecoder {
     private var failures = 0
     /// The first byte of the last packet decoded, for `conceal`.
     private var lastTOC: UInt8?
+    /// How many have been concealed since.
+    private var concealed = 0
+    /// Past five in a row Opus stops carrying on the sound and makes noise of
+    /// its loudness instead, louder than the one before.
+    static let mostConcealed = 5
 
     init(sampleRate: Double = 48_000, channels: Int = 2) {
         self.sampleRate = sampleRate
@@ -79,6 +84,7 @@ final class OpusDecoder {
         packet.copyBytes(to: input.assumingMemoryBound(to: UInt8.self), count: packet.count)
         guard convert(converter, bytes: packet.count, body) else { return false }
         lastTOC = packet.first
+        concealed = 0
         return true
     }
 
@@ -89,10 +95,12 @@ final class OpusDecoder {
     /// with each one in a row, and by joining the next real packet to it.
     /// Silence in its place cut the sound off and on again: two clicks.
     ///
-    /// - Returns: false when there is nothing to carry on from, or the
-    ///   packets hold more than one frame, which the host's never do.
+    /// - Returns: false when there is nothing to carry on from, it
+    ///   has been for `mostConcealed` packets already, or the packets hold more than one frame, which the host's never do.
     func conceal(_ body: (UnsafeBufferPointer<Int16>) -> Void) -> Bool {
-        guard let converter, let lastTOC, lastTOC & 0x3 == 0 else { return false }
+        guard let converter, let lastTOC, lastTOC & 0x3 == 0,
+              concealed < Self.mostConcealed else { return false }
+        concealed += 1
         input.storeBytes(of: lastTOC, as: UInt8.self)
         return convert(converter, bytes: 1, body)
     }

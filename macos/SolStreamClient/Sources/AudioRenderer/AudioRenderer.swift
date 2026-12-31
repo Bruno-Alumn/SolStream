@@ -246,6 +246,7 @@ public final class AudioRenderer {
     @discardableResult
     public func playOpus(_ packet: Data) -> Bool {
         guard !packet.isEmpty, isRunningOrRetried() else { return false }
+        playsOpus = true
         return opus.decode(packet) { samples in
             let usable = samples.count - (samples.count % 2)
             guard usable > 0 else { return }
@@ -261,27 +262,26 @@ public final class AudioRenderer {
     /// last one that did, up to 60 ms in all. Without it the timeline closed
     /// up over the hole: the sound jumped, and the next underrun came sooner.
     /// Opus carries its sound on across the hole; PCM fades out and in again.
-    /// - Parameter opus: what the packets around the hole are.
     /// Receive thread only, as playAudio is.
-    public func fillGap(packets: Int, opus isOpus: Bool) {
+    public func fillGap(packets: Int) {
         guard packets > 0, lastPacketSamples > 0, isRunning,
               !rest.withLock({ $0.isResting }) else { return }
         let cap = Int(sampleRate) * Int(channelCount) * 60 / 1000
         let count = min(packets * lastPacketSamples, cap)
-        Self.fill(count, of: ringBuffer, with: isOpus ? opus : nil)
+        Self.fill(count, of: ringBuffer, with: playsOpus ? opus : nil)
     }
 
     /// `fillGap`, apart from the output so that it can be tested.
     static func fill(_ count: Int, of ring: AudioRingBuffer, with opus: OpusDecoder?) {
-        // Heard already, as the silence the device played: see `writeSilence`.
-        guard !ring.hasRunDry else { return }
         var left = count - count % 2
         while left > 0, let opus {
             var got = 0
+            var isLate = false
             guard opus.conceal({ samples in
                 got = min(samples.count, left)
-                ring.write(UnsafeBufferPointer(rebasing: samples[..<got]))
+                isLate = !ring.writeForLost(UnsafeBufferPointer(rebasing: samples[..<got]))
             }), got > 0 else { break }
+            guard !isLate else { return }
             left -= got
         }
         ring.writeSilence(left)
@@ -323,6 +323,8 @@ public final class AudioRenderer {
 
     /// Samples in the last packet played, for `fillGap`. Receive thread only.
     private var lastPacketSamples = 0
+    /// Whether that was Opus: a stream is one or the other throughout.
+    private var playsOpus = false
 
     /// Running, or -- after a start that failed -- started now, at most every
     /// two seconds. A failure was final for the session: every packet was
@@ -1011,10 +1013,12 @@ final class AudioRingBuffer {
         defer { os_unfair_lock_unlock(lock) }
         if priming, filled == 0 { return }
         // Faded into, from the last sample there is, and out of again by the
-        // next write: cut off and on, each end of the hole was a click.
+        // next write: cut off and on, each end of the hole was a click. With
+        // nothing left waiting that is the last one played, still behind it.
         let start = head
-        let left = filled > 0 ? Int(storage[(head + capacity - 2) % capacity]) : 0
-        let right = filled > 0 ? Int(storage[(head + capacity - 1) % capacity]) : 0
+        let follows = filled > 0 || sounding
+        let left = follows ? Int(storage[(head + capacity - 2) % capacity]) : 0
+        let right = follows ? Int(storage[(head + capacity - 1) % capacity]) : 0
         silence.withUnsafeBufferPointer { writeLocked($0, now: now) }
         let frames = min(trimStep, count, filled) / 2
         for frame in 0..<frames {
@@ -1027,11 +1031,14 @@ final class AudioRingBuffer {
     /// The last write was silence for a hole. Under `lock`.
     private var fadesInNext = false
 
-    /// Whether the device has run out and is waiting for the cushion again.
-    var hasRunDry: Bool {
+    /// Sound made up for what was lost, on the same terms as `writeSilence`.
+    /// - Returns: false when the hole has been heard already.
+    func writeForLost(_ samples: UnsafeBufferPointer<Int16>) -> Bool {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
-        return priming && filled == 0
+        if priming, filled == 0 { return false }
+        writeLocked(samples, now: mach_absolute_time())
+        return true
     }
 
     /// `now` is mach time; the tests' to give.
@@ -1276,12 +1283,17 @@ final class AudioRingBuffer {
             }
             tail = (tail + take) % capacity
             filled -= take
-            lastPlayed = now
             sounding = true
+            // Not after a pause: that is another sound, whose first instant is
+            // its own. Opus leaves a trace after a sound that stops short,
+            // which looks like one broken off.
             if brokeOff {
                 brokeOff = false
-                fadeInLeft = trimStep / 2
+                if now > lastPlayed, now - lastPlayed < Self.idleFlushTicks {
+                    fadeInLeft = trimStep / 2
+                }
             }
+            lastPlayed = now
             leastWaiting = min(leastWaiting, filled)
             playedSinceLook += take
             if playedSinceLook >= settleSamples {

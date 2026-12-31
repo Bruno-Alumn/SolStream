@@ -175,15 +175,63 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertEqual(read(480, from: ring), Array(sharp.prefix(480)))
     }
 
+    /// Opus leaves a faint trace of a sound that stops short, which looks
+    /// like one broken off. What comes after a pause is another sound.
+    func testASoundAfterAPauseIsNotFadedIn() {
+        for (pause, fades) in [(20, true), (400, false)] {
+            let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+            let tick = AudioRingBuffer.idleFlushTicks / 100   // a millisecond
+            func read(_ count: Int, at now: UInt64) -> [Int16] {
+                var out = [Int16](repeating: 0, count: count)
+                out.withUnsafeMutableBufferPointer {
+                    ring.read(into: $0.baseAddress!, count: count, now: now)
+                }
+                return out
+            }
+            write(tone(frames: 48 * 30, from: 0) + [Int16](repeating: 40, count: 960), to: ring)
+            var now: UInt64 = 1_000 * tick
+            while ring.available > 0 { _ = read(960, at: now); now += 10 * tick }
+            _ = read(960, at: now)
+            now += UInt64(pause) * tick
+            let sharp = [Int16](repeating: 9000, count: 96 * 30)
+            sharp.withUnsafeBufferPointer { ring.write($0, now: now) }
+            XCTAssertEqual(read(480, at: now)[0] < 9000, fades, "after \(pause) ms")
+        }
+    }
+
+    /// Started over, nothing of the sound before shapes the next one.
+    func testStartingOverForgetsTheFades() {
+        let sharp = [Int16](repeating: 9000, count: 96 * 30)
+        for state in ["fading out", "broken off", "filled in", "playing"] {
+            let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+            write(tone(frames: 48 * 30 + 27, from: 0), to: ring)
+            switch state {
+            case "fading out": _ = read(ring.available + 20, from: ring)
+            case "broken off": _ = read(ring.available + 960, from: ring)
+            case "filled in": ring.writeSilence(480)
+            default: _ = read(480, from: ring)
+            }
+            ring.startOver()
+            XCTAssertEqual(read(96, from: ring), [Int16](repeating: 0, count: 96), state)
+            write(sharp, to: ring)
+            XCTAssertEqual(read(480, from: ring), Array(sharp.prefix(480)), state)
+        }
+    }
+
     /// A lost packet of lossless sound, filled with silence: faded into and
     /// out of again.
     func testSilenceForLostSoundDoesNotClick() {
         for cut in stride(from: 0, to: 110, by: 9) {
             let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
             write(tone(frames: 1440 + cut, from: 0), to: ring)
+            var heard: [Int16] = []
+            // Every other time with all of it played, and no more asked for.
+            if cut % 2 == 0 {
+                heard = read(480, from: ring)
+                heard += read(ring.available, from: ring)
+            }
             AudioRenderer.fill(480, of: ring, with: nil)
             write(tone(frames: 480, from: 1680 + cut), to: ring)
-            var heard: [Int16] = []
             while ring.available > 0 { heard += read(480, from: ring) }
             XCTAssertGreaterThan(heard.prefix(960).max() ?? 0, 7000, "nothing was played")
             XCTAssertEqual(heard[2 * (1440 + cut + 120)], 0, "the hole is silent")

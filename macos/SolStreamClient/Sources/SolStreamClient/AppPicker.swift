@@ -1509,14 +1509,14 @@ final class QuitButton: NSButton {
         needsDisplay = true
     }
 
-    /// Under the pointer: `edge`, which still shows on a `raised` row in the
+    /// Under the pointer: `disc`, which still shows on a `raised` row in the
     /// dark. On the selected row `surface`, a lighter chip on the tint rather
     /// than a grey blob on blue. Pressed goes one step stronger.
     private var disc: NSColor? {
         switch (onSelectedRow, pressed, hovering) {
         case (_, false, false): return nil
-        case (false, false, true): return DS.edge
-        case (false, true, _): return DS.textFaint
+        case (false, false, true): return DS.disc
+        case (false, true, _): return DS.discPressed
         case (true, false, true): return DS.surface
         case (true, true, _): return DS.accentTintInk.withAlphaComponent(0.25)
         }
