@@ -109,6 +109,41 @@ final class AudioCodecTests: XCTestCase {
         XCTAssertEqual(frames[1...2], [480, 480])
     }
 
+    /// A lost packet is carried on over, not left as a hole: as loud as the
+    /// sound around it, and with no jump where the sound goes on.
+    func testALostPacketIsCarriedOnOver() throws {
+        for (packets, length) in [(try Self.packets(Self.libopus128k10ms), 960),
+                                  (try Self.packets(Self.libopus64k20ms), 1920)] {
+            let decoder = OpusDecoder()
+            let ring = AudioRingBuffer(targetMilliseconds: 400, ceilingMilliseconds: 450,
+                                       prefillMilliseconds: 0)
+            XCTAssertFalse(decoder.conceal { _ in XCTFail("nothing to carry on from") })
+            let lost = packets.count / 2
+            var hole = 0
+            for (index, packet) in packets.enumerated() {
+                if index == lost {
+                    hole = ring.available
+                    AudioRenderer.fill(length, of: ring, with: decoder)
+                    XCTAssertEqual(ring.available, hole + length, "the sound after it moved")
+                } else {
+                    XCTAssertTrue(decoder.decode(packet) { ring.write($0) })
+                }
+            }
+            var heard = [Int16](repeating: 0, count: ring.available)
+            heard.withUnsafeMutableBufferPointer { ring.read(into: $0.baseAddress!, count: $0.count) }
+            let steepest = { (samples: ArraySlice<Int16>) in
+                (samples.startIndex + 2..<samples.endIndex)
+                    .map { abs(Int(samples[$0]) - Int(samples[$0 - 2])) }.max() ?? 0
+            }
+            let before = steepest(heard[960..<hole])
+            XCTAssertLessThan(steepest(heard[960...]), before * 3 / 2)
+            let loud = { (samples: ArraySlice<Int16>) in
+                (samples.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(samples.count)).squareRoot()
+            }
+            XCTAssertGreaterThan(loud(heard[hole..<(hole + length)]), loud(heard[960..<hole]) * 0.6)
+        }
+    }
+
     func testWhatCannotBeDecodedIsRefused() {
         let decoder = OpusDecoder()
         var called = false

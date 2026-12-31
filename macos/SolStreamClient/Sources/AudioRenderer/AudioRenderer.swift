@@ -257,16 +257,34 @@ public final class AudioRenderer {
         }
     }
 
-    /// Silence in place of `packets` that never came, each as long as the
+    /// Something in place of `packets` that never came, each as long as the
     /// last one that did, up to 60 ms in all. Without it the timeline closed
     /// up over the hole: the sound jumped, and the next underrun came sooner.
+    /// Opus carries its sound on across the hole; PCM fades out and in again.
+    /// - Parameter opus: what the packets around the hole are.
     /// Receive thread only, as playAudio is.
-    public func fillGap(packets: Int) {
+    public func fillGap(packets: Int, opus isOpus: Bool) {
         guard packets > 0, lastPacketSamples > 0, isRunning,
               !rest.withLock({ $0.isResting }) else { return }
         let cap = Int(sampleRate) * Int(channelCount) * 60 / 1000
         let count = min(packets * lastPacketSamples, cap)
-        ringBuffer.writeSilence(count - count % 2)
+        Self.fill(count, of: ringBuffer, with: isOpus ? opus : nil)
+    }
+
+    /// `fillGap`, apart from the output so that it can be tested.
+    static func fill(_ count: Int, of ring: AudioRingBuffer, with opus: OpusDecoder?) {
+        // Heard already, as the silence the device played: see `writeSilence`.
+        guard !ring.hasRunDry else { return }
+        var left = count - count % 2
+        while left > 0, let opus {
+            var got = 0
+            guard opus.conceal({ samples in
+                got = min(samples.count, left)
+                ring.write(UnsafeBufferPointer(rebasing: samples[..<got]))
+            }), got > 0 else { break }
+            left -= got
+        }
+        ring.writeSilence(left)
     }
 
     /// When packets started arriving with nothing asked for, in uptime
@@ -992,7 +1010,28 @@ final class AudioRingBuffer {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         if priming, filled == 0 { return }
+        // Faded into, from the last sample there is, and out of again by the
+        // next write: cut off and on, each end of the hole was a click.
+        let start = head
+        let left = filled > 0 ? Int(storage[(head + capacity - 2) % capacity]) : 0
+        let right = filled > 0 ? Int(storage[(head + capacity - 1) % capacity]) : 0
         silence.withUnsafeBufferPointer { writeLocked($0, now: now) }
+        let frames = min(trimStep, count, filled) / 2
+        for frame in 0..<frames {
+            storage[(start + frame * 2) % capacity] = Int16(left * (frames - frame - 1) / frames)
+            storage[(start + frame * 2 + 1) % capacity] = Int16(right * (frames - frame - 1) / frames)
+        }
+        fadesInNext = true
+    }
+
+    /// The last write was silence for a hole. Under `lock`.
+    private var fadesInNext = false
+
+    /// Whether the device has run out and is waiting for the cushion again.
+    var hasRunDry: Bool {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return priming && filled == 0
     }
 
     /// `now` is mach time; the tests' to give.
@@ -1021,6 +1060,7 @@ final class AudioRingBuffer {
         }
 
         let packet = source.advanced(by: offset)
+        let start = head
         // Running low while it plays: one frame more than arrived, until the
         // cushion is back. See `refilling`.
         if priming || filled >= prefill {
@@ -1042,6 +1082,16 @@ final class AudioRingBuffer {
             framesAdded &+= 1
         } else {
             append(packet, count: count)
+        }
+        if fadesInNext {
+            fadesInNext = false
+            let frames = min(trimStep, count) / 2
+            for frame in 0..<frames {
+                for channel in 0..<2 {
+                    let at = (start + frame * 2 + channel) % capacity
+                    storage[at] = Int16(Int(storage[at]) * (frame + 1) / frames)
+                }
+            }
         }
 
         // Correct drift continuously rather than only at saturation, and
@@ -1092,6 +1142,11 @@ final class AudioRingBuffer {
         playedSinceLook = 0
         lastPlayed = 0
         lastAsked = 0
+        fadesInNext = false
+        sounding = false
+        brokeOff = false
+        fadeInLeft = 0
+        fadeOutLeft = 0
         startingOver = afterRest
         os_unfair_lock_unlock(lock)
     }
@@ -1126,6 +1181,59 @@ final class AudioRingBuffer {
         return best
     }
 
+    // Joining up a sound that breaks off as the ring runs dry, and goes on
+    // once the cushion is back: over 2 ms each way, where a cut to silence
+    // and back was a click each time. All under `lock`.
+
+    /// Something has been read out since the ring last ran dry.
+    private var sounding = false
+    /// It ran dry in the middle of a sound, not after one that had ended.
+    private var brokeOff = false
+    /// Frames left of the fade in, and of the one out from `fadeOutFrom`.
+    private var fadeInLeft = 0
+    private var fadeOutLeft = 0
+    private var fadeOutFrom: (left: Int, right: Int) = (0, 0)
+
+    /// The ring has run dry: fade out from the last frame read, which is
+    /// still there behind `tail`. Call with the lock held.
+    private func breakOff() {
+        guard sounding, channels == 2 else { return }
+        sounding = false
+        fadeOutFrom = (Int(storage[(tail + capacity - 2) % capacity]),
+                       Int(storage[(tail + capacity - 1) % capacity]))
+        fadeOutLeft = trimStep / 2
+        brokeOff = false
+        for back in 1...trimStep
+        where abs(Int(storage[(tail + capacity - back) % capacity])) > Int(AudioRenderer.silence) {
+            brokeOff = true
+            break
+        }
+    }
+
+    /// Apply the fades to what goes to the device: `take` samples of sound
+    /// and silence after them. Call with the lock held.
+    private func fade(_ out: UnsafeMutablePointer<Int16>, take: Int, count: Int) {
+        guard fadeInLeft > 0 || fadeOutLeft > 0, channels == 2 else { return }
+        let length = trimStep / 2
+        var at = 0
+        while at + 1 < take, fadeInLeft > 0 {
+            for side in at...(at + 1) {
+                out[side] = Int16(Int(out[side]) * (length - fadeInLeft + 1) / length)
+            }
+            fadeInLeft -= 1
+            at += 2
+        }
+        // From where the sound ended, if it ended just now; under the start
+        // of the next one, if that came back before the fade was over.
+        at = sounding ? 0 : take
+        while at + 1 < count, fadeOutLeft > 0 {
+            fadeOutLeft -= 1
+            out[at] = Int16(clamping: Int(out[at]) + fadeOutFrom.left * fadeOutLeft / length)
+            out[at + 1] = Int16(clamping: Int(out[at + 1]) + fadeOutFrom.right * fadeOutLeft / length)
+            at += 2
+        }
+    }
+
     /// How much has to have arrived before playback starts, for a device that
     /// asks for `read` at a time.
     static func primedAt(prefill: Int, read: Int, ceiling: Int) -> Int {
@@ -1158,7 +1266,8 @@ final class AudioRingBuffer {
             priming = false
         }
         let take = priming ? 0 : min(count, filled)
-        if !priming && take < count { priming = true }   // underrun: re-cushion
+        let ranDry = !priming && take < count
+        if ranDry { priming = true }   // underrun: re-cushion
         if take > 0 {
             let first = min(take, capacity - tail)
             destination.update(from: storage.advanced(by: tail), count: first)
@@ -1168,6 +1277,11 @@ final class AudioRingBuffer {
             tail = (tail + take) % capacity
             filled -= take
             lastPlayed = now
+            sounding = true
+            if brokeOff {
+                brokeOff = false
+                fadeInLeft = trimStep / 2
+            }
             leastWaiting = min(leastWaiting, filled)
             playedSinceLook += take
             if playedSinceLook >= settleSamples {
@@ -1177,11 +1291,12 @@ final class AudioRingBuffer {
                 playedSinceLook = 0
             }
         }
-        os_unfair_lock_unlock(lock)
-
         if take < count {
             destination.advanced(by: take).update(repeating: 0, count: count - take)
         }
+        if ranDry { breakOff() }
+        fade(destination, take: take, count: count)
+        os_unfair_lock_unlock(lock)
     }
 
     /// Drop the oldest audio, always in whole frames so the L,R interleave keeps

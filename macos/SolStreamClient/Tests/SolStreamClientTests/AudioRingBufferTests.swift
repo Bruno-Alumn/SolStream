@@ -123,9 +123,73 @@ final class AudioRingBufferTests: XCTestCase {
     func testUnderrunPadsWithSilence() {
         let ring = AudioRingBuffer(prefillMilliseconds: 0)
         write(stereo(frames: 2), to: ring)
-        let out = read(10, from: ring)
+        let out = read(400, from: ring)
         XCTAssertEqual(Array(out.prefix(4)), stereo(frames: 2))
-        XCTAssertEqual(Array(out.dropFirst(4)), [Int16](repeating: 0, count: 6))
+        // Past the 2 ms the end is faded over.
+        XCTAssertEqual(Array(out.dropFirst(4 + 192)), [Int16](repeating: 0, count: 204))
+        XCTAssertEqual(read(400, from: ring), [Int16](repeating: 0, count: 400), "faded twice")
+    }
+
+    /// The largest change from one sample to the next, on either side.
+    private func worstStep(_ samples: [Int16]) -> Int {
+        (2..<samples.count).map { abs(Int(samples[$0]) - Int(samples[$0 - 2])) }.max() ?? 0
+    }
+
+    /// 440 Hz, whose own steepest step is 461, from `frame` on.
+    private func tone(frames: Int, from frame: Int) -> [Int16] {
+        (frame..<(frame + frames)).flatMap { at -> [Int16] in
+            let value = Int16(8000 * sin(2 * Double.pi * 440 * Double(at) / 48000))
+            return [value, -value]
+        }
+    }
+
+    /// Run dry in the middle of a tone, at any point in it and however much
+    /// the device asks for at a time, and then go on: no jump at either end.
+    func testRunningDryDoesNotClick() {
+        for read in [128, 480, 1024] {
+            for cut in stride(from: 0, to: 110, by: 9) {
+                let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+                let first = 48 * 30 + cut
+                write(tone(frames: first, from: 0), to: ring)
+                var heard: [Int16] = []
+                while ring.available > 0 { heard += self.read(read, from: ring) }
+                for _ in 0..<4 { heard += self.read(read, from: ring) }
+                XCTAssertEqual(heard.suffix(2), [0, 0])
+                write(tone(frames: 48 * 30, from: first + 700), to: ring)
+                for _ in 0..<3 { heard += self.read(read, from: ring) }
+                XCTAssertLessThan(worstStep(heard), 700, "reads of \(read), cut at \(cut)")
+                XCTAssertGreaterThan(heard.suffix(480).max() ?? 0, 7000, "never came back")
+            }
+        }
+    }
+
+    /// A sound that ended is no sound broken off: the next begins as sharply
+    /// as it was made.
+    func testASoundAfterSilenceIsNotFadedIn() {
+        let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+        write(tone(frames: 48 * 30, from: 0) + [Int16](repeating: 0, count: 1920), to: ring)
+        while ring.available > 0 { _ = read(480, from: ring) }
+        _ = read(480, from: ring)
+        let sharp = [Int16](repeating: 9000, count: 96 * 30)
+        write(sharp, to: ring)
+        XCTAssertEqual(read(480, from: ring), Array(sharp.prefix(480)))
+    }
+
+    /// A lost packet of lossless sound, filled with silence: faded into and
+    /// out of again.
+    func testSilenceForLostSoundDoesNotClick() {
+        for cut in stride(from: 0, to: 110, by: 9) {
+            let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+            write(tone(frames: 1440 + cut, from: 0), to: ring)
+            AudioRenderer.fill(480, of: ring, with: nil)
+            write(tone(frames: 480, from: 1680 + cut), to: ring)
+            var heard: [Int16] = []
+            while ring.available > 0 { heard += read(480, from: ring) }
+            XCTAssertGreaterThan(heard.prefix(960).max() ?? 0, 7000, "nothing was played")
+            XCTAssertEqual(heard[2 * (1440 + cut + 120)], 0, "the hole is silent")
+            XCTAssertGreaterThan(heard[(2 * (1440 + cut + 340))...].max() ?? 0, 7000)
+            XCTAssertLessThan(worstStep(heard), 700, "cut at \(cut)")
+        }
     }
 
     /// The ratchet this replaced: on overrun the old buffer refused the incoming
@@ -210,7 +274,8 @@ final class AudioRingBufferTests: XCTestCase {
         XCTAssertEqual(out, stereo(frames: fiveMs), "the cushion did not start playing in order")
 
         // Drain it, run dry, and the next packet has to wait for a cushion again.
-        _ = read(ring.available + 2, from: ring)
+        // Past the 2 ms its end is faded over.
+        _ = read(ring.available + 194, from: ring)
         write(stereo(frames: fiveMs), to: ring)
         XCTAssertEqual(read(2, from: ring), [0, 0], "did not re-prime after the underrun")
     }
@@ -250,8 +315,9 @@ final class AudioRingBufferTests: XCTestCase {
             now += 1
         }
         XCTAssertEqual(Array(heard[..<click.count]), click)
-        XCTAssertEqual(Array(heard[click.count...]),
-                       [Int16](repeating: 0, count: heard.count - click.count))
+        // It stops at full strength, so its end is faded over 2 ms.
+        XCTAssertEqual(Array(heard[(click.count + 192)...]),
+                       [Int16](repeating: 0, count: heard.count - click.count - 192))
         XCTAssertEqual(ring.available, 0)
 
         // And the next sound waits for its cushion like any other, however

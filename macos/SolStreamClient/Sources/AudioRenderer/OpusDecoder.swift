@@ -38,6 +38,8 @@ final class OpusDecoder {
 
     private let output: UnsafeMutablePointer<Int16>
     private var failures = 0
+    /// The first byte of the last packet decoded, for `conceal`.
+    private var lastTOC: UInt8?
 
     init(sampleRate: Double = 48_000, channels: Int = 2) {
         self.sampleRate = sampleRate
@@ -75,7 +77,30 @@ final class OpusDecoder {
         guard let converter else { return false }
 
         packet.copyBytes(to: input.assumingMemoryBound(to: UInt8.self), count: packet.count)
-        inputBytes = UInt32(packet.count)
+        guard convert(converter, bytes: packet.count, body) else { return false }
+        lastTOC = packet.first
+        return true
+    }
+
+    /// What the last packet would have gone on as, for one that never came.
+    ///
+    /// A packet of its first byte alone says "a frame, and nothing in it",
+    /// which Opus answers by carrying on the sound it was playing, quieter
+    /// with each one in a row, and by joining the next real packet to it.
+    /// Silence in its place cut the sound off and on again: two clicks.
+    ///
+    /// - Returns: false when there is nothing to carry on from, or the
+    ///   packets hold more than one frame, which the host's never do.
+    func conceal(_ body: (UnsafeBufferPointer<Int16>) -> Void) -> Bool {
+        guard let converter, let lastTOC, lastTOC & 0x3 == 0 else { return false }
+        input.storeBytes(of: lastTOC, as: UInt8.self)
+        return convert(converter, bytes: 1, body)
+    }
+
+    /// Decode the `bytes` in `input`.
+    private func convert(_ converter: AudioConverterRef, bytes: Int,
+                         _ body: (UnsafeBufferPointer<Int16>) -> Void) -> Bool {
+        inputBytes = UInt32(bytes)
         inputTaken = false
 
         var produced = UInt32(Self.maxFrames)
@@ -90,7 +115,7 @@ final class OpusDecoder {
         // `drained` is this file's own way of saying "that was the only packet",
         // which is how a one-packet-at-a-time decode is meant to end.
         guard status == noErr || status == drained else {
-            fail("AudioConverter refused a \(frames)-frame packet: \(status)")
+            fail("AudioConverter refused a \(convertedFrames)-frame packet: \(status)")
             return false
         }
         if produced > 0 {
@@ -130,6 +155,7 @@ final class OpusDecoder {
     private func rebuild(frames: Int) -> Bool {
         if let converter { AudioConverterDispose(converter) }
         converter = nil
+        lastTOC = nil
         var opus = AudioStreamBasicDescription(
             mSampleRate: sampleRate, mFormatID: kAudioFormatOpus, mFormatFlags: 0,
             mBytesPerPacket: 0, mFramesPerPacket: UInt32(frames), mBytesPerFrame: 0,

@@ -341,7 +341,8 @@ final class StreamSession {
             // AudioSequencer. The receive thread is its only user.
             switch self.audioSequencer.admit(packet.sequence) {
             case .drop: return
-            case .play(let missing): renderer.fillGap(packets: missing)
+            case .play(let missing): renderer.fillGap(packets: missing,
+                                                                       opus: packet.format == .opus)
             }
             // By the packet's own format, never by what was asked for: a host
             // that predates Opus sends PCM whatever it is asked.
