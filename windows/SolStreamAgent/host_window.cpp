@@ -23,6 +23,7 @@
 #include "banner_advice.h"
 #include "window_keys.h"
 #include "window_accessible.h"
+#include "window_fit.h"
 #include "crash_report.h"
 
 #include "media/log.h"
@@ -223,7 +224,8 @@ std::wstring g_notice_detail;
 /// what the summary says is left to do. `g_driver_ours` is the same question
 /// for the uninstall window, which only promises to remove a driver SolStream
 /// put there. `g_display_result` is the elevated half's answer, "ready
-/// <note>", "ready-restart <note>" or "failed <why>", empty when it was not
+/// <note>", "ready-restart <note>", "ready-hdr <note>" (WithHdrLeftOn) or
+/// "failed <why>", empty when it was not
 /// asked to do anything -- setup's tick box's, or the host window's Set up's.
 DriverState g_driver_state = DriverState::Missing;
 bool g_can_install_driver = true;
@@ -256,6 +258,24 @@ void ReadDriverLeft() {
         g_driver_state == DriverState::Off || g_driver_state == DriverState::Failing
             ? OwnDriverState() : DriverState::Missing;
     g_stopped_ours = own == DriverState::Off || own == DriverState::Failing;
+}
+
+/// `display`, a set-up's answer, as "ready-hdr" when the display it calls ready
+/// still has HDR on: Windows can refuse to turn it off, the window said "ready"
+/// over it, and the Mac got a picture gone dark. Looked at a few times, since a
+/// change takes Windows a moment. Not for the window's own thread.
+std::string WithHdrLeftOn(const std::string& display) {
+    if (DisplayEndOf(display) != DisplayEnd::Ready) {
+        return display;
+    }
+    for (int attempt = 0; VirtualDisplayHdrIsOn(); ++attempt) {
+        if (attempt == 5) {
+            media::Log("[window] HDR is still on on the virtual display");
+            return HdrLeftOn(display);
+        }
+        Sleep(500);
+    }
+    return display;
 }
 
 /// What was ticked when Install was pressed, for the summary afterwards.
@@ -363,7 +383,11 @@ void UnnameTokenEdit() {
 }
 HFONT g_edit_font = nullptr;
 Palette g_palette = DarkPalette();
+/// What the window's content is drawn at: the screen's scale, or less where
+/// the window would not fit the screen (FittedDpi).
 float g_dpi = 96.0f;
+/// The screen's own scale, which the title bar and borders keep.
+UINT g_screen_dpi = 96;
 
 // ── Direct2D ─────────────────────────────────────────────────────────────────
 
@@ -1320,6 +1344,24 @@ void DrawLockup(float left, float top, float right) {
            D2D1::RectF(left, top, right, top + kLockupH));
 }
 
+void SetEditFont();
+void AccentCaret();
+
+/// Draw the content at `dpi` from the next paint on.
+void DrawAt(HWND window, float dpi) {
+    g_dpi = dpi;
+    if (g_target) {
+        g_target->SetDpi(g_dpi, g_dpi);
+    }
+    SetEditFont();
+    // The field rebuilds its caret with its font: the accent one again, not
+    // the default black.
+    if (g_token_edit && GetFocus() == g_token_edit) {
+        AccentCaret();
+    }
+    InvalidateRect(window, nullptr, FALSE);
+}
+
 /// Make the window exactly as tall as what was just laid out.
 ///
 /// There is no designed height any more. The design used to fix the window at
@@ -1339,26 +1381,39 @@ void FitToContent(HWND window, float content_bottom, bool shrink) {
     if (!g_target) {
         return;
     }
-    const float wanted = std::ceil(content_bottom + space::kXl);
     const float have = g_target->GetSize().height;
-    if (wanted <= have + 1.0f && (!shrink || wanted >= have - 1.0f)) {
+    const float content = std::ceil(content_bottom + space::kXl);
+    const float wanted = shrink ? content : (std::max)(content, have);
+    // The title bar and borders, which stay at the screen's scale.
+    RECT frame{};
+    AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME, FALSE, 0,
+                             g_screen_dpi);
+    MONITORINFO info{sizeof(info)};
+    const bool placed =
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info) != 0;
+    const int room = placed ? (int) (info.rcWork.bottom - info.rcWork.top)
+                                  - (int) (frame.bottom - frame.top)
+                            : 0;
+    // Smaller, rather than its last lines off the screen.
+    const int fitted = FittedDpi((int) g_screen_dpi, wanted, room);
+    const bool refit = ShouldRefit((int) g_dpi, fitted) && (shrink || fitted < (int) g_dpi);
+    if (!refit && wanted <= have + 1.0f && wanted >= have - 1.0f) {
         return;
     }
-    const UINT dpi = (UINT) g_dpi;
-    RECT frame{0, 0, MulDiv((int) metric::kWindowW, dpi, 96),
-               MulDiv((int) wanted, dpi, 96)};
-    AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME, FALSE, 0, dpi);
-    const int width = frame.right - frame.left;
-    const int height = frame.bottom - frame.top;
+    if (refit) {
+        media::Log("[window] drawing at %d dpi on a %u dpi screen", fitted, g_screen_dpi);
+        DrawAt(window, (float) fitted);
+    }
+    const int width = frame.right - frame.left
+                    + (int) std::lround(metric::kWindowW * g_dpi / 96.0f);
+    const int height = frame.bottom - frame.top + (int) std::lround(wanted * g_dpi / 96.0f);
     // Growing downwards only, a window low on a small screen at 150% put the
     // token and its Copy button below the edge, where nobody could reach
     // them: it cannot be resized or scrolled. Moved up as far as it needs,
     // and no further than the top of the work area.
     RECT at{};
     GetWindowRect(window, &at);
-    MONITORINFO info{sizeof(info)};
-    if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info)
-        && at.top + height > info.rcWork.bottom) {
+    if (placed && at.top + height > info.rcWork.bottom) {
         const LONG top = (std::max)(info.rcWork.top, info.rcWork.bottom - height);
         SetWindowPos(window, nullptr, at.left, top, width, height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1652,10 +1707,14 @@ float DrawSetupSummary(float pad, float top, float right) {
         // Said by the elevated half in so many words, not guessed from what
         // its notes happen to contain. Restart-needed is not called ready:
         // until the restart the display may not have started at all.
-        const bool restart = result.rfind("ready-restart", 0) == 0;
-        display.mark = restart ? Mark::NeedsYou : Mark::Live;
-        display.title = restart ? L"Restart this PC to finish" : L"Virtual display ready";
-        display.detail = restart
+        const DisplayEnd end = DisplayEndOf(result);
+        const bool restart = end == DisplayEnd::Restart;
+        const bool hdr = end == DisplayEnd::HdrOn;
+        display.mark = restart || hdr ? Mark::NeedsYou : Mark::Live;
+        display.title = restart ? L"Restart this PC to finish"
+                      : hdr     ? L"Turn HDR off on the virtual display"
+                                : L"Virtual display ready";
+        display.detail = hdr ? std::wstring(kHdrLeftOnText) : restart
             ? L"Windows finishes installing the virtual display when this PC restarts. "
               L"If SolStream still streams your main display after that, choose Set up."
             : L"Your Mac gets a screen of its own on this PC, so nothing on your monitor "
@@ -2722,7 +2781,8 @@ void StartInstallJob(HWND window) {
             }
         }
         if (!display.empty()) {
-            PostOwned(window, WM_SOLSTREAM_JOB_DISPLAY, 0, new std::string(display));
+            PostOwned(window, WM_SOLSTREAM_JOB_DISPLAY, 0,
+                      new std::string(WithHdrLeftOn(display)));
         }
         // On success `error` is InstallSelf's warning, or empty; the summary
         // says the rest.
@@ -2823,6 +2883,7 @@ void StartDisplayJob(HWND window) {
                 error, [] { return !StreamingNow(); }, &settings_refused);
             if (configured && !settings_refused) {
                 display = DisplayDriverResult(true, false, false, note, error);
+                media::Log("[window] set the display up here: %s", note.c_str());
             } else {
                 // What is left needs the rights after all: the driver's
                 // settings file wanted writing -- a mode list without the
@@ -2868,12 +2929,15 @@ void StartDisplayJob(HWND window) {
         if (display.empty()) {
             display = "failed " + (error.empty() ? std::string("The setup did not run.") : error);
         }
-        const bool restart = display.rfind("ready-restart", 0) == 0;
+        display = WithHdrLeftOn(display);
+        const DisplayEnd end = DisplayEndOf(display);
         // Ahead of the answer, from the same thread, so it has arrived by the
         // time the answer's headline is chosen from it.
         PostOwned(window, WM_SOLSTREAM_JOB_DISPLAY, 0, new std::string(display));
         PostDone(window, ok,
-                 ok ? (restart ? L"Windows finishes installing it when this PC restarts. "
+                 ok ? (end == DisplayEnd::HdrOn ? std::wstring(kHdrLeftOnText)
+                       : end == DisplayEnd::Restart
+                               ? L"Windows finishes installing it when this PC restarts. "
                                  L"If SolStream still streams your main display after "
                                  L"that, choose Set up."
                                : L"Your Mac gets a screen of its own from the next time it "
@@ -3532,9 +3596,20 @@ void ShowFromTray(HWND window) {
     if (GetWindowPlacement(window, &placement)) {
         RECT on_screen = placement.rcNormalPosition;
         OffsetRect(&on_screen, primary.left, primary.top);
+        // Nor on the virtual display, which no one at this PC can see: Windows
+        // puts windows there when a monitor is switched off, and Win+Shift+Arrow
+        // does. Unless it is the main one -- then there is no other to go to.
+        HMONITOR there = MonitorFromRect(&on_screen, MONITOR_DEFAULTTONULL);
+        HMONITOR to = MonitorFromRect(&on_screen, MONITOR_DEFAULTTONEAREST);
+        MONITORINFOEXW on{};
+        on.cbSize = sizeof(on);
+        if (there && GetMonitorInfoW(there, &on) && !(on.dwFlags & MONITORINFOF_PRIMARY)
+            && VirtualDisplayDevice() == on.szDevice) {
+            there = nullptr;
+            to = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        }
         MONITORINFO info{sizeof(info)};
-        if (!MonitorFromRect(&on_screen, MONITOR_DEFAULTTONULL)
-            && GetMonitorInfoW(MonitorFromRect(&on_screen, MONITOR_DEFAULTTONEAREST), &info)) {
+        if (!there && GetMonitorInfoW(to, &info)) {
             const LONG width = on_screen.right - on_screen.left;
             const LONG height = on_screen.bottom - on_screen.top;
             const RECT& work = info.rcWork;
@@ -3760,7 +3835,8 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     }
     switch (message) {
         case WM_CREATE: {
-            g_dpi = (float) GetDpiForWindow(window);
+            g_screen_dpi = GetDpiForWindow(window);
+            g_dpi = (float) g_screen_dpi;
             g_buttons.clear();
             g_buttons.push_back({kIdBannerFix, L"", ButtonKind::Primary, false, {}, false});
             g_buttons.push_back({kIdCopyToken, L"Copy", ButtonKind::Secondary, false, {}, false});
@@ -3877,7 +3953,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
                         g_update_exit_early = false;
                         ApplyInstallerExited(window, g_update_exit_code);
                     }
-                } else if (ok && g_display_result.rfind("ready-restart", 0) == 0) {
+                } else if (ok && DisplayEndOf(g_display_result) == DisplayEnd::HdrOn) {
+                    SetNotice(L"Turn HDR off on the virtual display.", *text,
+                              Mark::NeedsYou, false, true);
+                } else if (ok && DisplayEndOf(g_display_result) == DisplayEnd::Restart) {
                     // Not called ready: until the restart the display may
                     // not have started at all.
                     SetNotice(L"Restart this PC to finish setting up the virtual display.",
@@ -4176,16 +4255,9 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             break;
 
         case WM_DPICHANGED: {
-            g_dpi = (float) HIWORD(wparam);
-            if (g_target) {
-                g_target->SetDpi(g_dpi, g_dpi);
-            }
-            SetEditFont();
-            // The field rebuilds its caret with its font: the accent one again,
-            // not the default black.
-            if (GetFocus() == g_token_edit) {
-                AccentCaret();
-            }
+            // Fitted to the new screen by the next paint, if it has to be.
+            g_screen_dpi = HIWORD(wparam);
+            DrawAt(window, (float) g_screen_dpi);
             const RECT* suggested = (const RECT*) lparam;
             SetWindowPos(window, nullptr, suggested->left, suggested->top,
                          suggested->right - suggested->left,
@@ -4205,6 +4277,16 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             if (wparam == kTimerCopied) {
                 KillTimer(window, kTimerCopied);
                 g_token_copy_result = CopyResult::None;
+            } else if (g_mode != WindowMode::Host && g_phase != Phase::Working) {
+                // Only the working bar moves. The rest is as good once a
+                // second, for a Tailscale installed since: thirty times, setup
+                // left open on its last screen kept a processor busy.
+                static ULONGLONG painted = 0;
+                const ULONGLONG now = GetTickCount64();
+                if (now - painted < 1000) {
+                    return 0;
+                }
+                painted = now;
             }
             InvalidateRect(window, nullptr, FALSE);
             return 0;
@@ -4445,11 +4527,13 @@ bool ShowHostWindow(WindowMode mode, bool start_hidden) {
         // from is one the user concludes did nothing.
         RECT frame{};
         GetWindowRect(g_window, &frame);
-        const int screen_w = GetSystemMetrics(SM_CXSCREEN);
-        const int screen_h = GetSystemMetrics(SM_CYSCREEN);
+        // Beside the taskbar, not under it: a tall one reached behind.
+        RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
         SetWindowPos(g_window, nullptr,
-                     (screen_w - (frame.right - frame.left)) / 2,
-                     (screen_h - (frame.bottom - frame.top)) / 2, 0, 0,
+                     work.left + (work.right - work.left - (frame.right - frame.left)) / 2,
+                     work.top + (std::max)(0L, (work.bottom - work.top
+                                                - (frame.bottom - frame.top)) / 2), 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER);
     }
     // At logon the host starts in the tray and shows nothing: a program that

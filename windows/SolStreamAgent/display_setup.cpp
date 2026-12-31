@@ -1213,6 +1213,13 @@ void KeepHdrOff(const std::wstring& gdi_name, HdrWatch& watch, std::string& note
     }
 }
 
+bool VirtualDisplayHdrIsOn() {
+    const std::wstring device = VirtualDisplayDevice();
+    DISPLAYCONFIG_PATH_INFO path{};
+    AdvancedColorInfo colour{};
+    return !device.empty() && FindPathFor(device, path) && HdrIsOn(path, colour);
+}
+
 int VirtualDisplayOffScale() {
     const std::wstring device = VirtualDisplayDevice();
     DISPLAYCONFIG_PATH_INFO path{};

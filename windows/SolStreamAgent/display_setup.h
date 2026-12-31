@@ -87,6 +87,9 @@ void CheckVirtualDisplay(std::string& note);
 /// goes into `note`; otherwise nothing.
 void KeepHdrOff(const std::wstring& gdi_name, HdrWatch& watch, std::string& note);
 
+/// Whether "Use HDR" is on on SolStream's attached virtual display. Read only.
+bool VirtualDisplayHdrIsOn();
+
 /// The scaling SolStream's attached virtual display is at, as a percentage,
 /// when the window should offer Set up for it: not kDefaultScalePercent, and
 /// at a size where Windows would let it be (OffScale). 0 otherwise, and when it

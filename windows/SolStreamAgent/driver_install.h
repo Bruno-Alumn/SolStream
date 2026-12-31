@@ -124,6 +124,28 @@ inline std::string SetUpFailureText(const std::string& failure, bool asked) {
 std::string DisplayDriverResult(bool ok, bool already, bool restart, const std::string& note,
                                 const std::string& error);
 
+/// What such a line says, for the window's words.
+enum class DisplayEnd { None, Ready, Restart, HdrOn, Failed };
+
+inline DisplayEnd DisplayEndOf(const std::string& line) {
+    const std::string word = line.substr(0, line.find(' '));
+    return word == "ready"           ? DisplayEnd::Ready
+           : word == "ready-restart" ? DisplayEnd::Restart
+           : word == "ready-hdr"     ? DisplayEnd::HdrOn
+           : word == "failed"        ? DisplayEnd::Failed
+                                     : DisplayEnd::None;
+}
+
+/// A "ready" line for a display that still has HDR on; any other as it is.
+inline std::string HdrLeftOn(const std::string& line) {
+    return DisplayEndOf(line) == DisplayEnd::Ready ? "ready-hdr" + line.substr(5) : line;
+}
+
+constexpr wchar_t kHdrLeftOnText[] =
+    L"Windows didn't let SolStream do it, and with HDR on, apps look too dark on your Mac. "
+    L"In Settings \u203A System \u203A Display, choose the virtual display and turn off "
+    L"Use HDR.";
+
 /// InstallDisplayDriver, answered as that line.
 std::string InstallDisplayDriverResult(const std::function<void(DriverStep)>& progress,
                                        HWND owner);

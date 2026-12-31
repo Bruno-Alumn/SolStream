@@ -1,0 +1,35 @@
+// window_fit.h -- a window sized to its content, on a screen too small for it.
+//
+// Apart from host_window.cpp, which builds only for Windows' own window, so
+// that updater_tests.cpp can check it.
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+
+namespace solstream {
+
+/// The scale to draw a window's content at: the screen's own `dpi`, or as much
+/// less as it takes for `wanted` DIPs to fit in `room` pixels. The window can
+/// be neither resized nor scrolled, and setup's buttons are its last line: at
+/// 175% on a 1080p laptop they were behind the taskbar.
+///
+/// Not under 72, where it could no longer be read; whole, as Windows' own are.
+inline int FittedDpi(int dpi, float wanted, int room) {
+    if (wanted <= 0.0f || room <= 0 || wanted * (float) dpi / 96.0f <= (float) room) {
+        return dpi;
+    }
+    const int fitted = (int) std::floor((float) room * 96.0f / wanted);
+    return (std::min)(dpi, (std::max)(fitted, 72));
+}
+
+/// Whether to go from drawing at `now` to `fitted`. Smaller always, or
+/// something is out of reach. Larger only by a step worth seeing: text can wrap
+/// differently at another scale, and the window would go back and forth between
+/// two sizes, each asking for the other.
+inline bool ShouldRefit(int now, int fitted) {
+    return fitted < now || fitted >= now + 8;
+}
+
+}  // namespace solstream

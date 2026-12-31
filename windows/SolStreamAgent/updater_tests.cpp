@@ -61,6 +61,7 @@
 #include "own_size.h"
 #include "held_place.h"
 #include "host_theme.h"
+#include "window_fit.h"
 #include "media/audio_reopen.h"
 #include "media/conversion_failures.h"
 #include "media/audio_source.h"
@@ -804,6 +805,53 @@ void TestDriverDownloadFailure() {
 }
 
 /// "Then choose Set up again." only after a failure that leaves it to say.
+void TestDisplayEnd() {
+    CHECK(DisplayEndOf("") == DisplayEnd::None);
+    CHECK(DisplayEndOf(DisplayDriverResult(true, false, false, "", "")) == DisplayEnd::Ready);
+    CHECK(DisplayEndOf(DisplayDriverResult(true, true, false, "Attached.", ""))
+          == DisplayEnd::Ready);
+    const std::string restart = DisplayDriverResult(true, false, true, "Restart.", "");
+    CHECK(DisplayEndOf(restart) == DisplayEnd::Restart);
+    const std::string failed = DisplayDriverResult(false, false, false, "", "No.");
+    CHECK(DisplayEndOf(failed) == DisplayEnd::Failed);
+    // HDR still on: still "ready" to whatever asks only that, and its note kept.
+    const std::string hdr = HdrLeftOn(DisplayDriverResult(true, false, false, "Attached.", ""));
+    CHECK(DisplayEndOf(hdr) == DisplayEnd::HdrOn && hdr == "ready-hdr Attached.");
+    CHECK(hdr.rfind("ready", 0) == 0);
+    // Nothing else is turned into it.
+    CHECK(HdrLeftOn(restart) == restart && HdrLeftOn(failed) == failed);
+    CHECK(HdrLeftOn("").empty());
+}
+
+void TestFittedDpi() {
+    // Room enough: the screen's own scale.
+    CHECK(FittedDpi(96, 560.0f, 1000) == 96);
+    CHECK(FittedDpi(144, 672.0f, 1008) == 144);
+    CHECK(FittedDpi(144, 560.0f, 0) == 144);
+    // Too tall, on every usual scale of a 1080p and a 768-line screen: it
+    // fits, to the pixel, and is not made smaller than it has to be.
+    for (const int dpi : {96, 120, 144, 168, 192}) {
+        for (const int room : {690, 980}) {
+            for (float wanted = 480.0f; wanted <= 800.0f; wanted += 1.0f) {
+                const int fitted = FittedDpi(dpi, wanted, room);
+                CHECK(fitted <= dpi && fitted >= 72);
+                CHECK(std::lround(wanted * (float) fitted / 96.0f) <= room);
+                CHECK(fitted == dpi || wanted * (float) (fitted + 1) / 96.0f > (float) room);
+                // Asked again of the window it made, it is no smaller.
+                const float have = (float) std::lround(wanted * (float) fitted / 96.0f)
+                                 * 96.0f / (float) fitted;
+                CHECK(!ShouldRefit(fitted, FittedDpi(dpi, have, room)));
+            }
+        }
+    }
+    CHECK(FittedDpi(96, 5000.0f, 700) == 72);
+
+    CHECK(!ShouldRefit(144, 144));
+    CHECK(ShouldRefit(144, 143));
+    CHECK(!ShouldRefit(140, 144));
+    CHECK(ShouldRefit(130, 144));
+}
+
 void TestSetUpFailureText() {
     // The prompt was closed: its own words already say to try again.
     const std::string closed = "Nothing changed, because Windows' permission prompt was "
@@ -7874,6 +7922,8 @@ int wmain(int argc, wchar_t** argv) {
     TestHostLogSink();
     TestDriverDownloadFailure();
     TestSetUpFailureText();
+    TestDisplayEnd();
+    TestFittedDpi();
     TestSendRefusalSaidOnce();
     TestLogonTask();
     TestLogonTaskAccounts();
