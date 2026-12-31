@@ -56,9 +56,10 @@ final class ClipboardAnswersTests: XCTestCase {
     override func tearDown() { bridge?.stop(); bridge = nil; board.releaseGlobally() }
     func drain() { let e = expectation(description: "d"); DispatchQueue.main.async { e.fulfill() }; wait(for: [e], timeout: 2) }
     func sync(_ n: Int = 1) { for _ in 0..<n { bridge.syncNow(); drain(); drain(); drain() } }
-    func open(resuming: Bool = false) {
+    func open(resuming: Bool = false, markPause: TimeInterval? = nil) {
         bridge?.stop()
         bridge = ClipboardBridge(host: pc.host, pasteboard: board, settleTime: 0, polls: false) { true }
+        if let markPause { bridge.markPause = { _ in markPause } }
         bridge.start(resuming: resuming); sync(2)
     }
     func mac(_ t: String, pw: Bool = false) {
@@ -452,7 +453,8 @@ final class ClipboardAnswersTests: XCTestCase {
         XCTAssertEqual(pc.marksAsked, 0, "one that says so, never")
         pc.copyPicture(q)
         pc.marks = true; mac("first"); bridge.stop(); pc.refuses = true; pc.busy = 100
-        open(); sync(12)
+        // Longer than the slowest Mac takes over these: its own is a second.
+        open(markPause: 3600); sync(12)
         XCTAssertEqual(pc.marksAsked, 1, "asked again only after a while")
         XCTAssertGreaterThan(ClipboardBridge.markPause(1), 0.5)
         XCTAssertLessThan(ClipboardBridge.markPause(1), ClipboardBridge.markPause(3))
