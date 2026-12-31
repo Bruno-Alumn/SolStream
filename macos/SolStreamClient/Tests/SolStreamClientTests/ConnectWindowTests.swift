@@ -406,13 +406,24 @@ final class ConnectWindowTests: XCTestCase {
             }
             XCTAssertNil(connect.wakeCall, ending)
         }
-        // Sent to a network this Mac isn't on: said at once, so not repeated.
-        let (connect, window) = try makeWindow(World(tailscale: .missing, answering: []))
+        // Sent to a network this Mac isn't on, or one given new addresses:
+        // repeated too. And Connect pressed meanwhile takes it along.
+        var asked: [String] = []
+        let connect = ConnectWindow(onConnect: { asked.append($0) }, readTailscale: { .missing },
+                                    reach: { _ in false }, defaults: defaults)
+        let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === connect })
+        addTeardownBlock { connect.close() }
+        var handed: WakeCall?
+        connect.onStillWaking = { handed = $0 }
         connect.interfaceBroadcasts = { [in_addr_t(inet_addr("10.0.0.255"))] }
         connect.sendWake = { _ in true }
         try pick("192.168.1.20", in: window)
         waitUntil { !connect.wakeButton.isHidden }
         connect.wakeButton.performClick(nil)
+        XCTAssertNotNil(connect.wakeCall)
+        connect.connectButton.performClick(nil)
+        XCTAssertEqual(asked, ["192.168.1.20"])
+        XCTAssertNotNil(handed, "Connect ended the wake")
         XCTAssertNil(connect.wakeCall)
     }
 

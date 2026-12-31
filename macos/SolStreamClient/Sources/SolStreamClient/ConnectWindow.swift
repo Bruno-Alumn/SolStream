@@ -47,7 +47,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     private let hostDropdown = HostDropdown()
     private let hintLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var hintVoice = MainActor.assumeIsolated { DS.Announcer() }
-    private let connectButton: DS.Button
+    let connectButton: DS.Button
     private let quitButton: DS.Button
     /// Sends the PC a wake-on-LAN packet; shown while it is silent and this
     /// Mac knows how to wake it. See `WakeOnLAN`.
@@ -57,6 +57,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     private var wokeAt: Date? { didSet { if wokeAt == nil { wakeCall = nil } } }
     /// That wake, sent again for as long as the PC may still be waking.
     private(set) var wakeCall: WakeCall?
+    /// Handed that wake when Connect is pressed before the PC has answered:
+    /// whoever connects now is the one waiting for it.
+    var onStillWaking: ((WakeCall) -> Void)?
     /// Sends a wake; a test's own.
     var sendWake: ([WakeOnLAN.Target]) -> Bool = WakeOnLAN.wake
     /// The last Wake could not send its packet at all.
@@ -1123,8 +1126,10 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         // host out of the five kept. A PC that is merely slow to answer its
         // probe -- through a relay, or still waking -- is kept.
         if state.addressProblem == nil { remember(host: host) }
+        let waking = wakeCall
         close()
         onConnect(host)
+        if let waking { onStillWaking?(waking) }
     }
 
     /// Whether to offer the Local Network settings: the search is denied,
@@ -1224,7 +1229,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         wakeElsewhere = !wakeFailed
             && WakeOnLAN.reaches(targets, fromBroadcasts: interfaceBroadcasts()) == false
         wokeAt = wakeFailed || wakeElsewhere ? nil : Date()
-        if wokeAt != nil { wakeCall = call }
+        // Sent again even so: a home network given new addresses looks the
+        // same from here as being away from it.
+        if !wakeFailed { wakeCall = call }
         refresh()
         // The window rechecks a silent PC every few seconds already; this
         // only brings the hint round when the wait is up -- on the window

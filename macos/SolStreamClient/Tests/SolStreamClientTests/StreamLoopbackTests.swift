@@ -85,13 +85,13 @@ final class StreamLoopbackTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(stats.all.last?.rttMs ?? 0, 20)
         XCTAssertLessThan(stats.all.last?.rttMs ?? .infinity, 1000)
         // An answer to no ping of this Mac's -- from the future -- is not
-        // taken for a round trip.
+        // taken for a round trip: wrapped round, this one says 5 s.
         let before = stats.all.last?.rttMs ?? 0
         host.pongAfter = nil
-        host.send(Data([SMT.typePong]) + Data(repeating: 0xFF, count: 8))
+        host.send(Data([SMT.typePong]) + SMTPacket.be(0 &- 5_000_000, 8))
         host.report()
         _ = host.listen(0.3) { false }
-        XCTAssertEqual(stats.all.last?.rttMs ?? 0, before, accuracy: 500)
+        XCTAssertEqual(stats.all.last?.rttMs ?? 0, before, accuracy: 200)
     }
 
     // MARK: - The session
@@ -128,11 +128,12 @@ final class StreamLoopbackTests: XCTestCase {
     /// for and the window says so; with the keyframe it is live again. Then
     /// the PC ends the stream, and nothing more is said about it.
     func testAStallAsksForAKeyframeAndRecovers() throws {
+        // Made first: the session's own limits run from when it opens.
+        let picture = try H264Keyframe.make()
         let host = try MediaLoopbackHost()
         let (session, told) = open(host)
         XCTAssertEqual(told.phases, [.waitingForVideo])
         XCTAssertTrue(run(host, 5) { host.keyframesAsked > 0 })
-        let picture = try H264Keyframe.make()
         host.video(1, picture, idr: true)
         XCTAssertTrue(run(host, 5) { told.phases.last == .streaming })
         XCTAssertEqual(session.framesDecoded, 1)
@@ -162,11 +163,12 @@ final class StreamLoopbackTests: XCTestCase {
     /// after five seconds the stream has ended because it went silent; one
     /// never heard at all is said to be that.
     func testAPCThatGoesQuietEndsTheStream() throws {
+        let picture = try H264Keyframe.make()
         let host = try MediaLoopbackHost(), unheard = try MediaLoopbackHost()
         let (session, told) = open(host)
         let (_, never) = open(unheard)
         XCTAssertTrue(run(host, 5) { host.keyframesAsked > 0 })
-        host.video(1, try H264Keyframe.make(), idr: true)
+        host.video(1, picture, idr: true)
         XCTAssertTrue(run(host, 5) { told.phases.last == .streaming })
         XCTAssertFalse(session.isSilent)
         XCTAssertTrue(run(host, 3, reports: false) { session.isSilent })

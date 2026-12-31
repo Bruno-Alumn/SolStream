@@ -148,6 +148,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The PC being woken for `pendingOpen`; see `LaunchWake`. Kept once it
     /// has given up, so one launcher click wakes the PC once.
     private var launchWake: LaunchWake?
+    /// A wake pressed in the Connect window, whose PC had not answered when
+    /// Connect was: sent again until it does, or the picker goes.
+    private(set) var handedWake: WakeCall?
     /// The search for a launcher's PC at another address; see `MovedPC`.
     private var movedPC: MovedPC?
     /// The search for the PC of a stream that lost it; see `lookForStreamPC`.
@@ -1146,6 +1149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = ConnectWindow { [weak self] host in
             self?.showPicker(host: host)
         }
+        window.onStillWaking = { [weak self] in self?.handedWake = $0 }
         connectWindow = window
         window.show()
     }
@@ -1302,6 +1306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if agent?.isReconnecting == true { self.lookAgain(for: agent) }
             case .connected:
                 failures = 0
+                self?.handedWake = nil
                 self?.launchWake?.stop()
                 // Another PC's answer, at an address its router handed on, is
                 // no reason to stop looking for this one.
@@ -1309,10 +1314,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 picker?.connectionIsBack(toOpen: self?.pendingOpen != nil)
             case .waiting(let message):
                 // The PC answered: it is awake, and saying what it waits on.
+                self?.handedWake = nil
                 self?.launchWake?.stop()
                 self?.movedPC?.stop()
                 picker?.showWaiting(message)
             case .needsToken(let host, let rejected):
+                self?.handedWake = nil
                 // A sheet on the picker the person is already looking at.
                 // `report` delivers on the main queue.
                 let ask = { [weak self, weak picker, weak agent] in
@@ -4799,6 +4806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingOpen = nil
         launchWake?.stop()
         launchWake = nil
+        handedWake = nil
         picker = nil
         pickerHost = nil
         pickerApps = []

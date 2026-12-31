@@ -55,6 +55,13 @@ final class WakeOnLANTests: XCTestCase {
         XCTAssertEqual(call?.wasSent, false)
         pass(0.3)
         XCTAssertEqual(sent, 5)
+        // Due while the Mac slept, hours ago: not sent as it wakes.
+        var now = Date()
+        call = WakeCall(targets, again: [0.05, 0.1], clock: { now }) { sent += $0.count; return true }
+        XCTAssertEqual(sent, 6)
+        now += 3600
+        pass(0.4)
+        XCTAssertEqual(sent, 6, "woke a PC an hour later")
         // No later than the minute a PC is given to wake.
         XCTAssertLessThan(WakeCall.again.max() ?? .infinity, LaunchWake.wait)
     }

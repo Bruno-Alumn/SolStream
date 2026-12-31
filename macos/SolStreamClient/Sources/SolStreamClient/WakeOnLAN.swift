@@ -188,12 +188,22 @@ final class WakeCall {
     let wasSent: Bool
     private var timers: [Timer] = []
 
+    /// How late one may still go out. A Mac put to sleep in between sends
+    /// what was due as it wakes, hours on, to a PC shut down since.
+    static let latest: TimeInterval = 5
+
+    /// - Parameter clock: the time of day, which goes on while the Mac sleeps.
     init(_ targets: [WakeOnLAN.Target], again: [TimeInterval] = WakeCall.again,
+         clock: @escaping () -> Date = Date.init,
          send: @escaping ([WakeOnLAN.Target]) -> Bool = WakeOnLAN.wake) {
         wasSent = send(targets)
         guard wasSent else { return }
+        let sent = clock()
         timers = again.map { wait in
-            let timer = Timer(timeInterval: wait, repeats: false) { _ in _ = send(targets) }
+            let timer = Timer(timeInterval: wait, repeats: false) { _ in
+                guard clock().timeIntervalSince(sent) < wait + Self.latest else { return }
+                _ = send(targets)
+            }
             // Common modes: a menu held open does not hold it up.
             RunLoop.main.add(timer, forMode: .common)
             return timer
