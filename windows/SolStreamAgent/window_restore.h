@@ -48,6 +48,11 @@ constexpr int kRestorePlacementAttempts = 3;
 /// one number.
 long long PlacementDistance(const RECT& wanted, const RECT& got);
 
+/// Whether a window came up smaller or bigger than it was `given`, by about the
+/// same ratio both ways: rescaled between two displays, and not by a person
+/// dragging an edge or an application with a size of its own.
+bool Rescaled(const RECT& given, const RECT& now);
+
 constexpr int kRestorePlacementFailed = -1;
 
 /// Apply `saved` through `set`, read it back through `get`, and apply it again

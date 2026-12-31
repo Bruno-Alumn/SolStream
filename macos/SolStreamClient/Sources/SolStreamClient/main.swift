@@ -4937,7 +4937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let url = Log.fileURL else {
             let alert = NSAlert()
             alert.messageText = "No log file"
-            alert.informativeText = "SolStream couldn't make its folder in Library, Logs. Check the disk isn't full."
+            alert.informativeText = "SolStream couldn't make its folder in Library › Logs. Check the disk isn't full."
             alert.runModal()
             return
         }

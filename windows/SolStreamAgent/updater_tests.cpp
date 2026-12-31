@@ -837,10 +837,14 @@ void TestRefusesHeldSize() {
         asked += asks;
     }
     CHECK(asked == 3);
-    // Put back in between, or another size every time: not asked.
+    // Put back in between, or another size every time: not asked. The watcher
+    // counts from nothing again when it finds the window where it belongs.
     for (int i = 0; i < 20; ++i) {
-        CHECK(!RefusesHeldSize(watch, i % 2 ? grown : held, held, 192));
+        watch.refusals = 0;
+        CHECK(!RefusesHeldSize(watch, grown, held, 192));
+        CHECK(!RefusesHeldSize(watch, grown, held, 192));
     }
+    CHECK(RefusesHeldSize(watch, grown, held, 192));  // and then one that stays
     for (int i = 0; i < 20; ++i) {
         CHECK(!RefusesHeldSize(watch, RECT{0, 0, 900 + i, 600}, held, 192));
     }
@@ -6191,6 +6195,17 @@ void TestRestorePlacement() {
     CHECK(PlacementDistance(RECT{0, 0, 10, 10}, RECT{1, -1, 12, 7}) == 1 + 1 + 2 + 3);
 }
 
+void TestRescaled() {
+    const RECT given{100, 100, 1300, 900};
+    CHECK(Rescaled(given, RECT{100, 100, 850, 600}));    // 200% to 125%
+    CHECK(Rescaled(given, RECT{100, 100, 2020, 1380}));  // 125% to 200%
+    CHECK(!Rescaled(given, given));
+    CHECK(!Rescaled(given, RECT{500, 0, 1700, 800}));    // moved
+    CHECK(!Rescaled(given, RECT{100, 100, 900, 900}));   // one edge dragged
+    CHECK(!Rescaled(given, RECT{100, 100, 1302, 901}));
+    CHECK(!Rescaled(RECT{}, given));
+}
+
 void TestPlacementForRestore() {
     WINDOWPLACEMENT saved = PlacementAt(1000, 300, 1406, 792);
     saved.flags = WPF_SETMINPOSITION;
@@ -8298,6 +8313,7 @@ int wmain(int argc, wchar_t** argv) {
     TestLayoutWatch();
     TestRestorePlacement();
     TestWaitForRestore();
+    TestRescaled();
     TestPlacementForRestore();
     TestOwedWindows(scratch);
     TestLeftBehind();

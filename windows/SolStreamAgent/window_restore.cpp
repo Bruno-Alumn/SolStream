@@ -55,6 +55,15 @@ long long PlacementDistance(const RECT& wanted, const RECT& got) {
          + llabs((long long) got.bottom - wanted.bottom);
 }
 
+bool Rescaled(const RECT& given, const RECT& now) {
+    const double width = given.right - given.left, height = given.bottom - given.top;
+    if (width <= 0 || height <= 0) { return false; }
+    const double across = (now.right - now.left) / width, down = (now.bottom - now.top) / height;
+    const double apart = across > down ? across - down : down - across;
+    // The scalings Windows offers are a tenth apart at the least.
+    return (across < 0.95 || across > 1.05) && apart <= 0.05;
+}
+
 int RestorePlacement(const WINDOWPLACEMENT& saved,
                      const std::function<bool(const WINDOWPLACEMENT&)>& set,
                      const std::function<bool(WINDOWPLACEMENT&)>& get,
