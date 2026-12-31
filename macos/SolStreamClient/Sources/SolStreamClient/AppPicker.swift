@@ -540,7 +540,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         told = text
         MainActor.assumeIsolated { _ = statusVoice.say(text) }
         // Nor over what is being waited for; the counts that follow say it.
-        guard hasPresented, !showsFailure, !isBusy, spinner.isHidden else { return }
+        guard hasPresented, !showsFailure, !isBusy, !isWaiting else { return }
         sayCounts()
     }
 
@@ -601,7 +601,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// - Parameter toOpen: an app is waiting to be opened, and the wait being
     ///   shown is for that too.
     func connectionIsBack(toOpen: Bool = false) {
-        guard !isBusy, showsFailure ? failureIsConnection : !spinner.isHidden && !toOpen else { return }
+        guard !isBusy, showsFailure ? failureIsConnection : isWaiting && !toOpen else { return }
         showsFailure = false
         failureIsConnection = false
         failureIsList = false
@@ -625,6 +625,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         setSpinning(true)
         statusLabel.stringValue = message
         statusLabel.textColor = DS.textMuted
+        refreshEmpty()
         // Progress only from the window in front; a failure always, since it
         // answers what the person just did.
         if window.isKeyWindow { MainActor.assumeIsolated { _ = statusVoice.say(message) } }
@@ -648,7 +649,6 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         isAsking = false
         note = nil
         told = nil
-        setSpinning(true)
         openingText = message
         statusLabel.textColor = DS.textMuted
         statusLabel.stringValue = message
@@ -661,6 +661,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             busyKey = key ?? (selected >= 0 && selected < rows.count ? rows[selected].key : nil)
         }
         isBusy = true
+        setSpinning(true)
         reloadRows(withKey: busyKey)
     }
 
@@ -700,11 +701,21 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// Hidden as well as stopped: a stopped spinner that is merely not drawn
     /// still holds its slot in the footer, and the status text sat indented by
     /// a spinner's width for no visible reason.
+    ///
+    /// With no list yet, a wait is said where the list would be, and the
+    /// footer keeps out of it.
     private func setSpinning(_ spinning: Bool) {
-        spinner.isHidden = !spinning
-        if spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        isWaiting = spinning
+        let footer = spinning && !waitsInCard
+        spinner.isHidden = !footer
+        if footer { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         fitStatus()
+        refreshEmpty()
     }
+
+    /// Something is being waited for: a connection, or an app opening.
+    private var isWaiting = false
+    private var waitsInCard: Bool { isWaiting && !isBusy && allRows.isEmpty }
 
     // MARK: - Ranking
 
@@ -753,10 +764,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // the last place looked at.
         let failed = showsFailure && !isAsking && allRows.isEmpty
         let canAskAgain = failed && failureIsList && onAskAgain != nil
-        statusLabel.isHidden = failed
+        let waits = waitsInCard && !isAsking
+        statusLabel.isHidden = failed || waits
         failureDot.isHidden = !failed
         askAgainButton.isHidden = !canAskAgain
         let empty = isAsking ? "Asking the PC what it can run…"
+            : waits ? statusLabel.stringValue
             : failed ? (canAskAgain ? failureInCard : nil) ?? statusLabel.stringValue
             : Self.emptyText(query: typed, hasPresented: hasPresented, isIncomplete: isIncomplete)
         emptyLabel.stringValue = empty ?? ""
@@ -765,8 +778,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // Read out by VoiceOver on reaching the list, which is otherwise
         // simply empty.
         tableView.setAccessibilityHelp(rows.isEmpty ? empty : nil)
-        listSpinner.isHidden = !isAsking
-        if isAsking { listSpinner.startAnimation(nil) } else { listSpinner.stopAnimation(nil) }
+        listSpinner.isHidden = !isAsking && !waits
+        if isAsking || waits { listSpinner.startAnimation(nil) } else { listSpinner.stopAnimation(nil) }
     }
 
     /// What the list says when it shows nothing: why, and the way out.

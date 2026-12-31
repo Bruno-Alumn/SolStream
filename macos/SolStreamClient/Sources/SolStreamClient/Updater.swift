@@ -1000,13 +1000,17 @@ final class Updater {
         case .ready(let version):
             return "Update \(version) is ready to install."
         case .waitingForStream(let version):
-            return "Update \(version) installs when the stream closes."
+            return session == .atPicker ? "Update \(version) installs when you leave this PC."
+                                        : "Update \(version) installs when the stream closes."
         case .installing(let version):
             return "Installing \(version)…"
         case .installed(let version):
             // Two lines beside the button at most, even for 10.10.10.
-            return isStreaming ? "Update \(version) is installed. Restarts after the stream."
-                               : "Update \(version) is installed. Quit and reopen SolStream to finish."
+            switch session {
+            case .streaming: return "Update \(version) is installed. Restarts after the stream."
+            case .atPicker: return "Update \(version) is installed. Restarts when you leave."
+            case .none: return "Update \(version) is installed. Quit and reopen SolStream to finish."
+            }
         case .manualInstall(_, let reason), .failed(let reason):
             return reason
         }

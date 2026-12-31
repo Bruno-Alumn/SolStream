@@ -18,6 +18,15 @@ final class UpdateMenuTitleTests: XCTestCase {
         XCTAssertEqual(AppDelegate.updateMenuTitle(for: .ready("1.0.9")), "Install Update 1.0.9…")
     }
 
+    /// Back at the list of apps the stream is closed already: what the update
+    /// waits for is the end of the connection.
+    func testAtTheAppListItWaitsForLeavingThePC() {
+        XCTAssertEqual(AppDelegate.updateMenuTitle(for: .waitingForStream("1.0.9"), session: .atPicker),
+                       "Update 1.0.9 Installs When You Leave This PC…")
+        XCTAssertEqual(AppDelegate.updateMenuTitle(for: .ready("1.0.9"), session: .atPicker),
+                       "Install Update 1.0.9…")
+    }
+
     /// Settings says the update line once per stage, whatever its percentage.
     func testStagesIgnoreTheirDetail() {
         XCTAssertEqual(SettingsPane.updateStage(.downloading("1.0.9", 0.1)),

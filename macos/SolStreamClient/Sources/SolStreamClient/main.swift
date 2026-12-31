@@ -3374,13 +3374,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// launcher or "Reopen the last app" goes straight to the stream, past the
     /// connect window that says an update is waiting, so the menu says it too,
     /// in the words Settings, which choosing it opens, goes on to use.
-    static func updateMenuTitle(for state: Updater.State) -> String {
+    static func updateMenuTitle(for state: Updater.State,
+                                session: Updater.Session = .streaming) -> String {
         switch state {
         case .ready(let version): return "Install Update \(version)…"
         case .available(let version), .downloading(let version, _),
              .manualInstall(let version, _):
             return "Update \(version) Available…"
-        case .waitingForStream(let version): return "Update \(version) Installs After the Stream…"
+        case .waitingForStream(let version):
+            return session == .atPicker ? "Update \(version) Installs When You Leave This PC…"
+                                        : "Update \(version) Installs After the Stream…"
         case .installed(let version): return "Update \(version) Installed…"
         default: return "Check for Updates…"
         }
@@ -5373,7 +5376,9 @@ extension AppDelegate: NSMenuItemValidation {
             return menuItem.action != #selector(toggleMuteFromMenu) || !QualityPill.sendsNoSound
         }
         if menuItem.action == #selector(checkForUpdates) {
-            menuItem.title = Self.updateMenuTitle(for: MainActor.assumeIsolated { Updater.shared.state })
+            menuItem.title = MainActor.assumeIsolated {
+                Self.updateMenuTitle(for: Updater.shared.state, session: Updater.shared.session)
+            }
             return true
         }
         if menuItem.action == #selector(addStreamToDock) {

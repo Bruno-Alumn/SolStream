@@ -120,6 +120,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// This window went full screen because the app did on the PC, so it comes
     /// out when the app does. Not when the user put it there themselves.
     private var fullScreenForHost = false
+    /// The app is full screen on the PC, whoever put this window there.
+    private var appIsFullScreen = false
     /// Between AppKit's will- and did-enter or exit full screen.
     private var fullScreenTransition = false
     /// What the PC last said while that animation ran.
@@ -1068,6 +1070,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
         let view = MetalView(frame: content)
         window.contentView = view
+        view.describe(title)
         metalView = view
 
         // Over the picture rather than in the title bar: it is about the
@@ -1258,6 +1261,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // The host has forgotten whether the app was full screen, and will not
         // say when it comes out: a full screen entered for it is the user's now.
         fullScreenForHost = false
+        appIsFullScreen = false
         agent.setTopmost(windowID: remoteWindowID, true)
         placeAndLock()
     }
@@ -1551,7 +1555,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 // Zero too: a window with no sizing border has nothing at its
                 // edges to keep the pointer from, and nor has one in full
                 // screen, which the app reaches edge to edge.
-                self.inputCapture?.edgeGuard = self.fullScreenForHost ? 0
+                self.inputCapture?.edgeGuard = self.fullScreenForHost || self.appIsFullScreen ? 0
                     : self.canvasPixels(placement.resizeBorder)
                 guard visible.width >= 1, visible.height >= 1 else { return }
                 self.setTile(visible)
@@ -1610,15 +1614,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
         guard let window, scale > 0, !window.styleMask.contains(.fullScreen),
               !fullScreenTransition else { return }
         let strip = hiddenStrip
-        let screen = (window.screen ?? NSScreen.main)?.visibleFrame.size
-        func points(_ pixels: CGSize, withinScreen: Bool = true) -> NSSize {
-            var size = NSSize(width: (pixels.width / scale).rounded(),
-                              height: (pixels.height / scale).rounded())
-            if withinScreen, let screen {
-                size.width = min(size.width, screen.width)
-                size.height = min(size.height, screen.height)
-            }
-            return size
+        func points(_ pixels: CGSize, at scale: CGFloat) -> NSSize {
+            NSSize(width: (pixels.width / scale).rounded(), height: (pixels.height / scale).rounded())
         }
 
         if !placement.isResizable {
@@ -1645,11 +1642,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // The host window reports its minimum itself (WM_GETMINMAXINFO). It
         // used to be inferred from "asked for less, got more", which a failed
         // placement looks like too, and latched a floor the size of the whole
-        // display. Clamped to the screen, the one mistake dragging cannot undo.
+        // display. At the scale `matchWindow` shows all of that on the screen
+        // at: larger is the one mistake dragging cannot undo.
         let minimum = CGSize(width: placement.minimumSize.width,
                              height: max(placement.minimumSize.height - strip, 1))
         if minimum.width > 0, minimum.height > 0 {
-            let lowest = points(minimum)
+            let lowest = points(minimum, at: Self.wholeScale(scale, pixels: minimum,
+                                                             room: contentRoom(of: window)))
             if lowest != window.contentMinSize {
                 window.contentMinSize = lowest
                 Log.info("[window] host minimum is \(Int(minimum.width))x\(Int(minimum.height)); "
@@ -1672,7 +1671,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             // Not this screen's size: an app that limits its width alone had
             // its height stopped at the screen it was on, and kept that on a
             // taller one.
-            let limit = points(maximum, withinScreen: false)
+            let limit = points(maximum, at: scale)
             let ceiling = NSSize(
                 width: maximum.width > 0 ? max(limit.width, window.contentMinSize.width)
                     : Self.unlimited.width,
@@ -1728,10 +1727,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
                height: (pixels.height / scale - 0.01).rounded(.up))
     }
 
-    /// The scale that shows all of a window which can't be resized in `room`
-    /// points: `scale`, or the picture made smaller, both sides alike. Such a
-    /// window can't be made to fit by hand, and one taller than the Mac's
-    /// screen had its buttons below the edge of it. Pure, for the tests.
+    /// The scale that shows all of a window which can't be made smaller in
+    /// `room` points: `scale`, or the picture made smaller, both sides alike.
+    /// Such a window can't be made to fit by hand, and one taller than the
+    /// Mac's screen had its buttons below the edge of it. Pure, for the tests.
     static func wholeScale(_ scale: CGFloat, pixels: CGSize, room: CGSize?) -> CGFloat {
         guard let room, room.width >= 1, room.height >= 1 else { return scale }
         return max(scale, pixels.width / room.width, pixels.height / room.height)
@@ -1769,10 +1768,19 @@ final class AppWindow: NSObject, NSWindowDelegate {
         guard let window, scale > 0, !window.styleMask.contains(.fullScreen),
               !fullScreenTransition else { return }
         let fixed = lastPlacement?.isResizable == false
-        let scale = fixed ? Self.wholeScale(scale, pixels: achieved.size, room: contentRoom(of: window))
-            : scale
-        let target = Self.points(for: achieved.size, scale: scale)
         let current = window.contentView?.bounds.size ?? .zero
+        // An application that came back bigger than this window is not wanted
+        // that big by anybody: its smallest size, most often. All of it is
+        // shown on the screen, as of one that can't be resized. A window the
+        // user made taller than that, behind the Dock, keeps its size.
+        let wanted = Self.points(for: achieved.size, scale: scale)
+        let grew = wanted.width > current.width + 1 || wanted.height > current.height + 1
+        var whole = contentRoom(of: window)
+        if !fixed, let most = whole {
+            whole = CGSize(width: max(most.width, current.width), height: max(most.height, current.height))
+        }
+        let scale = fixed || grew ? Self.wholeScale(scale, pixels: achieved.size, room: whole) : scale
+        let target = Self.points(for: achieved.size, scale: scale)
         // A point of slack: rounding between points and pixels must not start a
         // resize war between this window and the host. Not for a window that is
         // too small, in which the whole picture is scaled down by that point and
@@ -1790,9 +1798,11 @@ final class AppWindow: NSObject, NSWindowDelegate {
         noteArranged()
         isMatchingHostSize = true
         let before = window.frame.size
+        let wasWhole = window.screen?.visibleFrame.insetBy(dx: -1, dy: -1).contains(window.frame) == true
         window.setContentSize(target)
         noteOwnFrame()
-        if fixed { bringOnScreen(ifGrownFrom: before) }
+        // One the user hung over the edge is left there, a line taller or not.
+        if fixed || wasWhole { bringOnScreen(ifGrownFrom: before) }
         keptScale = scale < full
             ? KeptScale(scale: scale, full: full, size: window.contentView?.bounds.size ?? target,
                         room: pictureRoom(in: room))
@@ -2433,7 +2443,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + quietTime, execute: expiry)
         if let shown = onQuietShown {
             onQuietShown = nil
-            if window?.isKeyWindow == true { Self.speak(text, priority: .medium) }
+            if hasKeyboard { Self.speak(text, priority: .medium) }
             shown()
         }
     }
@@ -2462,11 +2472,11 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     /// A flashed note is news -- a copy ready to paste, a file refused, a
     /// send that ended -- and VoiceOver, whose focus is on a picture that
-    /// says nothing, is told it too: from the window in front only, as the
-    /// app list does, so a note in a window behind is not said over what the
+    /// says nothing, is told it too: from the window with the keyboard,
+    /// its dialog's included, as the app list does, so a note in a window behind is not said over what the
     /// person is doing. A transfer's percent, held and rewritten, is not said.
     private func flashNote(_ text: String, for seconds: TimeInterval, spoken: Bool = true) {
-        if spoken, window?.isKeyWindow == true { Self.speak(text, priority: .medium) }
+        if spoken, hasKeyboard { Self.speak(text, priority: .medium) }
         noteState.flash(text)
         noteExpiry?.cancel()
         let expiry = DispatchWorkItem { [weak self] in
@@ -2584,10 +2594,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// sized to it as after any other resize.
     func hostFullScreenChanged(_ on: Bool) {
         guard !isClosing, let window else { return }
-        switch Self.followFullScreen(hostOn: on,
-                                     isFullScreen: window.styleMask.contains(.fullScreen),
-                                     enteredForHost: fullScreenForHost,
-                                     transitioning: fullScreenTransition) {
+        let step = Self.followFullScreen(hostOn: on,
+                                         isFullScreen: window.styleMask.contains(.fullScreen),
+                                         enteredForHost: fullScreenForHost,
+                                         transitioning: fullScreenTransition)
+        let changed = appIsFullScreen != on
+        if step != .wait { appIsFullScreen = on }
+        switch step {
         case .enter:
             Log.info("[window] the app went full screen on the PC; following it")
             fullScreenForHost = true
@@ -2600,7 +2613,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
         case .wait:
             hostFullScreenWish = on
         case .stay:
-            break
+            // Full screen here already, by the person's choice: nothing moves,
+            // but the app now reaches the edges, or no longer does, and its
+            // window on the PC has another size.
+            guard changed, window.styleMask.contains(.fullScreen) else { return }
+            if on { inputCapture?.edgeGuard = 0 }
+            requestResize(settle: true)
         }
     }
 
@@ -2665,6 +2683,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     func windowDidExitFullScreen(_ notification: Notification) {
         fullScreenForHost = false
+        appIsFullScreen = false
         // A placement answered during the animation left no guard.
         inputCapture?.edgeGuard = canvasPixels(lastPlacement?.resizeBorder ?? 0)
         fullScreenTransitionEnded()
@@ -2678,6 +2697,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
         fullScreenForHost = false
+        appIsFullScreen = false
         // Held at its size again, if it was let grow for this.
         fullScreenTransition = false
         neighboursChanged()
@@ -2791,7 +2811,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.settling = nil
-            guard !self.isClosing, self.window?.isKeyWindow == true,
+            guard !self.isClosing, self.hasKeyboard,
                   self.metalView?.isShowingBusyStatus == true,
                   let text = Self.cardVoice.settled(title) else { return }
             Self.speak(text, priority: .medium)
@@ -2922,7 +2942,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     /// The app's title on the PC, all of it: what menus and alerts call this
     /// window. The title bar may show less of it beside a warning.
-    private(set) var appTitle = ""
+    private(set) var appTitle = "" {
+        didSet { metalView?.describe(appTitle) }
+    }
     /// What the title bar warns of now, or empty.
     private var warning = ""
 

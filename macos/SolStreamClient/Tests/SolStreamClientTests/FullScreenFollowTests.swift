@@ -30,6 +30,32 @@ final class FullScreenFollowTests: XCTestCase {
         XCTAssertEqual(AppWindow.followFullScreen(hostOn: true, isFullScreen: false,
                                                   enteredForHost: false, transitioning: true), .wait)
     }
+
+    /// In full screen by the person's choice as the app goes full screen too:
+    /// nothing moves, but the app reaches the edges, and the pointer may.
+    func testAnAppFullScreenInAFullScreenWindowReachesItsEdges() throws {
+        final class FullScreen: NSWindow {
+            override var styleMask: NSWindow.StyleMask {
+                get { super.styleMask.union(.fullScreen) }
+                set { super.styleMask = newValue }
+            }
+        }
+        let window = AppWindow.unshown()
+        let mac = try XCTUnwrap(window.window)
+        let kind: AnyClass = try XCTUnwrap(object_getClass(mac))
+        let capture = try XCTUnwrap(window.inputCapture)
+        capture.edgeGuard = 8
+        // Not in full screen, and out of it already: nothing to do.
+        window.hostFullScreenChanged(false)
+        XCTAssertEqual(capture.edgeGuard, 8)
+        object_setClass(mac, FullScreen.self)
+        window.hostFullScreenChanged(true)
+        XCTAssertEqual(capture.edgeGuard, 0)
+        XCTAssertFalse(window.followsFullScreenApp, "the person's full screen, not the app's")
+        object_setClass(mac, kind)
+        window.close()
+    }
+
     // MARK: - A window held at one size
 
     /// A window built as a stream window is and held as `applySizeLimits`

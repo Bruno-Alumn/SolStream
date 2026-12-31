@@ -86,6 +86,7 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         // Over a picture already coming: nothing to say, and the card a fresh
         // view starts with would flash.
         view.hideStatus()
+        view.describe(title)
         window.contentView = view
         metalView = view
 

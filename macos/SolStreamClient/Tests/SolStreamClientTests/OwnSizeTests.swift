@@ -221,6 +221,74 @@ final class OwnSizeTests: XCTestCase {
     /// Zoomed on a screen larger than the PC's, a window whose app took just
     /// the size it was asked for stays as it is. Rounded up on the way there
     /// and back, it grew by a point each time, past the edge of the screen.
+    /// Nor does an app that can be resized but came back bigger than the
+    /// window: its smallest size is more than the Mac's screen has room for.
+    func testAnAppThatWillNotGoSmallerIsShownWhole() throws {
+        let window = AppWindow.unshown()
+        let mac = try XCTUnwrap(window.window)
+        let visible = try XCTUnwrap(mac.screen ?? NSScreen.main).visibleFrame
+        let shown = CGRect(x: 0, y: 0, width: 900, height: (visible.height * 1.5).rounded())
+        let placement = AgentConnection.Placement(frame: shown, minimumSize: shown.size, maximumSize: .zero,
+                                                  isResizable: true, resizeBorder: 0, missed: 0)
+        window.lastPlacement = placement
+        // Low on the screen, but whole: what it grows by goes up.
+        mac.setContentSize(NSSize(width: 400, height: 300))
+        mac.setFrameOrigin(NSPoint(x: visible.minX + 50, y: visible.minY + 10))
+        var first: NSSize?
+        for _ in 0..<4 {
+            window.applySizeLimits(placement, achieved: shown, scale: 1)
+            window.matchWindow(to: shown, scale: 1, room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
+            let content = try XCTUnwrap(mac.contentView).bounds.size
+            XCTAssertEqual(content, first ?? content, "another size at every answer")
+            first = content
+            XCTAssertEqual(content.width / content.height, shown.width / shown.height, accuracy: 0.01)
+            XCTAssertLessThanOrEqual(mac.contentMinSize.width, content.width)
+            XCTAssertLessThanOrEqual(mac.contentMinSize.height, content.height)
+            XCTAssertTrue(visible.insetBy(dx: -1, dy: -1).contains(mac.frame), "\(mac.frame) in \(visible)")
+        }
+
+        // One hung over the edge by hand stays there as it grows.
+        mac.setContentSize(NSSize(width: 400, height: 300))
+        mac.setFrameOrigin(NSPoint(x: visible.maxX - 100, y: visible.midY))
+        let left = mac.frame.minX
+        window.matchWindow(to: CGRect(x: 0, y: 0, width: 420, height: 320), scale: 1,
+                           room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
+        XCTAssertEqual(mac.contentView?.bounds.size, NSSize(width: 420, height: 320))
+        XCTAssertEqual(mac.frame.minX, left)
+
+        // And one made taller than the screen has room for keeps its size.
+        let tall = NSSize(width: 400, height: visible.height + 40)
+        mac.setContentSize(tall)
+        window.matchWindow(to: CGRect(origin: .zero, size: CGSize(width: 400, height: tall.height - 12)),
+                           scale: 1, room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
+        XCTAssertEqual(mac.contentView?.bounds.size, NSSize(width: 400, height: tall.height - 12))
+        window.close()
+    }
+
+    /// VoiceOver is told what the picture is, and still reaches its card.
+    func testVoiceOverIsToldWhatThePictureIs() throws {
+        let window = AppWindow.unshown()
+        defer { window.close() }
+        let view = try XCTUnwrap(window.window?.contentView)
+        XCTAssertTrue(view.isAccessibilityElement())
+        XCTAssertEqual(view.accessibilityRole(), .group)
+        XCTAssertEqual(view.accessibilityLabel(), "A on the PC")
+        window.hostTitleChanged("B")
+        XCTAssertEqual(view.accessibilityLabel(), "B on the PC")
+        (view as? MetalView)?.describe("")
+        XCTAssertEqual(view.accessibilityLabel(), "Picture from the PC")
+        // The card inside it is still reached.
+        let card = try XCTUnwrap(view as? MetalView)
+        card.onRetry = {}
+        card.setError("Lost", detail: "Gone.")
+        func named(_ name: String, in element: Any, depth: Int = 0) -> Bool {
+            guard depth < 12, let element = element as? NSAccessibilityProtocol else { return false }
+            return element.accessibilityTitle() == name || element.accessibilityLabel() == name
+                || (element.accessibilityChildren() ?? []).contains { named(name, in: $0, depth: depth + 1) }
+        }
+        XCTAssertTrue(named("Try Again", in: view))
+    }
+
     func testAnEnlargedWindowKeepsItsSize() throws {
         let room = CGRect(x: 0, y: 0, width: 1024, height: 576)
         for size in [CGSize(width: 1201, height: 675), CGSize(width: 1183, height: 641),

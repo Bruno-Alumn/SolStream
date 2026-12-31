@@ -413,6 +413,15 @@ public final class MetalView: NSView {
         if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
     }
 
+    /// What VoiceOver says this view is: without it, the largest part of the
+    /// window was nothing at all to it. A group, so that the card's words and
+    /// its Try Again are still reached inside.
+    public func describe(_ title: String) {
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(title.isEmpty ? "Picture from the PC" : "\(title) on the PC")
+    }
+
     /// Whether a status or error card is up.
     public var isShowingStatus: Bool { !overlay.isHidden }
     /// A card is up and it is a busy one, not an error.

@@ -738,6 +738,15 @@ final class SettingsWindowTests: XCTestCase {
         expect(.installed("10.10.10"),
                status: "Update 10.10.10 is installed. Restarts after the stream.",
                action: nil, enabled: false)
+        // Back at the app list the stream is closed, and it still waits.
+        updater.session = .atPicker
+        expect(.ready("10.10.10"), status: "Update 10.10.10 is ready to install.",
+               action: "Install on leaving")
+        expect(.waitingForStream("10.10.10"), status: "Update 10.10.10 installs when you leave this PC.",
+               action: "Don't install")
+        expect(.installed("10.10.10"),
+               status: "Update 10.10.10 is installed. Restarts when you leave.",
+               action: nil, enabled: false)
         updater.isStreaming = false
         expect(.available("10.10.10"), status: "Update 10.10.10 is available.", action: "Download")
 
