@@ -66,7 +66,12 @@ enum AppLauncher {
         try fileManager.createDirectory(at: resources, withIntermediateDirectories: true)
 
         let name = bundle.deletingPathExtension().lastPathComponent
-        let plist = infoPlist(name: name, identifier: identifier(for: link, opener: opener))
+        // One remade keeps its identifier, which its address is part of: the
+        // PC may be at another address by now.
+        let own = writtenIdentifier(of: bundle)
+            .flatMap { $0.hasPrefix(opener + ".app.") ? $0 : nil }
+        let plist = infoPlist(name: name,
+                              identifier: own ?? identifier(for: link, opener: opener))
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Info.plist"))
 
@@ -93,7 +98,7 @@ enum AppLauncher {
     }
 
     /// Where `link`'s launcher goes: the one already made for this app on
-    /// this PC if there is one, else the first free of "<app> (PC)",
+    /// this PC, at whichever of its addresses, if there is one, else the first free of "<app> (PC)",
     /// "<app> (<host>)", "<app> (PC 2)" and on. Never another app's: two Start
     /// Menu apps of one name, or of names that clean up the same, had one
     /// launcher between them, and the Dock icon of the first opened the second.
@@ -109,7 +114,7 @@ enum AppLauncher {
             at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
             .filter { $0.pathExtension == "app" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        if let own = existing.first(where: { Self.link(inLauncher: $0)?.sameApp(as: link) == true }) {
+        if let own = existing.first(where: { Self.link(inLauncher: $0)?.sameAppAnywhere(as: link) == true }) {
             // Under the folder as the caller named it: a listing gives the
             // resolved path (/private/var for /var), another spelling of the
             // same place, which compared as a different launcher.
@@ -123,6 +128,16 @@ enum AppLauncher {
         candidates.append("\(base) (\(identifier(for: link, opener: "x").suffix(6)))")
         let urls = candidates.map { folder.appendingPathComponent("\($0).app", isDirectory: true) }
         return urls.first { !FileManager.default.fileExists(atPath: $0.path) } ?? urls[urls.count - 1]
+    }
+
+    /// The bundle identifier a launcher at `url` was given. Read from the file:
+    /// `Bundle` keeps what it read of a launcher since replaced.
+    private static func writtenIdentifier(of url: URL) -> String? {
+        let file = url.appendingPathComponent("Contents/Info.plist")
+        let plist = (try? Data(contentsOf: file)).flatMap {
+            try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any]
+        }
+        return plist?["CFBundleIdentifier"] as? String
     }
 
     /// The link a launcher at `url` carries, if it is one of ours.

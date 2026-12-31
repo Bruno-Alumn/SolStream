@@ -527,8 +527,15 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
         guard isOpen else { return }
         let typed = manualField?.stringValue ?? ""
         let caret = manualField?.currentEditor()?.selectedRange
+        // The row the arrows were on, too: back on the PC on show, Return
+        // chose that one, and ⌘⌫ took its address away.
+        let current = rows.indices.contains(highlighted) ? rows[highlighted].address : nil
         closeList(commit: false)
         openList()
+        if let index = rows.firstIndex(where: { $0.address == current }), index != highlighted {
+            highlighted = index
+            applyHighlight()
+        }
         guard let field = manualField else { return }
         field.stringValue = typed
         if let caret {
@@ -647,7 +654,7 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
             move(by: 1); return true
         case 126:  // ↑
             move(by: -1); return true
-        case 36:   // ⏎ commits the highlighted row
+        case 36, 76:   // ⏎, the keypad's too, commits the highlighted row
             if rows.indices.contains(highlighted) {
                 selectedAddress = rows[highlighted].address
                 closeList(commit: true)

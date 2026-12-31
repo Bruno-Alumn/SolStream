@@ -141,6 +141,48 @@ final class HostDropdownTests: XCTestCase {
         XCTAssertEqual(panel.contentView?.accessibilityRole(), .list)
     }
 
+    private func key(_ code: UInt16, _ characters: String, in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+
+    /// A PC found while the arrows were on another row moved the highlight
+    /// back to the PC on show, and Return chose that one. The keypad's Enter,
+    /// which did nothing at all, chooses as Return does.
+    func testARebuiltListKeepsTheRowTheArrowsWereOn() throws {
+        let (dropdown, _) = makeDropdown()
+        dropdown.items = [Self.item("192.168.1.10"), Self.item("192.168.1.20")]
+        dropdown.setSelection(address: "192.168.1.10", name: nil, detail: [], dotState: .live)
+        var picked: [String] = []
+        dropdown.onPick = { picked.append($0) }
+        dropdown.openForTesting()
+        let panel = try XCTUnwrap(dropdown.listWindow)
+        panel.contentView?.keyDown(with: try key(125, "\u{F701}", in: panel))
+
+        dropdown.items = [Self.item("192.168.1.30"), Self.item("192.168.1.10"),
+                          Self.item("192.168.1.20")]
+        let rebuilt = try XCTUnwrap(dropdown.listWindow)
+        XCTAssertFalse(rebuilt === panel, "rebuilt")
+        XCTAssertTrue(dropdown.accessibleCurrentRowForTesting?.hasPrefix("192.168.1.20") == true)
+        rebuilt.contentView?.keyDown(with: try key(76, "\u{3}", in: rebuilt))
+        XCTAssertEqual(picked, ["192.168.1.20"])
+        XCTAssertNil(dropdown.listWindow)
+    }
+
+    /// Gone from the list, the row leaves the highlight on the PC on show.
+    func testARebuiltListWithoutTheHighlightedRowFallsBack() throws {
+        let (dropdown, _) = makeDropdown()
+        dropdown.items = [Self.item("192.168.1.10"), Self.item("192.168.1.20")]
+        dropdown.setSelection(address: "192.168.1.10", name: nil, detail: [], dotState: .live)
+        dropdown.openForTesting()
+        let panel = try XCTUnwrap(dropdown.listWindow)
+        panel.contentView?.keyDown(with: try key(125, "\u{F701}", in: panel))
+        dropdown.items = [Self.item("192.168.1.10")]
+        XCTAssertTrue(dropdown.accessibleCurrentRowForTesting?.hasPrefix("192.168.1.10") == true)
+    }
+
     /// The list open, and an address half typed into its last row.
     private func typeIntoTheList(_ dropdown: HostDropdown, _ text: String) throws -> (NSWindow, DS.Field) {
         dropdown.openForTesting()

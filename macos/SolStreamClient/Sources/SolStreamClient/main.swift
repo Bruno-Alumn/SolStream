@@ -4442,6 +4442,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                answered: Bool, reason: String) {
         let what = Follow.describe(opened)
         guard let target else {
+            // As in `followMissed`: asked about again with the next picture.
+            if !answered { missedOpens.add(opened) }
             Log.info("[follow] not following \(what): "
                      + (answered ? "it has gone again" : "the PC did not answer"))
             return
@@ -5052,17 +5054,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// where two PCs have an app of the same name.
     static func dockOpenEntries(launchers: [AppLink], last: AppLink?,
                                 streaming: [AppLink]) -> [(title: String, link: AppLink)] {
-        let onScreen = { (link: AppLink) in streaming.contains { $0.likelySameApp(as: link) } }
+        let onScreen = { (link: AppLink) in streaming.contains { $0.likelySameAppAnywhere(as: link) } }
         // Each app once, whatever repeats the folder holds.
         var unique: [AppLink] = []
-        for link in launchers where !onScreen(link) && !unique.contains(where: { $0.likelySameApp(as: link) }) {
+        for link in launchers where !onScreen(link) && !unique.contains(where: { $0.likelySameAppAnywhere(as: link) }) {
             unique.append(link)
         }
         let sorted = unique.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
         let reopen = last.flatMap { last in
-            onScreen(last) || unique.contains(where: { $0.likelySameApp(as: last) }) ? nil : last
+            onScreen(last) || unique.contains(where: { $0.likelySameAppAnywhere(as: last) }) ? nil : last
         }
         let listed = sorted + (reopen.map { [$0] } ?? [])
         func title(_ link: AppLink, _ verb: String) -> String {

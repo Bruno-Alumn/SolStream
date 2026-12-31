@@ -80,6 +80,16 @@ struct AppLink: Codable, Equatable {
                                && name.caseInsensitiveCompare(other.name) == .orderedSame)
     }
 
+    /// `sameApp`, with the PC known at either of the two addresses.
+    func sameAppAnywhere(as other: AppLink) -> Bool {
+        at(anyOf: [other.host]).sameApp(as: other)
+    }
+
+    /// `likelySameApp`, with the PC known at either of the two addresses.
+    func likelySameAppAnywhere(as other: AppLink) -> Bool {
+        at(anyOf: [other.host]).likelySameApp(as: other)
+    }
+
     func sameApp(as other: AppLink) -> Bool {
         guard Self.sameHost(host, other.host) else { return false }
         if let path, let otherPath = other.path {

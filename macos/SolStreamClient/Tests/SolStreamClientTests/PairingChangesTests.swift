@@ -64,6 +64,40 @@ final class PairingChangesTests: XCTestCase {
         XCTAssertNil(TokenStore.token(for: "::1"), "forgotten pairing is back on disk")
     }
 
+    /// Add to Dock over Tailscale, for an app added at home: the same
+    /// launcher, not a second one, and still the app Launch Services knows.
+    func testALauncherIsTheSameAtThePCsOtherAddress() throws {
+        pair("192.168.1.20", "TEST-PC", old)
+        pair("100.101.102.103", "TEST-PC", old)
+        pair("192.168.1.77", "OTHER-PC", new)
+        let home = AppLink(host: "192.168.1.20", name: "Paint", path: #"C:\Paint.lnk"#)
+        var away = home, other = home
+        away.host = "100.101.102.103"
+        other.host = "192.168.1.77"
+        func identifier(_ launcher: URL) throws -> String? {
+            let data = try Data(contentsOf: launcher.appendingPathComponent("Contents/Info.plist"))
+            return (try PropertyListSerialization.propertyList(from: data, format: nil)
+                as? [String: Any])?["CFBundleIdentifier"] as? String
+        }
+        let apps = folder.appendingPathComponent("apps", isDirectory: true)
+        let first = try AppLauncher.make(home, icon: nil, opener: "x", in: apps)
+        let known = try identifier(first)
+        let again = try AppLauncher.make(away, icon: nil, opener: "x", in: apps)
+        XCTAssertEqual(again.lastPathComponent, first.lastPathComponent)
+        XCTAssertEqual(try identifier(again), known)
+        XCTAssertEqual(AppLauncher.all(in: apps), [away])
+
+        // Another PC's is another launcher, and the menu names both.
+        _ = try AppLauncher.make(other, icon: nil, opener: "x", in: apps)
+        XCTAssertEqual(AppLauncher.all(in: apps).count, 2)
+        XCTAssertEqual(AppDelegate.dockOpenEntries(launchers: [home, away], last: away,
+                                                   streaming: []).map(\.title), ["Open Paint"])
+        XCTAssertTrue(AppDelegate.dockOpenEntries(launchers: [home], last: nil,
+                                                  streaming: [away]).isEmpty)
+        XCTAssertEqual(AppDelegate.dockOpenEntries(launchers: [home, other], last: nil,
+                                                   streaming: []).count, 2)
+    }
+
     /// Paired again at one address, a PC is not asked for again at another.
     func testAPCPairedAgainIsKnownAtItsOtherAddress() throws {
         pair("::1", "TEST-PC", old)
