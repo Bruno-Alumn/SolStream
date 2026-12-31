@@ -17,10 +17,13 @@ namespace solstream {
 ///
 /// Not under 72, where it could no longer be read; whole, as Windows' own are.
 inline int FittedDpi(int dpi, float wanted, int room) {
-    if (wanted <= 0.0f || room <= 0 || wanted * (float) dpi / 96.0f <= (float) room) {
+    // A hundredth of a pixel is rounding: a window that just fits asks this
+    // again of its own height, and must not shrink a step at every paint.
+    const float space = (float) room + 0.01f;
+    if (wanted <= 0.0f || room <= 0 || wanted * (float) dpi / 96.0f <= space) {
         return dpi;
     }
-    const int fitted = (int) std::floor((float) room * 96.0f / wanted);
+    const int fitted = (int) std::floor(space * 96.0f / wanted);
     return (std::min)(dpi, (std::max)(fitted, 72));
 }
 
