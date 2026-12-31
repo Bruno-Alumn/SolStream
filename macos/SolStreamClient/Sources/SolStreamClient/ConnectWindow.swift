@@ -1312,7 +1312,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         let alert = NSAlert()
         alert.messageText = Self.forgetPairingQuestion(name ?? item.address)
         alert.informativeText = Self.forgetPairingDetail
-        alert.addButton(withTitle: "Forget")
+        alert.addDestructiveButton(withTitle: "Forget")
         alert.addButton(withTitle: "Cancel")
         let launchers = PairingForget.launcherCount(for: hosts)
         let removeLaunchers = NSButton(
@@ -1333,8 +1333,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
     static let forgetPairingDetail = """
         SolStream will forget this PC's pairing token. To connect again, enter \
-        the token shown on SolStream's own window on that PC, under "Pairing \
-        token". Other PCs stay paired.
+        the token shown in SolStream's window on that PC. Other PCs stay paired.
         """
 
     /// Rows for the list: what is on the network now, then what was used before.
@@ -1441,10 +1440,14 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 enum ConnectHint {
     static let pairingNeeded = "To pair, type in the token SolStream shows on the PC."
     static let paired = "Connect to see the PC's open windows and apps."
-    /// The hint as VoiceOver says it: that the PC answers is in the row above,
+    /// The hint as VoiceOver says it: whether the PC answers is in the row above,
     /// which is not read out when it changes.
     static func spoken(_ hint: String) -> String {
-        hint == paired ? "Paired and answering. " + hint : hint
+        switch hint {
+        case paired: return "Paired and answering. " + hint
+        case asleep, notAnswering, keptOffNetwork: return "Not answering. " + hint
+        default: return hint
+        }
     }
     static func found(_ names: String) -> String { "Found \(names) on this network." }
     static let cannotSearch = "Can't search the network. Check this Mac is online and SolStream "
@@ -1470,11 +1473,12 @@ enum ConnectHint {
         + "from here."
     static let stillNotAnswering = "Still not answering. If the PC is awake, sign in to Windows; "
         + "if not, Wake-on-LAN may be off, or it's on another network."
-    static let asleep = "Not answering. The PC may be asleep, or nobody is signed in to Windows."
-    static let notAnswering = "Not answering. Check SolStream is open on the PC, and that no "
+    // These three stand under a PC marked "Not answering"; `spoken` says so.
+    static let asleep = "The PC may be asleep, or nobody is signed in to Windows."
+    static let notAnswering = "Check SolStream is open on the PC, and that no "
         + "firewall on this Mac or the PC is blocking it."
     /// The same with Local Network access refused, over the link that opens it.
-    static let keptOffNetwork = "Not answering. SolStream seems to be kept off this network: "
+    static let keptOffNetwork = "SolStream seems to be kept off this network: "
         + "allow it under Local Network on this Mac."
     /// Nothing found, and nothing typed, for `ConnectWindow.searchWait`.
     static let nothingFound = "No PC found yet. If SolStream is open on yours, click above and "

@@ -1,5 +1,7 @@
+import AppKit
 import XCTest
 @testable import AgentChannel
+@testable import SolStreamClient
 
 /// What the Mac says when the PC won't quit an app.
 final class QuitAppTests: XCTestCase {
@@ -28,5 +30,17 @@ final class QuitAppTests: XCTestCase {
     func testAnythingElseStillSaysSomething() {
         XCTAssertFalse(AgentConnection.quitRefusal([:]).isEmpty)
         XCTAssertFalse(AgentConnection.quitRefusal(["ok": false, "reason": ""]).isEmpty)
+    }
+
+    /// Return does not force quit, nor forget every PC; Escape still cancels.
+    @MainActor
+    func testReturnDoesNothingThatCannotBeUndone() {
+        _ = NSApplication.shared
+        for alert in [AppDelegate.forceQuitAlert(name: "Word"), AppDelegate.forgetAllAlert()] {
+            alert.layout()
+            XCTAssertTrue(alert.buttons[0].hasDestructiveAction)
+            XCTAssertFalse(alert.buttons.contains { $0.keyEquivalent == "\r" })
+            XCTAssertEqual(alert.buttons[1].keyEquivalent, "\u{1b}")
+        }
     }
 }

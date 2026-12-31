@@ -361,7 +361,7 @@ final class QualityPill: DS.Box {
             choice.target = self
             choice.action = #selector(titleBarChosen(_:))
             choice.selectedSegment = hidesTitleBar ? 1 : 0
-            choice.toolTip = "Hide leaves the app's own minimise, maximise and close out of the "
+            choice.toolTip = "Hide leaves the app's own minimize, maximize and close out of the "
                 + "picture, with whatever shares their strip. Kept for this app."
             titleBarRow = setting("Title bar", choice)
         }

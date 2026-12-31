@@ -35,9 +35,7 @@ final class NoteWrapTests: XCTestCase {
     }
 
     private let secureDesktop = AppDelegate.inputBlockedNote("secureDesktop", app: nil)!
-    private let folders = "Only files can be sent, not folders -- apps and some documents are "
-        + "folders inside -- nor links to nothing. Compress a folder first (Control-click > "
-        + "Compress), then drop the .zip."
+    private let folders = AppWindow.onlyFilesText
     /// The longest there is: a send that failed part way, with files across
     /// and others left out.
     private var couldNotSend: [String] {

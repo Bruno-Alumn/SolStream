@@ -1181,8 +1181,8 @@ Screen Describe(const HostStatus& status) {
         screen.mark = Mark::NeedsYou;
         screen.code.clear();
         if (screen.connected) {
-            screen.why = L"You can install it once your Mac has disconnected — "
-                         L"installing restarts SolStream on this PC.";
+            screen.why = L"You can install it once your Mac has disconnected. "
+                         L"Installing restarts SolStream on this PC.";
         } else {
             // The logon choice is kept (InstalledOptions reads it back), so
             // the only thing worth warning about is the permission prompt.
@@ -1252,8 +1252,8 @@ Screen Describe(const HostStatus& status) {
     // is the monitor's size rather than the Mac's, so the picture is scaled.
     if (!status.virtual_display) {
         screen.what = L"Streaming your main display.";
-        screen.why = L"That works, but everything on that display goes to your Mac — "
-                     L"including anything you drag over the application — and the "
+        screen.why = L"That works, but everything on that display goes to your Mac, "
+                     L"including anything you drag over the application, and the "
                      L"picture is your monitor's size rather than your Mac's. ";
         screen.mark = Mark::NeedsYou;
         // No button where pressing it can only fail: the driver that is here

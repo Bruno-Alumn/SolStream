@@ -779,3 +779,15 @@ public enum DS {
         public override var focusRingMaskBounds: NSRect { bounds }
     }
 }
+
+public extension NSAlert {
+    /// A first button whose work cannot be undone: shown as such, and not what
+    /// Return presses, which AppKit gives the first button. Escape still cancels.
+    @discardableResult
+    func addDestructiveButton(withTitle title: String) -> NSButton {
+        let button = addButton(withTitle: title)
+        button.hasDestructiveAction = true
+        button.keyEquivalent = ""
+        return button
+    }
+}

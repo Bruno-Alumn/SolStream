@@ -1994,8 +1994,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = """
             \(pcLabel(host)) has no virtual display for SolStream to put \(names) on, so it will \
             capture that whole monitor and show you a piece of the picture. Everything \
-            else on the monitor is captured with it — every other window, and anything \
-            that opens there while you are connected — and all of it crosses the network.
+            else on the monitor is captured with it, including any window that opens there \
+            while you're connected, and all of it crosses the network.
 
             SolStream's own virtual display on \(pcLabel(host)) is what lets it send just the \
             app. Set it up from SolStream on the PC.
@@ -4906,7 +4906,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.messageText = "Force quit \u{201C}\(name)\u{201D} on the PC?"
         alert.informativeText = "Anything not saved in it will be lost. Use this only "
             + "when the app has stopped responding."
-        alert.addButton(withTitle: "Force Quit")
+        alert.addDestructiveButton(withTitle: "Force Quit")
         alert.addButton(withTitle: "Cancel")
         return alert
     }
@@ -4965,10 +4965,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             Log.info("[quit] the PC refused: \(reason)")
-            let alert = NSAlert()
-            alert.messageText = "Couldn\u{2019}t quit \u{201C}\(name)\u{201D}"
-            alert.informativeText = reason
-            alert.runModal()
+            Self.inform("Couldn't quit \u{201C}\(name)\u{201D}", reason, over: target.window)
         }
     }
 
@@ -5181,8 +5178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return "The PC's screen saver is on, and SolStream can't control it. Wake the PC at "
                 + "its own mouse or keyboard."
         case "secureDesktop":
-            return "Windows is showing a secure screen -- a permission prompt, Ctrl+Alt+Del or "
-                + "the lock screen -- that SolStream can't control. Answer it at the PC."
+            return "SolStream can't control the secure screen Windows is showing: a permission "
+                + "prompt, Ctrl+Alt+Del or the lock screen. Answer it at the PC."
         case "elevated":
             let name = (app?.isEmpty == false ? app! : "The app in front")
             return "\(name) runs as administrator on the PC, so SolStream can't control it. "
@@ -5213,16 +5210,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func forgetHosts() {
+    static func forgetAllAlert() -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "Forget paired PCs?"
         alert.informativeText = """
-            SolStream will forget the pairing token it holds for each PC, \
-            and the list of PCs used before. You will need to enter the token again — it is shown on SolStream's \
-            own window on that PC, under "Pairing token".
+            SolStream will forget the pairing token of each PC, and the list of PCs used before. \
+            To connect again, enter the token shown in SolStream's window on that PC.
             """
-        alert.addButton(withTitle: "Forget")
+        alert.addDestructiveButton(withTitle: "Forget")
         alert.addButton(withTitle: "Cancel")
+        return alert
+    }
+
+    @objc private func forgetHosts() {
+        let alert = Self.forgetAllAlert()
         // The Dock launchers too, when asked: each would only ask for a token
         // now. Asked rather than done, since they are icons someone placed.
         let launchers = NSButton(checkboxWithTitle: "Also remove the Dock launchers for their apps",

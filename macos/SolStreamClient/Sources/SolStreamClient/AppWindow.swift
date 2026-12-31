@@ -2062,9 +2062,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let files = dropped.map(\.url)
         let names = dropped.map(\.name)
         guard !files.isEmpty else {
-            say("Only files can be sent, not folders -- apps and some documents are folders "
-                + "inside -- nor links to nothing. Compress a folder first (Control-click > "
-                + "Compress), then drop the .zip.", for: 6)
+            say(Self.onlyFilesText, for: 6)
             return false
         }
         // Said when the rest have gone, not swallowed: a folder dropped with
@@ -2206,8 +2204,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Nothing dropped was a file.
+    static let onlyFilesText = "Only files can be sent, and apps and some documents are really "
+        + "folders. Control-click it, choose Compress, then drop the .zip."
+
     static func waitingToSendText(_ name: String) -> String {
-        "The connection to the PC dropped. \(shortName(name)) is sent again once it's back. "
+        "The connection to the PC dropped. \(shortName(name)) is sent again once it's back "
             + "· ⌃⌘. stops"
     }
 

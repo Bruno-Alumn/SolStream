@@ -214,7 +214,7 @@ final class QualityPillTests: XCTestCase {
         let detail = detail(hidesTitleBar: false) { chosen.append($0) }
         let toggle = try XCTUnwrap(Self.titleBarToggle(in: detail), "no title bar choice in the popover")
         XCTAssertEqual(toggle.selectedSegment, 0, "the title bar must show until it is hidden")
-        XCTAssertEqual(toggle.toolTip?.hasPrefix("Hide leaves the app's own minimise"), true)
+        XCTAssertEqual(toggle.toolTip?.hasPrefix("Hide leaves the app's own minimize"), true)
         Self.assertInside(detail, [toggle, try XCTUnwrap(Self.settingsLink(in: detail))])
         // One row more than the 460 the others keep to, for the apps that
         // draw their own title bar.
