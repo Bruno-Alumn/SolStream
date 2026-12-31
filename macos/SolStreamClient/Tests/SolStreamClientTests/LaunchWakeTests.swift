@@ -19,6 +19,8 @@ final class LaunchWakeTests: XCTestCase {
         let waking = LaunchWake.waking("gaming-pc", app: "Excel")
         XCTAssertTrue(waking.contains("Waking gaming-pc"))
         XCTAssertTrue(waking.contains("Excel"))
+        XCTAssertEqual(LaunchWake.waking("gaming-pc"),
+                       "Waking gaming-pc… This can take up to a minute.")
         let notWoken = LaunchWake.notWoken("gaming-pc")
         XCTAssertTrue(notWoken.contains("Wake-on-LAN"))
         XCTAssertTrue(notWoken.contains("signed in"))
@@ -29,6 +31,18 @@ final class LaunchWakeTests: XCTestCase {
         XCTAssertTrue(elsewhere.contains("Wake can't reach it"))
         XCTAssertTrue(elsewhere.contains("keeps trying"))
         XCTAssertFalse(elsewhere.contains("asleep"))
+    }
+
+    /// A wake the Connect window sent a while ago: the minute is counted from
+    /// then, not from when the list took it over.
+    func testTheMinuteRunsFromTheWake() {
+        let sent = Date().addingTimeInterval(-LaunchWake.wait)
+        let call = WakeCall([], again: [], clock: { sent }) { _ in true }
+        let said = expectation(description: "says it hasn't woken")
+        let wake = LaunchWake(call, retry: { XCTFail("still within the minute") },
+                              notWoken: said.fulfill)
+        wait(for: [said], timeout: LaunchWake.retryEvery + 5)
+        wake.stop()
     }
 
     func testStopsWhenTold() {

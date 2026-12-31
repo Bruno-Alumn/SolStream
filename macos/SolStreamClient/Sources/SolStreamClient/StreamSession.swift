@@ -747,6 +747,13 @@ final class StreamSession {
         Log.info("[session] \(count) window(s) attached")
     }
 
+    /// How many windows the pictures go to, for the tests.
+    var viewCount: Int {
+        sinkLock.lock()
+        defer { sinkLock.unlock() }
+        return sinks.count
+    }
+
     func detach(_ view: MetalView) {
         sinkLock.lock()
         sinks.removeAll { $0 === view }

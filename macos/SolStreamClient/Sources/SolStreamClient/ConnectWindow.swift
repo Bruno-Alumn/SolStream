@@ -58,8 +58,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// That wake, sent again for as long as the PC may still be waking.
     private(set) var wakeCall: WakeCall?
     /// Handed that wake when Connect is pressed before the PC has answered:
-    /// whoever connects now is the one waiting for it.
-    var onStillWaking: ((WakeCall) -> Void)?
+    /// whoever connects now is the one waiting for it. And whether the PC may
+    /// be waking, or is on a network this Mac isn't.
+    var onStillWaking: ((_ wake: WakeCall, _ mayBeWaking: Bool) -> Void)?
     /// Sends a wake; a test's own.
     var sendWake: ([WakeOnLAN.Target]) -> Bool = WakeOnLAN.wake
     /// The last Wake could not send its packet at all.
@@ -513,6 +514,10 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                 parts.append(.data(Self.latencyText(latency)))
             }
             dotState = .live
+        // Red and "Not answering" looked as if pressing Wake had done nothing.
+        case .some(false) where isWaking && !state.isRefused && state.addressProblem == nil:
+            parts.append(.words("Waking…"))
+            dotState = .working
         case .some(false):
             parts.append(.words(state.addressProblem == .unknownName ? "Name not found"
                 : state.addressProblem == .ipv6Only ? "IPv6 only"
@@ -1126,10 +1131,10 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         // host out of the five kept. A PC that is merely slow to answer its
         // probe -- through a relay, or still waking -- is kept.
         if state.addressProblem == nil { remember(host: host) }
-        let waking = wakeCall
+        let wake = wakeCall, mayBeWaking = isWaking
         close()
         onConnect(host)
-        if let waking { onStillWaking?(waking) }
+        if let wake, mayBeWaking || wakeElsewhere { onStillWaking?(wake, mayBeWaking) }
     }
 
     /// Whether to offer the Local Network settings: the search is denied,
@@ -1210,11 +1215,13 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         if keptOff { return ConnectHint.keptOffNetwork }
         if wakeFailed { return ConnectHint.wakeFailed }
         if wakeElsewhere { return ConnectHint.wakeOtherNetwork }
-        if let wokeAt {
-            return Date().timeIntervalSince(wokeAt) < Self.wakeWait
-                ? ConnectHint.waking : ConnectHint.stillNotAnswering
-        }
+        if wokeAt != nil { return isWaking ? ConnectHint.waking : ConnectHint.stillNotAnswering }
         return canWake ? ConnectHint.asleep : ConnectHint.notAnswering
+    }
+
+    /// Wake was pressed for the PC shown, and it may still be waking.
+    private var isWaking: Bool {
+        wokeAt.map { Date().timeIntervalSince($0) < Self.wakeWait } ?? false
     }
 
     /// How long a PC is given to wake before the hint says it has not.
@@ -1487,6 +1494,7 @@ enum ConnectHint {
         switch hint {
         case paired: return "Paired and answering. " + hint
         case asleep, notAnswering: return "Not answering. " + hint
+        case waking: return "Waking the PC. " + hint
         default: return hint
         }
     }
@@ -1511,7 +1519,8 @@ enum ConnectHint {
     static let refused = "Something is at this address, but SolStream isn't answering. "
         + "If it's your PC, sign in to Windows or open SolStream."
     static let wakeFailed = "Couldn't send the wake signal from this Mac. Check it's on a network."
-    static let waking = "Waking the PC… This can take up to a minute."
+    // Under a PC marked "Waking…"; `spoken` says that too.
+    static let waking = "This can take up to a minute."
     static let wakeOtherNetwork = "This Mac isn't on the PC's network, so Wake can't reach it "
         + "from here."
     static let stillNotAnswering = "Still not answering. If the PC is awake, sign in to Windows; "

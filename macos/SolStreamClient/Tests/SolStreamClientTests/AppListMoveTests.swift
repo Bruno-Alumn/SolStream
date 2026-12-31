@@ -91,6 +91,34 @@ final class AppListMoveTests: XCTestCase {
         XCTAssertNil(app.streamHost)
     }
 
+    /// Connect pressed while the PC wakes: the list says it is waking, and
+    /// lets the wake go once it answers.
+    func testAWakeFromTheConnectWindowGoesOnInTheList() throws {
+        let proof = Held()
+        let host = ScriptedHost { _, connection in
+            _ = connection.greetAndAuthenticate(token: Self.token, beforeAnswer: proof.wait)
+        }
+        port = try host.start(on: NWEndpoint.Host(Self.new))
+        hosts.append(host)
+        pair(at: Self.new)
+        agent = AgentConnection(host: Self.new, port: port, token: Self.token)
+        app.showPicker(host: Self.new, reusing: agent)
+        let list = try XCTUnwrap(app.picker)
+        weak var wake: WakeCall?
+        app.goOnWaking({ let made = WakeCall([]) { _ in true }; wake = made; return made }(),
+                       mayBeWaking: true)
+        XCTAssertEqual(list.statusText, "Waking TEST-PC… This can take up to a minute.")
+        XCTAssertEqual(app.launchWake?.isRunning, true)
+        XCTAssertNotNil(wake)
+
+        agent.connect()
+        waitUntil("the PC is asked to prove itself") { proof.isReached }
+        proof.release()
+        waitUntil("the wake is let go of") { wake == nil }
+        XCTAssertEqual(app.launchWake?.isRunning, false)
+        XCTAssertFalse(list.statusText.contains("Waking"))
+    }
+
     /// Away from home nobody answers by name, and an address it is paired at does.
     func testThePCIsFoundAtAnotherAddressItIsPairedAt() throws {
         try loseStream()

@@ -28,9 +28,9 @@ final class LaunchWake {
         return tick % slowTicks == 0 ? .retry : .rest
     }
 
-    /// What the picker says while it waits.
-    static func waking(_ host: String, app: String) -> String {
-        "Waking \(host) to open \(app)… This can take up to a minute."
+    /// What the picker says while it waits; `app` is what a launcher asked for.
+    static func waking(_ host: String, app: String? = nil) -> String {
+        "Waking \(host)" + (app.map { " to open \($0)" } ?? "") + "… This can take up to a minute."
     }
 
     /// What it says, at once, when the PC's network is one this Mac isn't on:
@@ -59,7 +59,8 @@ final class LaunchWake {
     /// Runs until stopped: when the PC answers, or the picker goes.
     init(_ call: WakeCall? = nil, retry: @escaping () -> Void, notWoken: @escaping () -> Void) {
         self.call = call
-        startedAt = Date()
+        // The minute runs from the wake, which the Connect window may have sent.
+        startedAt = call?.sentAt ?? Date()
         let timer = Timer(timeInterval: Self.retryEvery, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.tick += 1

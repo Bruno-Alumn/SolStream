@@ -29,7 +29,7 @@ final class ConnectHintTests: XCTestCase {
             XCTAssertFalse(hint.contains("Not answering"), "said twice on screen: \(hint)")
             XCTAssertTrue(ConnectHint.spoken(hint).hasPrefix("Not answering."))
         }
-        XCTAssertEqual(ConnectHint.spoken(ConnectHint.waking), ConnectHint.waking)
+        XCTAssertEqual(ConnectHint.spoken(ConnectHint.waking), "Waking the PC. This can take up to a minute.")
     }
 
     /// A PC answering at once is not "0 ms" away.

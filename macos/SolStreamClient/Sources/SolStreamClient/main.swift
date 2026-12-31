@@ -147,9 +147,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var tokenPromptParent: NSWindow?
     /// The PC being woken for `pendingOpen`; see `LaunchWake`. Kept once it
     /// has given up, so one launcher click wakes the PC once.
-    private var launchWake: LaunchWake?
-    /// A wake pressed in the Connect window, whose PC had not answered when
-    /// Connect was: sent again until it does, or the picker goes.
+    private(set) var launchWake: LaunchWake?
+    /// A wake pressed in the Connect window for a PC on a network this Mac
+    /// isn't on, as far as it knows: sent again until it answers, or the
+    /// picker goes. One that may be waking is `launchWake`'s.
     private(set) var handedWake: WakeCall?
     /// The search for a launcher's PC at another address; see `MovedPC`.
     private var movedPC: MovedPC?
@@ -957,6 +958,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.info("[app] \(host) is not answering; woke it to open \"\(link.name)\"")
             picker.showWaiting(LaunchWake.waking(label, app: link.name))
         }
+        startLaunchWake(call, host: host, agent: agent, picker: picker, elsewhere: elsewhere)
+        return true
+    }
+
+    /// Connect was pressed in the Connect window while its Wake may still be
+    /// at work. The picker goes on from there: it says the PC is waking, tries
+    /// every few seconds, and says so when a minute has gone by. It used to
+    /// say, in red, that the PC does not answer and to check it is awake.
+    func goOnWaking(_ call: WakeCall, mayBeWaking: Bool) {
+        guard mayBeWaking, launchWake == nil, let picker, let agent, let host = pickerHost else {
+            handedWake = call
+            return
+        }
+        picker.showWaiting(LaunchWake.waking(pcLabel(host), app: pendingOpen?.name))
+        startLaunchWake(call, host: host, agent: agent, picker: picker, elsewhere: false)
+    }
+
+    private func startLaunchWake(_ call: WakeCall, host: String, agent: AgentConnection,
+                                 picker: AppPicker, elsewhere: Bool) {
+        let label = pcLabel(host)
         launchWake = LaunchWake(call, retry: { [weak self, weak agent] in
             agent?.retryUnanswered()
             self?.lookAgain(for: agent)
@@ -968,7 +989,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !elsewhere else { return }
             picker?.showFailure(LaunchWake.notWoken(label), isConnection: true)
         })
-        return true
     }
 
     /// What to open for `link`: the window `windowID` names while the PC still
@@ -1149,7 +1169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = ConnectWindow { [weak self] host in
             self?.showPicker(host: host)
         }
-        window.onStillWaking = { [weak self] in self?.handedWake = $0 }
+        window.onStillWaking = { [weak self] in self?.goOnWaking($0, mayBeWaking: $1) }
         connectWindow = window
         window.show()
     }

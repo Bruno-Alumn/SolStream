@@ -394,6 +394,8 @@ final class ConnectWindowTests: XCTestCase {
             connect.wakeButton.performClick(nil)
             XCTAssertEqual(sent, 1, ending)
             XCTAssertNotNil(connect.wakeCall, ending)
+            XCTAssertTrue(shown(in: window).contains("Waking…"), "the row says so too")
+            XCTAssertFalse(shown(in: window).contains("Not answering"))
             switch ending {
             case "answers":
                 world.answering.insert("192.168.1.20")
@@ -414,7 +416,8 @@ final class ConnectWindowTests: XCTestCase {
         let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === connect })
         addTeardownBlock { connect.close() }
         var handed: WakeCall?
-        connect.onStillWaking = { handed = $0 }
+        var mayBeWaking = true
+        connect.onStillWaking = { (handed, mayBeWaking) = ($0, $1) }
         connect.interfaceBroadcasts = { [in_addr_t(inet_addr("10.0.0.255"))] }
         connect.sendWake = { _ in true }
         try pick("192.168.1.20", in: window)
@@ -424,7 +427,27 @@ final class ConnectWindowTests: XCTestCase {
         connect.connectButton.performClick(nil)
         XCTAssertEqual(asked, ["192.168.1.20"])
         XCTAssertNotNil(handed, "Connect ended the wake")
+        XCTAssertFalse(mayBeWaking, "not on its network, as far as this Mac knows")
         XCTAssertNil(connect.wakeCall)
+    }
+
+    /// Connect pressed while the PC may still be waking says that it may.
+    func testConnectSaysThePCMayBeWaking() throws {
+        WakeOnLAN.setTargets([.init(mac: "0A:1B:C2:00:FF:09", broadcast: "192.168.1.255")],
+                             for: "192.168.1.20", in: defaults)
+        let connect = ConnectWindow(onConnect: { _ in }, readTailscale: { .missing },
+                                    reach: { _ in false }, defaults: defaults)
+        let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === connect })
+        addTeardownBlock { connect.close() }
+        connect.interfaceBroadcasts = { [in_addr_t(inet_addr("192.168.1.255"))] }
+        connect.sendWake = { _ in true }
+        var handed: Bool?
+        connect.onStillWaking = { handed = $1 }
+        try pick("192.168.1.20", in: window)
+        waitUntil { !connect.wakeButton.isHidden }
+        connect.wakeButton.performClick(nil)
+        connect.connectButton.performClick(nil)
+        XCTAssertEqual(handed, true)
     }
 
     /// Closed -- Connect pressed, say -- the window takes no more answers:

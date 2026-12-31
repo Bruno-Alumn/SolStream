@@ -186,6 +186,8 @@ final class WakeCall {
 
     /// Whether the first could be sent at all; when not, there are no more.
     let wasSent: Bool
+    /// When the first went out.
+    let sentAt: Date
     private var timers: [Timer] = []
 
     /// How late one may still go out. A Mac put to sleep in between sends
@@ -196,9 +198,10 @@ final class WakeCall {
     init(_ targets: [WakeOnLAN.Target], again: [TimeInterval] = WakeCall.again,
          clock: @escaping () -> Date = Date.init,
          send: @escaping ([WakeOnLAN.Target]) -> Bool = WakeOnLAN.wake) {
+        let sent = clock()
+        sentAt = sent
         wasSent = send(targets)
         guard wasSent else { return }
-        let sent = clock()
         timers = again.map { wait in
             let timer = Timer(timeInterval: wait, repeats: false) { _ in
                 guard clock().timeIntervalSince(sent) < wait + Self.latest else { return }

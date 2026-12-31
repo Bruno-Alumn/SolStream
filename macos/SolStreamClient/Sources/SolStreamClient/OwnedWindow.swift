@@ -233,7 +233,8 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
     /// this is the one that still works after a reconnect, when the host has
     /// forgotten what it told the last connection about. Not while a launch
     /// is out, which would hold the answer back until it is answered.
-    private func startPolling() {
+    /// Not private: the tests put no window on screen, as `show` would.
+    func startPolling() {
         let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self, !self.isClosing, !self.pollInFlight,
                   !self.agent.isLaunching else { return }
