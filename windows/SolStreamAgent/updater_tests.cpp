@@ -887,11 +887,11 @@ void TestInsideWatch() {
     for (int width = 600; width > 400; width -= 10) {
         CHECK(!watch.Left(dialog, RECT{0, 0, width, 600}));
     }
-    const RECT small{0, 0, 410, 600};
-    CHECK(!watch.Left(dialog, small) && !watch.Left(dialog, small));
-    CHECK(watch.Left(dialog, small));
+    const RECT narrow{0, 0, 410, 600};
+    CHECK(!watch.Left(dialog, narrow) && !watch.Left(dialog, narrow));
+    CHECK(watch.Left(dialog, narrow));
     // Back inside, it starts over.
-    CHECK(!watch.Left(dialog, parent) && !watch.Left(dialog, small));
+    CHECK(!watch.Left(dialog, parent) && !watch.Left(dialog, narrow));
 }
 
 void TestMeasuredFurniture() {
