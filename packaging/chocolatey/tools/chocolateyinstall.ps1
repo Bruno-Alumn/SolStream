@@ -27,8 +27,8 @@ if ($pp['NoDesktopShortcut'] -or $pp['NoStartMenu'] -or $pp['NoLogon']) { $argum
 $packageArgs = @{
   packageName    = $env:ChocolateyPackageName
   fileType       = 'exe'
-  url64bit       = 'https://github.com/Bruno-Alumn/SolStream/releases/download/v2.9.0/SolStreamSetup-2.9.0.exe'
-  checksum64     = '3650100722ce2e339a6bf91bdf49adc65eefb905f5702b63fc08d23af52ddb33'
+  url64bit       = 'https://github.com/Bruno-Alumn/SolStream/releases/download/v2.10.0/SolStreamSetup-2.10.0.exe'
+  checksum64     = 'dac1cc77b6105a6e35115b858f0e3b3b8653a2f54b909c317a15a9b03b4eccc4'
   checksumType64 = 'sha256'
   silentArgs     = $arguments -join ' '
   validExitCodes = @(0)
