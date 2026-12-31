@@ -2016,13 +2016,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Not `display.name`, which is Windows' device name, \\.\DISPLAY1.
         alert.messageText = "Streaming this would send everything on \(pcLabel(host))'s monitor"
         alert.informativeText = """
-            \(pcLabel(host)) has no virtual display for SolStream to put \(names) on, so it will \
-            capture that whole monitor and show you a piece of the picture. Everything \
-            else on the monitor is captured with it, including any window that opens there \
-            while you're connected, and all of it crosses the network.
+            You see only \(names), but the whole monitor crosses the network, with any \
+            window that opens on it while you're connected.
 
-            SolStream's own virtual display on \(pcLabel(host)) is what lets it send just the \
-            app. Set it up from SolStream on the PC.
+            To send just the app, set up the virtual display in SolStream on \(pcLabel(host)).
             """
         // "Don't Stream" first, so it is the default and Return is the safe
         // answer to a question about somebody's desktop.
@@ -4918,7 +4915,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let url = Log.fileURL else {
             let alert = NSAlert()
             alert.messageText = "No log file"
-            alert.informativeText = "SolStream could not create a log directory in ~/Library/Logs."
+            alert.informativeText = "SolStream couldn't make its folder in Library, Logs. Check the disk isn't full."
             alert.runModal()
             return
         }

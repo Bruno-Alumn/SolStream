@@ -542,7 +542,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                 ? ConnectHint.found(names)
                 : cannotAskNetwork ? ConnectHint.cannotSearch
                 : Self.hasSearchedInVain(since: searchingSince, address: state.address)
-                    ? ConnectHint.nothingFound : ConnectHint.firstConnection
+                    ? ConnectHint.nothingFound : ConnectHint.searching
             connectButton.title = "Connect"
         }
         // A Tailscale address with Tailscale off cannot answer however long
@@ -1456,7 +1456,9 @@ enum ConnectHint {
     static let localNetworkSettings = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!
     static let localNetworkAction = "Open Local Network Settings"
-    static let firstConnection = "The first connection asks for the token shown on the PC."
+    /// Said while it looks, to a PC paired long ago as well: this used to say
+    /// that the first connection asks for a token, under a step saying so.
+    static let searching = "Looking for PCs on this network\u{2026}"
     static let tailscaleOff = "That's a Tailscale address, and Tailscale is off on this Mac."
     static let maybeTailscale = "If that's a Tailscale address, turn Tailscale on on this Mac."
     static func unknownName(_ address: String) -> String {
@@ -1487,7 +1489,7 @@ enum ConnectHint {
 
     /// Every hint, with `address` and `names` where they go in.
     static func all(address: String, names: String) -> [String] {
-        [pairingNeeded, paired, found(names), cannotSearch, firstConnection, tailscaleOff,
+        [pairingNeeded, paired, found(names), cannotSearch, searching, tailscaleOff,
          maybeTailscale, unknownName(address), ipv6Only, refused, wakeFailed, waking,
          wakeOtherNetwork,
          stillNotAnswering, asleep, notAnswering, keptOffNetwork, nothingFound, enterAddress]

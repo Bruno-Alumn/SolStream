@@ -280,7 +280,7 @@ final class QualityPill: DS.Box {
 
         let settings = StreamSettings.shared
 
-        let hostDisplay = line("Host display", Self.hostDisplayText(stats), isData: true)
+        let hostDisplay = line("PC display", Self.hostDisplayText(stats), isData: true)
         hostDisplayValue = hostDisplay.value
 
         // Sound: volume and mute, which the audio side applies as they move,

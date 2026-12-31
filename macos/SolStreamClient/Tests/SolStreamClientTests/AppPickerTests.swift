@@ -394,6 +394,26 @@ final class AppPickerTests: XCTestCase {
         XCTAssertEqual(verb(), ["Open  ↩"])
     }
 
+    /// With an app opening, Return and a click do nothing: no row offers them,
+    /// the one opening or another selected meanwhile.
+    func testNoRowOffersToOpenWhileOneOpens() throws {
+        let picker = makePicker()
+        let table = try XCTUnwrap(find(NSTableView.self, in: picker.window.contentView))
+        picker.window.layoutIfNeeded()
+        func verbs() -> [String] {
+            picker.window.layoutIfNeeded()
+            return (0..<table.numberOfRows).flatMap { views(in: table.view(atColumn: 0, row: $0, makeIfNecessary: true)) }
+                .compactMap { ($0 as? NSTextField)?.stringValue }.filter { $0.hasPrefix("Open  ") }
+        }
+        XCTAssertEqual(verbs().count, 1)
+        picker.showBusy("Opening…")
+        XCTAssertEqual(verbs(), [])
+        table.selectRowIndexes([2], byExtendingSelection: false)
+        XCTAssertEqual(verbs(), [])
+        picker.clearBusy()
+        XCTAssertEqual(verbs().count, 1)
+    }
+
     /// The end of a failure says what to do: all of it shows at any width.
     /// And a long PC name does not hold the window wide.
     func testALongFailureShowsWholeInTheSmallestWindow() throws {

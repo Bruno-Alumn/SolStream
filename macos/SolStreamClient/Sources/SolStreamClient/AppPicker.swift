@@ -65,7 +65,15 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// row's index: the search stays live, and a query typed meanwhile moved
     /// the marker to another application -- or, matching nothing, lifted the
     /// one-open-at-a-time guard with it.
-    private var isBusy = false
+    private var isBusy = false {
+        didSet {
+            guard isBusy != oldValue else { return }
+            tableView.enumerateAvailableRowViews { view, row in
+                guard row < self.rows.count else { return }
+                (view.view(atColumn: 0) as? PickerCell)?.offersOpen = self.offersOpen(self.rows[row])
+            }
+        }
+    }
     private(set) var busyKey: String?
     private var iconCache: [String: CGImage] = [:]
     private var requestedIcons: Set<String> = []
@@ -676,6 +684,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         openButton.isEnabled = tableView.selectedRow >= 0
     }
 
+    /// Whether choosing `row` opens it now.
+    private func offersOpen(_ row: Row) -> Bool { !isBusy && !quittingKeys.contains(row.key) }
+
     /// Mark `window`'s row as being quit, or not any more. The row itself
     /// stays until the PC says the window has gone: an app that asks to save
     /// first is still open.
@@ -1086,6 +1097,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                        // grey one: the dot means "this is live". A launch under
                        // way is the blue working dot.
                        dot: busy ? .working : (entry.isRunning ? .live : nil))
+        // An open under way has the button and Return off: no row offers it.
+        cell.offersOpen = offersOpen(entry)
         // The ×: open windows only, and not one being opened or quit.
         if onQuit != nil, entry.isRunning, !busy {
             let key = entry.key
@@ -1210,6 +1223,10 @@ private final class PickerCell: NSTableCellView {
     var onQuit: (() -> Void)? {
         didSet { quitButton.isHidden = onQuit == nil || !(selected || hovered) }
     }
+    /// Whether choosing the row opens it now.
+    var offersOpen = true {
+        didSet { if offersOpen != oldValue { setState(selected: selected, hovered: hovered) } }
+    }
     private var selected = false
     private var hovered = false
     private let secondLine: NSStackView
@@ -1293,7 +1310,7 @@ private final class PickerCell: NSTableCellView {
         let ink = selected ? DS.accentTintInk : (hovered ? DS.textSecondary : DS.textMuted)
         subtitleLabel.textColor = ink
         actionLabel.textColor = ink
-        actionLabel.stringValue = selected ? "Open  ↩" : (hovered ? "Open" : "")
+        actionLabel.stringValue = !offersOpen ? "" : selected ? "Open  ↩" : hovered ? "Open" : ""
     }
 }
 
