@@ -455,13 +455,26 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             tableView.enclosingScrollView?.reflectScrolledClipView(clip)
             refreshHover()
         }
-        // What Return opens for what was typed may be another app now. Said
-        // only if it is, and by VoiceOver itself with the keyboard in the list.
-        if !isBusy, isInFront(), window.firstResponder !== tableView,
+        sayWhatReturnOpens()
+    }
+
+    /// What Return opens for what was typed may be another app now. Said only
+    /// if it is, and by VoiceOver itself with the keyboard in the list.
+    private func sayWhatReturnOpens() {
+        guard isInFront() else { return MainActor.assumeIsolated { rowVoice.hush() } }
+        if !isBusy, window.firstResponder !== tableView,
            !searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty {
             saySearchResult()
         }
     }
+
+    /// Behind another window a line still to be said is nobody's news, and by
+    /// the time it was said might not be true. It is told on coming back.
+    func windowDidResignKey(_ notification: Notification) {
+        MainActor.assumeIsolated { rowVoice.hush() }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { sayWhatReturnOpens() }
 
     /// What there is, and nothing about what there is none of: the empty list
     /// says that itself.
@@ -639,7 +652,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             } else if rows.isEmpty {
                 rowVoice.sayWhenSettled(emptyLabel.stringValue)
             } else {
-                rowVoice.hush()  // rows, and none of them for Return to open
+                rowVoice.reset()  // rows, and none of them for Return to open
             }
         }
     }

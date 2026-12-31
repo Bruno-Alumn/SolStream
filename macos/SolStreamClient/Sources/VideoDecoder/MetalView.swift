@@ -67,7 +67,7 @@ public final class MetalView: NSView {
     /// How many were, for the tests.
     private(set) var coveredDraws = 0
     /// Five a second, which is what the PC sends for windows out of sight.
-    private static let coveredInterval: TimeInterval = 0.2
+    static let coveredInterval: TimeInterval = 0.2
     /// A drawable waited for longer than this, for a window nobody sees, is a
     /// main thread held up for nothing.
     private static let patienceCovered: TimeInterval = 0.2

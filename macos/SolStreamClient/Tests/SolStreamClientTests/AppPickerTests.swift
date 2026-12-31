@@ -456,11 +456,52 @@ final class AppPickerTests: XCTestCase {
         list("Chrome", "Paint")
         wait(for: 2)
         XCTAssertEqual(said(), ["Chess, Installed app", "Chrome, Installed app"])
-        // Behind the stream, a refresh is nobody's news.
+        // Behind the stream, a refresh is nobody's news until the list is
+        // back in front.
+        let window = Notification(name: NSWindow.didResignKeyNotification, object: picker.window)
         inFront = false
+        picker.windowDidResignKey(window)
         list("Chess", "Paint")
         settle()
         XCTAssertEqual(said().count, 2)
+        inFront = true
+        picker.windowDidBecomeKey(window)
+        wait(for: 3)
+        XCTAssertEqual(said().last, "Chess, Installed app")
+        inFront = false
+        picker.windowDidResignKey(window)
+        inFront = true
+        picker.windowDidBecomeKey(window)
+        settle()
+        XCTAssertEqual(said().count, 3, "the same app, said already")
+        // Nor is a line still to be said when the stream comes in front.
+        list("Chrome", "Paint")
+        inFront = false
+        picker.windowDidResignKey(window)
+        settle()
+        XCTAssertEqual(said().count, 3)
+    }
+
+    /// Said, then not selected any more, then selected again: said again.
+    func testARowSelectedAgainIsSaidAgain() throws {
+        let picker = makePicker(filled: false)
+        picker.isInFront = { true }
+        let said = recorded(picker)
+        let field = try XCTUnwrap(editable(in: picker))
+        picker.window.makeFirstResponder(field)
+        let apps = ["Chess", "Chrome"].map { RemoteApp(name: $0, path: "C:\\\($0).lnk") }
+        picker.present(windows: [], apps: apps)
+        field.stringValue = "ch"
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        XCTAssertEqual(said(), ["Chess, Installed app"])
+        let table = try XCTUnwrap(find(NSTableView.self, in: picker.window.contentView))
+        table.deselectAll(nil)
+        picker.present(windows: [], apps: apps)
+        XCTAssertEqual(table.selectedRow, -1)
+        _ = picker.control(field, textView: NSTextView(),
+                           doCommandBy: #selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(said(), ["Chess, Installed app", "Chess, Installed app"])
     }
 
     /// An open that failed leaves no row selected among those the search

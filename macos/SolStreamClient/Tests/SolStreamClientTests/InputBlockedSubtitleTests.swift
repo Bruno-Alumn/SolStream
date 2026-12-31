@@ -139,6 +139,7 @@ final class InputBlockedSubtitleTests: XCTestCase {
         voice.take(nil, heard: true)
         voice.take("Firefox in front", heard: true)
         settle(until: 2)
+        settle()
         XCTAssertEqual(said.count, 2, "news again")
     }
 }

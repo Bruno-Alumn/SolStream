@@ -151,6 +151,8 @@ final class HiddenRateTests: XCTestCase {
             let end = Date(timeIntervalSinceNow: 10)
             while view.coveredDraws < count, Date() < end { pass(0.05) }
         }
+        // `drawn` allows for a slow Mac, so it would not notice a slow timer.
+        XCTAssertEqual(MetalView.coveredInterval, 0.2)
         view.setDrawingPaused(true, covered: true)
         XCTAssertTrue(view.isDrawingPaused)
         pass(0.5)
