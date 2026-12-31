@@ -597,10 +597,34 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         statusLabel.stringValue = ""
         isAsking = true
         window.makeFirstResponder(searchField)
+        MainActor.assumeIsolated {
+            // The same failure again is news: it answers this press.
+            statusVoice.reset()
+            _ = statusVoice.say(Self.askingText)
+        }
         onAskAgain()
     }
 
-    private lazy var statusVoice = MainActor.assumeIsolated { DS.Announcer() }
+    /// Has VoiceOver say something; stood in for by the tests.
+    var speak: @MainActor (String, NSAccessibilityPriorityLevel) -> Void = {
+        DS.announce($0, priority: $1)
+    }
+    private lazy var statusVoice = MainActor.assumeIsolated {
+        DS.Announcer { [weak self] in self?.speak($0, $1) }
+    }
+    /// The row Return opens, while the keyboard is in the search field: ↑, ↓
+    /// and typing change it in a list VoiceOver is not on.
+    private lazy var rowVoice = MainActor.assumeIsolated {
+        DS.Announcer { [weak self] in self?.speak($0, $1) }
+    }
+
+    private func saySearchResult() {
+        let typed = !searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
+        MainActor.assumeIsolated {
+            guard typed else { return rowVoice.reset() }
+            rowVoice.sayWhenSettled(rows.first?.title ?? emptyLabel.stringValue)
+        }
+    }
 
     /// The connection is back. Its failure no longer stands, nor does a wait
     /// for it: the list's own wait takes their place, or its counts. Red over
@@ -661,7 +685,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         openingText = message
         statusLabel.textColor = DS.textMuted
         statusLabel.stringValue = message
-        if window.isKeyWindow { MainActor.assumeIsolated { _ = statusVoice.say(message) } }
+        MainActor.assumeIsolated {
+            rowVoice.hush()
+            if window.isKeyWindow { _ = statusVoice.say(message) }
+        }
         openButton.isEnabled = false
         // One open says it twice, "Opening…" and then "Starting…", and the
         // selection may have moved in between: the row is the first one's.
@@ -681,11 +708,17 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         openingText = nil
         busyKey = nil
         reloadRows(withKey: previous)
-        openButton.isEnabled = tableView.selectedRow >= 0
+        refreshOpenButton()
     }
 
     /// Whether choosing `row` opens it now.
     private func offersOpen(_ row: Row) -> Bool { !isBusy && !quittingKeys.contains(row.key) }
+
+    /// Blue only when it would open something.
+    private func refreshOpenButton() {
+        let row = tableView.selectedRow
+        openButton.isEnabled = rows.indices.contains(row) && offersOpen(rows[row])
+    }
 
     /// Mark `window`'s row as being quit, or not any more. The row itself
     /// stays until the PC says the window has gone: an app that asks to save
@@ -694,6 +727,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let key = Self.key(of: .running(window))
         if quitting { quittingKeys.insert(key) } else { quittingKeys.remove(key) }
         reloadRows(withKey: key)
+        refreshOpenButton()
         if quitting {
             MainActor.assumeIsolated { _ = statusVoice.say("Quitting \(window.title) on the PC") }
         }
@@ -736,6 +770,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // `connectionIsBack` takes it away.
         if !failureIsConnection { showsFailure = false }
         applyFilter()
+        saySearchResult()
     }
 
     private func applyFilter() {
@@ -762,7 +797,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if !rows.isEmpty {
             tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
-        openButton.isEnabled = !rows.isEmpty && !isBusy
+        refreshOpenButton()
         refreshEmpty()
         refreshHover()
     }
@@ -780,7 +815,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         statusLabel.isHidden = failed || waits
         failureDot.isHidden = !failed
         askAgainButton.isHidden = !canAskAgain
-        let empty = isAsking ? "Asking the PC what it can run…"
+        let empty = isAsking ? Self.askingText
             : waits ? statusLabel.stringValue
             : failed ? (canAskAgain ? failureInCard : nil) ?? statusLabel.stringValue
             : Self.emptyText(query: typed, hasPresented: hasPresented, isIncomplete: isIncomplete)
@@ -793,6 +828,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         listSpinner.isHidden = !isAsking && !waits
         if isAsking || waits { listSpinner.startAnimation(nil) } else { listSpinner.stopAnimation(nil) }
     }
+
+    private static let askingText = "Asking the PC what it can run…"
 
     /// What the list says when it shows nothing: why, and the way out.
     static func emptyText(query: String, hasPresented: Bool, isIncomplete: Bool = false) -> String? {
@@ -956,6 +993,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let next = current < 0 ? 0 : min(max(current + delta, 0), rows.count - 1)
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
+        MainActor.assumeIsolated { _ = rowVoice.say(rows[next].title) }
     }
 
     /// Back to choosing a PC. Escape does this too -- from the list, and from
@@ -1120,7 +1158,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        openButton.isEnabled = tableView.selectedRow >= 0 && !isBusy
+        refreshOpenButton()
     }
 }
 
@@ -1411,6 +1449,7 @@ extension AppPicker: NSTextFieldDelegate {
             } else {
                 searchField.stringValue = ""
                 applyFilter()
+                saySearchResult()
             }
             return true
         default:

@@ -18,12 +18,12 @@ final class InputBlockedSubtitleTests: XCTestCase {
                        "⚠ Input blocked on the PC")
     }
 
-    /// Minimised on the PC, a window has nothing in front of it, whatever an
+    /// Minimized on the PC, a window has nothing in front of it, whatever an
     /// older host says of the desktop where it was.
     func testMinimisedWinsOverWhatIsInFront() {
         XCTAssertEqual(AppWindow.subtitle(inputBlocked: nil, offScreen: .minimised,
                                           occludedBy: "Program Manager"),
-                       "⚠ Minimised on the PC")
+                       "⚠ Minimized on the PC")
         XCTAssertEqual(AppWindow.subtitle(inputBlocked: nil, offScreen: .hidden, occludedBy: nil),
                        "⚠ Hidden on the PC")
     }
@@ -50,7 +50,7 @@ final class InputBlockedSubtitleTests: XCTestCase {
                        "⚠ Input blocked on the PC")
         XCTAssertEqual(AppWindow.subtitle(inputBlocked: nil, offScreen: .minimised,
                                           typingGoesTo: "Firefox", occludedBy: nil),
-                       "⚠ Minimised on the PC")
+                       "⚠ Minimized on the PC")
     }
 
     /// Only in the window being typed in, and not while the PC is still being
@@ -95,4 +95,21 @@ final class InputBlockedSubtitleTests: XCTestCase {
         XCTAssertTrue(AgentConnection.skippablePushes.contains("keyboardElsewhere"))
     }
 
+
+    /// Said by VoiceOver when only the title bar tells of it: the others have
+    /// a note that is.
+    func testAWarningWithNoNoteIsSaid() {
+        func said(_ blocked: String? = nil, _ off: OffScreenWatch.Reason? = nil,
+                  _ typing: String? = nil, _ front: String? = nil) -> String? {
+            AppWindow.unnotedWarning(
+                AppWindow.subtitle(inputBlocked: blocked, offScreen: off, typingGoesTo: typing,
+                                   occludedBy: front),
+                inputBlocked: blocked, typingGoesTo: off == nil ? typing : nil)
+        }
+        XCTAssertNil(said())
+        XCTAssertEqual(said(nil, nil, nil, "Task Manager"), "Task Manager in front")
+        XCTAssertEqual(said(nil, .minimised, "Word", "Word"), "Minimized on the PC")
+        XCTAssertNil(said(nil, nil, "Word", "Word"))
+        XCTAssertNil(said("Locked", .minimised, nil, "Word"))
+    }
 }

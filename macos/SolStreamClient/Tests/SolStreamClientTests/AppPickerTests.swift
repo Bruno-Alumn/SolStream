@@ -379,6 +379,64 @@ final class AppPickerTests: XCTestCase {
         views(in: picker.window.contentView).filter { $0 is NSProgressIndicator && !$0.isHidden }.count
     }
 
+    // MARK: - What VoiceOver is told
+
+    private func recorded(_ picker: AppPicker) -> () -> [String] {
+        var said: [String] = []
+        picker.speak = { text, _ in said.append(text) }
+        return { said }
+    }
+
+    private func editable(in picker: AppPicker) -> NSTextField? {
+        views(in: picker.window.contentView).compactMap { $0 as? NSTextField }.first { $0.isEditable }
+    }
+
+    private func press(_ selector: Selector, in picker: AppPicker) throws {
+        let field = try XCTUnwrap(editable(in: picker))
+        XCTAssertTrue(picker.control(field, textView: NSTextView(), doCommandBy: selector))
+    }
+
+    func testTheRowTheArrowsReachIsSaid() throws {
+        let picker = makePicker()
+        let said = recorded(picker)
+        try press(#selector(NSResponder.moveDown(_:)), in: picker)
+        XCTAssertEqual(said(), ["Chess"])
+        try press(#selector(NSResponder.moveUp(_:)), in: picker)
+        try press(#selector(NSResponder.moveUp(_:)), in: picker)
+        XCTAssertEqual(said(), ["Chess", "Calculator"], "nothing new at the top")
+    }
+
+    func testWhatASearchFindsIsSaidOnceItSettles() throws {
+        let picker = makePicker()
+        let said = recorded(picker)
+        let field = try XCTUnwrap(editable(in: picker))
+        func type(_ text: String) {
+            field.stringValue = text
+            picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        }
+        type("n")
+        type("note")
+        XCTAssertEqual(said(), [])
+        let end = Date().addingTimeInterval(10)
+        while said().isEmpty, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertEqual(said(), ["Notepad"])
+        type("zzz")
+        while said().count < 2, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertTrue(said().last?.contains("zzz") == true, "\(said())")
+    }
+
+    func testTheSameFailureAfterTryAgainIsSaidAgain() throws {
+        let picker = makePicker(filled: false)
+        let said = recorded(picker)
+        picker.onAskAgain = {}
+        picker.listFailed("No list came.", wayOut: "Go back.")
+        try XCTUnwrap(views(in: picker.window.contentView).compactMap { $0 as? NSButton }
+            .first { $0.title == "Try Again" }).performClick(nil)
+        picker.listFailed("No list came.", wayOut: "Go back.")
+        XCTAssertEqual(said(), ["No list came. Go back.", "Asking the PC what it can run…",
+                                "No list came. Go back."])
+    }
+
     /// An icon that comes redraws its row in place; the row is still selected.
     func testTheSelectedRowStillSaysOpenWhenItsIconComes() throws {
         let picker = makePicker()

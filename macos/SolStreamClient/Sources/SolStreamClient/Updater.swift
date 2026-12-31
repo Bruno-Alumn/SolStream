@@ -62,7 +62,7 @@ final class Updater {
         static let lastCheck = "SolStream.update.lastCheck"
         static let lastResult = "SolStream.update.lastResult"
         static let replacedBundle = "SolStream.update.replacedBundle"
-        /// The version and path of an archive "Show download" moved to the
+        /// The version and path of an archive "Show Download" moved to the
         /// person's Downloads.
         static let revealedDownload = "SolStream.update.revealedDownload"
         /// The last version a stream's window said was there.
@@ -166,7 +166,7 @@ final class Updater {
     private let environment: [String: String]
     private let publicKey: String
     private let downloadsFolder: URL
-    /// Where "Show download" puts the archive: the person's Downloads.
+    /// Where "Show Download" puts the archive: the person's Downloads.
     private let revealFolder: URL?
     private(set) var offered: Release?
     /// The archive and its line in the signed sums, which the installer
@@ -177,7 +177,7 @@ final class Updater {
     private var zipFetch: Task<UpdateTransport.Response, Error>?
     private var timers: [Timer] = []
     /// When this run last asked GitHub, so the check just after launch is
-    /// skipped if somebody pressed Check now first.
+    /// skipped if somebody pressed Check Now first.
     private var askedThisRun: Date?
     /// The app is quitting, and `installBeforeQuit` has done what there was
     /// to do: nothing downloads, installs or relaunches after it.
@@ -244,7 +244,7 @@ final class Updater {
             Log.info("[update] pretending to be \(currentVersion) (SOLSTREAM_PRETEND_VERSION)")
         }
         if !checksOnItsOwn {
-            Log.info("[update] a build outside SolStream.app: automatic checks off, Check now still works")
+            Log.info("[update] a build outside SolStream.app: automatic checks off, Check Now still works")
         }
         let first = Timer.scheduledTimer(withTimeInterval: Self.launchDelay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -303,7 +303,7 @@ final class Updater {
         Task { await check() }
     }
 
-    /// "Check for Updates…" and the Check now button.
+    /// "Check for Updates…" and the Check Now button.
     func checkNow() {
         Task { await check() }
     }
@@ -451,7 +451,7 @@ final class Updater {
 
     /// Whether `download` has anything to do now. Beside a stream only when
     /// an archive of `version` is already here: recognising it takes the sums
-    /// and their signature, a few hundred bytes, and "Install after stream"
+    /// and their signature, a few hundred bytes, and "Install After Stream"
     /// can then be offered from inside the stream.
     private func mayDownload(_ version: String) -> Bool {
         session != .streaming
@@ -571,7 +571,7 @@ final class Updater {
             Log.info("[update] \(version) is already downloaded and still verifies")
             return (file, expected)
         }
-        // Or where "Show download" moved it: the next launch looked only in
+        // Or where "Show Download" moved it: the next launch looked only in
         // its own folder, fetched the whole release again, and the next
         // press put a second copy beside the first.
         if let revealed = revealedDownload(of: version) {
@@ -902,7 +902,7 @@ final class Updater {
         showInFinder([shown])
     }
 
-    /// Where "Show download" put the archive of `version`, if this updater
+    /// Where "Show Download" put the archive of `version`, if this updater
     /// recorded doing so and it is still a file in that folder. What is
     /// there is hashed against the signed sums before it is used.
     private func revealedDownload(of version: String) -> URL? {

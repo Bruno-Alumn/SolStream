@@ -374,7 +374,15 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         let old = window.frame
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
         frame.origin = NSPoint(x: old.minX, y: old.maxY - frame.height)
-        window.setFrame(frame, display: window.isVisible, animate: window.isVisible)
+        window.setFrame(frame, display: window.isVisible,
+                        animate: Self.animatesResize(visible: window.isVisible))
+    }
+
+    static func animatesResize(
+        visible: Bool,
+        reducesMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ) -> Bool {
+        visible && !reducesMotion
     }
 
     func show() {

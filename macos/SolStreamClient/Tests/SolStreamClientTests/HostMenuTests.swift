@@ -3,7 +3,7 @@ import XCTest
 @testable import InputCapture
 @testable import SolStreamClient
 
-/// The Host menu greys out what has nothing to act on, found by the actions'
+/// The PC menu greys out what has nothing to act on, found by the actions'
 /// own names, as the menu finds them.
 final class HostMenuTests: XCTestCase {
     private let disconnect = NSSelectorFromString("disconnectHost")

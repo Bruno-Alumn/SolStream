@@ -54,7 +54,7 @@ Contrast: `text` on `ground` and `surface` is ≥ 14:1 in both themes; `textSeco
 
 `caption` is for a word or two: a chip, a state, a link. A sentence that explains what is above it is a `note`, never heavier than the label it belongs to.
 
-Labels are sentence case. No all-caps, no letter-spacing tricks.
+Labels, headings and links are sentence case, and so are buttons on Windows. Buttons and menus on the Mac are title case, as in the rest of macOS. No all-caps, no letter-spacing tricks.
 
 ## Space and shape
 

@@ -132,7 +132,7 @@ public struct RemoteWindowStatus: Sendable, Equatable {
     /// Its client area where it is now, in the host's virtual-desktop
     /// pixels; nil when the reply leaves it out.
     public var frame: CGRect?
-    /// Minimised on the PC.
+    /// Minimized on the PC.
     public var isMinimized = false
 }
 

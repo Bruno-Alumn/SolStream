@@ -247,10 +247,10 @@ final class DroppedFilesTests: XCTestCase {
     func testAWindowWithNoRoomIsSaid() {
         XCTAssertEqual(AppDelegate.notShown(.noRoom, title: "RE: Lunch", fullScreen: false),
                        "“RE: Lunch” opened on the PC, but there's no room to show it. Make this "
-                       + "window smaller, then choose Host › Add App…")
+                       + "window smaller, then choose PC › Add App…")
         XCTAssertEqual(AppDelegate.notShown(.noRoom, title: " ", fullScreen: true),
                        "Another window opened on the PC, but there's no room to show it. Leave full "
-                       + "screen, make this window smaller, then choose Host › Add App…")
+                       + "screen, make this window smaller, then choose PC › Add App…")
         XCTAssertTrue(AppDelegate.notShown(.full, title: "A", fullScreen: false)?
             .contains("Close one") == true)
         XCTAssertNil(AppDelegate.notShown(.alreadyStreamed, title: "A", fullScreen: false))

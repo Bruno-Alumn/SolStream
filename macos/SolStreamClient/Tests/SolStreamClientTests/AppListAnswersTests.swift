@@ -299,10 +299,11 @@ final class AppListAnswersTests: XCTestCase {
 
     /// A stream on screen from a PC that, once the Mac is said to have woken,
     /// answers or does not.
-    /// - Parameter check: given what was streaming, and when the PC was first
-    ///   asked for a stream, if it has been.
-    private func afterAWake(answering: Bool, wakes: Int = 1,
-                            check: (StreamSession, @escaping () -> Date?) throws -> Void) throws {
+    /// - Parameter check: given what was streaming, when the PC was first asked
+    ///   for a stream, if it has been, and a way to have it fall silent.
+    private func afterAWake(answering: Bool,
+                            check: (StreamSession, @escaping () -> Date?, () -> Void) throws -> Void)
+        throws {
         let token = "00112233445566778899aabbccddeeff"
         let lock = NSLock()
         var asleep = false
@@ -316,7 +317,7 @@ final class AppListAnswersTests: XCTestCase {
                 if command == "media", request["op"] as? String == "open" {
                     lock.withLock { asked = asked ?? Date() }
                 }
-                if !answering, lock.withLock({ asleep }) { continue }
+                if lock.withLock({ asleep }) { continue }
                 connection.sendRecord(command == "ping" ? #"{"type":"pong"}"#
                     : command == "displays" ? ScriptedHost.displays : Self.refused,
                                       sealedBy: channel)
@@ -337,18 +338,18 @@ final class AppListAnswersTests: XCTestCase {
                                   captionInset: 0)
         XCTAssertNotNil(app.addAppWindow(
             target: window, tile: CGRect(x: 0, y: 0, width: 800, height: 600), link: nil))
-        lock.withLock { asleep = true }
+        if !answering { lock.withLock { asleep = true } }
         let woken = try XCTUnwrap(app.session)
-        for _ in 0..<wakes { app.restartStreamAfterWake() }
-        try check(woken) { lock.withLock { asked } }
+        app.restartStreamAfterWake()
+        try check(woken, { lock.withLock { asked } }, { lock.withLock { asleep = true } })
     }
 
     /// Two seconds on, for the network to be back.
     func testAWakeRestartsTheStreamOfAPCThatAnswers() throws {
-        let began = Date()
-        try afterAWake(answering: true, wakes: 2) { woken, asked in
+        try afterAWake(answering: true) { woken, asked, _ in
+            let woke = Date()
             waitUntil("a stream is asked for") { asked() != nil }
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(asked()).timeIntervalSince(began), 2)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(asked()).timeIntervalSince(woke), 1.9)
             XCTAssertFalse(app.session === woken)
         }
     }
@@ -356,7 +357,20 @@ final class AppListAnswersTests: XCTestCase {
     /// The silent session is left to end by itself, which is what connects
     /// again; stopped, nothing did until the request had timed out.
     func testAWakeLeavesAStreamOnADeadConnectionAlone() throws {
-        try afterAWake(answering: false) { woken, asked in
+        try afterAWake(answering: false) { woken, asked, _ in
+            RunLoop.main.run(until: Date().addingTimeInterval(3))
+            XCTAssertNil(asked())
+            XCTAssertTrue(app.session === woken)
+        }
+    }
+
+    /// The Mac sleeps again at once, and wakes with the connection dead: the
+    /// answer from before says nothing of it.
+    func testAnAnswerFromBeforeASecondSleepRestartsNothing() throws {
+        try afterAWake(answering: true) { woken, asked, fallSilent in
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            fallSilent()
+            app.restartStreamAfterWake()
             RunLoop.main.run(until: Date().addingTimeInterval(3))
             XCTAssertNil(asked())
             XCTAssertTrue(app.session === woken)

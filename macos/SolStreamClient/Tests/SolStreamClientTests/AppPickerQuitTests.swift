@@ -174,6 +174,13 @@ final class AppPickerQuitTests: XCTestCase {
         XCTAssertTrue(quits.isEmpty)
     }
 
+    private func open(in picker: AppPicker) throws -> NSButton {
+        func buttons(_ view: NSView) -> [NSButton] {
+            view.subviews.flatMap { [$0 as? NSButton].compactMap { $0 } + buttons($0) }
+        }
+        return try XCTUnwrap(buttons(try XCTUnwrap(picker.window.contentView)).first { $0.title == "Open" })
+    }
+
     /// The row being quit is marked and is neither opened nor quit again, and
     /// the PC's list without it still drops it.
     func testARowBeingQuitIsHeldButStillGoes() throws {
@@ -182,8 +189,13 @@ final class AppPickerQuitTests: XCTestCase {
         let table = try XCTUnwrap(find(NSTableView.self, in: window.contentView))
         window.makeFirstResponder(table)
 
+        XCTAssertTrue(try open(in: picker).isEnabled)
         picker.setQuitting(notepad, true)
         XCTAssertTrue(picker.isQuitting(notepad))
+        XCTAssertFalse(try open(in: picker).isEnabled, "Open would do nothing")
+        picker.setQuitting(notepad, false)
+        XCTAssertTrue(try open(in: picker).isEnabled)
+        picker.setQuitting(notepad, true)
         table.keyDown(with: commandDelete(in: window))
         XCTAssertTrue(quits.isEmpty, "asked once")
         table.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],

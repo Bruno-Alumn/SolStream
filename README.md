@@ -39,7 +39,7 @@ where you’re working.
     <td>
       <h3>Feels like a Mac app</h3>
       <ul>
-        <li>Stream any Windows app in its own window; switch to another with <b>Host › Switch App…</b> (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>O</kbd>).</li>
+        <li>Stream any Windows app in its own window; switch to another with <b>PC › Switch App…</b> (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>O</kbd>).</li>
         <li>Resize a window and the app re-lays itself out on the PC instead of being scaled.</li>
         <li>Add a Windows app to the Dock and Spotlight.</li>
         <li>Apps run on a virtual display, leaving the PC’s own monitor untouched.</li>
@@ -143,8 +143,8 @@ choco install solstream --params "'/DisplayDriver'"
 | Drop files on a window | Save them in `Downloads\SolStream` on the PC and put them on its clipboard; paste with <kbd>⌘</kbd><kbd>V</kbd> |
 | Right-click an app › **Add to Dock** | Open it from the Dock or Spotlight |
 | **Title bar › Hide** | Remove the title bar an app draws itself |
-| **Host › Switch App…** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>O</kbd>) | Stream a different app; **Host › Disconnect** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>D</kbd>) leaves the PC |
-| **Host › Add App…** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>N</kbd>) | Open another app beside the ones already streaming |
+| **PC › Switch App…** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>O</kbd>) | Stream a different app; **PC › Disconnect** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>D</kbd>) leaves the PC |
+| **PC › Add App…** (<kbd>⌃</kbd><kbd>⌘</kbd><kbd>N</kbd>) | Open another app beside the ones already streaming |
 | On the PC, right-click a file › **Send to Mac** (on Windows 11, under **Show more options**) | Save it in `Downloads/SolStream` on the Mac |
 | On the PC, choose SolStream for web and email links in Settings › Apps › Default apps | Open links clicked on the PC on the Mac. With no Mac connected, a web link opens in Edge |
 

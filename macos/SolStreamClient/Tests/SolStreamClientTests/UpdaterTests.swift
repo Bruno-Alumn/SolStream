@@ -942,7 +942,7 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(shown.map(\.path), [revealFolder.appendingPathComponent("SolStream-1.1.0-macOS.zip").path])
     }
 
-    /// The next launch finds the archive where "Show download" put it: not
+    /// The next launch finds the archive where "Show Download" put it: not
     /// fetched again, and not copied to a "2" beside itself.
     @MainActor
     func testADownloadShownByAnEarlierLaunchIsUsedAgain() async throws {
@@ -1375,7 +1375,7 @@ final class UpdaterTests: XCTestCase {
     /// the same folder, and showing the download would rightly not move it.
     private var downloadsFolder: URL { scratch.appendingPathComponent("update-cache", isDirectory: true) }
 
-    /// Where "Show download" puts the archive in these tests, in place of the
+    /// Where "Show Download" puts the archive in these tests, in place of the
     /// real Downloads.
     private var revealFolder: URL { scratch.appendingPathComponent("Downloads", isDirectory: true) }
 

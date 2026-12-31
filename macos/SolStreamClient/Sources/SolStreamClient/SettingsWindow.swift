@@ -202,8 +202,8 @@ final class SettingsPane: NSView {
     let updater: Updater
     let versionLabel = DS.label("", font: DS.caption, colour: DS.textMuted)
     let updateStatus = NSTextField(wrappingLabelWithString: "")
-    let checkButton = DS.Button(title: "Check now", target: nil, action: nil)
-    let installButton = DS.Button(title: "Install and relaunch", style: .primary, target: nil, action: nil)
+    let checkButton = DS.Button(title: "Check Now", target: nil, action: nil)
+    let installButton = DS.Button(title: "Install and Relaunch", style: .primary, target: nil, action: nil)
     let automaticUpdatesSwitch = SolarSwitch(label: "Check for updates automatically")
     /// The heading and card together, for the test that photographs them.
     private(set) var updatesSection: NSView?
@@ -350,7 +350,7 @@ final class SettingsPane: NSView {
 
     /// The Updates card from the updater's state.
     ///
-    /// One button at a time beside the status: Check now, or -- when there is
+    /// One button at a time beside the status: Check Now, or -- when there is
     /// something to act on -- the one action it calls for. The line is a
     /// button's height whichever shows, so the card never moves under the
     /// pointer as a check runs.
@@ -371,6 +371,9 @@ final class SettingsPane: NSView {
         case .failed: return "failed"
         }
     }
+
+    /// The keyboard was on the update's button, and goes back to it.
+    private var updateHadKeyboard = false
 
     /// `announcing`: from the updater's own change, which is when its line is
     /// news; a refresh for a switch flipped is not.
@@ -393,6 +396,11 @@ final class SettingsPane: NSView {
             }
         }
 
+        // One of the two buttons had the keyboard: greyed out or swapped for
+        // the other, it gives it up, and nothing had it from then on.
+        let responder = window?.firstResponder
+        if responder === checkButton || responder === installButton { updateHadKeyboard = true }
+
         let action: (title: String, style: DS.Button.Style, enabled: Bool)?
         switch updater.state {
         case .available:
@@ -401,17 +409,17 @@ final class SettingsPane: NSView {
         case .ready:
             let title: String
             switch updater.session {
-            case .streaming: title = "Install after stream"
-            case .atPicker: title = "Install on leaving"
-            case .none: title = "Install and relaunch"
+            case .streaming: title = "Install After Stream"
+            case .atPicker: title = "Install on Leaving"
+            case .none: title = "Install and Relaunch"
             }
             action = (title, .primary, true)
         case .waitingForStream:
-            action = ("Don't install", .secondary, true)
+            action = ("Don't Install", .secondary, true)
         case .installing:
-            action = ("Install and relaunch", .primary, false)
+            action = ("Install and Relaunch", .primary, false)
         case .manualInstall:
-            action = ("Show download", .primary, true)
+            action = ("Show Download", .primary, true)
         case .idle, .checking, .upToDate, .downloading, .installed, .failed:
             action = nil
         }
@@ -428,6 +436,16 @@ final class SettingsPane: NSView {
         default: checkButton.isEnabled = true
         }
         let shown = action == nil ? checkButton : installButton
+        if updateHadKeyboard, let window {
+            let now = window.firstResponder
+            let isFree = now == nil || now === window || now === checkButton || now === installButton
+            if !isFree {
+                updateHadKeyboard = false  // taken elsewhere meanwhile
+            } else if shown.isEnabled {
+                window.makeFirstResponder(shown)
+                updateHadKeyboard = false
+            }
+        }
         updateStatus.preferredMaxLayoutWidth = Self.innerWidth - shown.intrinsicContentSize.width
             - DS.Space.x4
     }

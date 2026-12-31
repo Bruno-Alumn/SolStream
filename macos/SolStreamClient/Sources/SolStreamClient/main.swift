@@ -4562,10 +4562,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .noRoom:
             return "\(name) opened on the PC, but there's no room to show it. "
                 + (fullScreen ? "Leave full screen, make" : "Make")
-                + " this window smaller, then choose Host › Add App…"
+                + " this window smaller, then choose PC › Add App…"
         case .full:
             return "\(name) opened on the PC, but SolStream shows \(TileAllocator.maxWindows) "
-                + "windows at once. Close one, then choose Host › Add App…"
+                + "windows at once. Close one, then choose PC › Add App…"
         case .add, .alreadyStreamed:
             return nil
         }
@@ -4658,7 +4658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Host carries everything that acts on the connection rather than on a
         // window, so "which PC am I on" never has to be inferred from a title bar.
         let hostMenuItem = NSMenuItem()
-        let hostMenu = NSMenu(title: "Host")
+        let hostMenu = NSMenu(title: "PC")
         Self.reserve(hostMenu.addItem(withTitle: "Switch App…",
                                       action: #selector(switchApp), keyEquivalent: "o"))
         // ⌃⌘N, not ⇧⌘N: bare ⌘ goes to the PC, where Ctrl+Shift+N is a
@@ -4895,7 +4895,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.pcLabel(host, name: TokenStore.name(for: host))
     }
 
-    /// The Host menu's Disconnect, named for the PC it leaves.
+    /// The PC menu's Disconnect, named for the PC it leaves.
     static func disconnectTitle(pc: String?) -> String {
         pc.map { "Disconnect from \u{201C}\($0)\u{201D}" } ?? "Disconnect"
     }
@@ -4936,7 +4936,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windows[next].makeKeyAndOrderFront(nil)
     }
 
-    /// Whether a Host menu item has anything to act on. Disconnect was on with
+    /// Whether a PC menu item has anything to act on. Disconnect was on with
     /// nothing connected, and choosing it built a second connect window.
     static func hostMenuAllows(_ action: Selector?, connected: Bool, streaming: Bool) -> Bool {
         switch action {
@@ -5435,7 +5435,7 @@ extension AppDelegate: NSMenuItemValidation {
         if menuItem.action == #selector(quitStreamedApp(_:))
             || menuItem.action == #selector(forceQuitStreamedApp(_:)) {
             let target = quitTarget(menuItem)
-            // The Host menu's pair names the app in front; the Dock's were
+            // The PC menu's pair names the app in front; the Dock's were
             // named when they were made.
             if menuItem.representedObject == nil {
                 let force = menuItem.action == #selector(forceQuitStreamedApp(_:))

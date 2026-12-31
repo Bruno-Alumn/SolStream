@@ -654,6 +654,29 @@ final class SettingsWindowTests: XCTestCase {
 
     // MARK: - Updates
 
+    /// The keyboard follows the update from one button to the other, and is
+    /// not taken from where it has gone meanwhile.
+    @MainActor
+    func testTheUpdateButtonKeepsTheKeyboard() throws {
+        let updater = makeUpdater()
+        let pane = SettingsPane(updater: updater)
+        pane.launchers = { [] }
+        pane.lastApp = { nil }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        pane.refresh()
+        XCTAssertTrue(window.makeFirstResponder(pane.checkButton))
+        updater.state = .checking
+        updater.state = .available("1.1.0")
+        XCTAssertTrue(window.firstResponder === pane.installButton)
+        updater.state = .downloading("1.1.0", 0.1)
+        XCTAssertTrue(window.makeFirstResponder(pane.automaticUpdatesSwitch))
+        updater.state = .ready("1.1.0")
+        XCTAssertTrue(window.firstResponder === pane.automaticUpdatesSwitch)
+    }
+
     /// The card says what the updater is doing, offers the one action that
     /// fits, and never moves while it does.
     @MainActor
@@ -694,18 +717,18 @@ final class SettingsWindowTests: XCTestCase {
         expect(.upToDate, status: "Up to date.", action: nil)
         expect(.available("1.1.0"), status: "Update 1.1.0 is available.", action: "Download")
         expect(.downloading("1.1.0", 0.34), status: "Downloading 1.1.0… 34%", action: nil, enabled: false)
-        expect(.ready("1.1.0"), status: "Update 1.1.0 is ready to install.", action: "Install and relaunch")
+        expect(.ready("1.1.0"), status: "Update 1.1.0 is ready to install.", action: "Install and Relaunch")
         XCTAssertEqual(pane.installButton.style, .primary)
         updater.isStreaming = true
-        XCTAssertEqual(pane.installButton.title, "Install after stream", "followed the stream opening")
+        XCTAssertEqual(pane.installButton.title, "Install After Stream", "followed the stream opening")
         expect(.waitingForStream("1.1.0"), status: "Update 1.1.0 installs when the stream closes.",
-               action: "Don't install")
+               action: "Don't Install")
         XCTAssertEqual(pane.installButton.style, .secondary)
         updater.isStreaming = false
-        expect(.installing("1.1.0"), status: "Installing 1.1.0…", action: "Install and relaunch",
+        expect(.installing("1.1.0"), status: "Installing 1.1.0…", action: "Install and Relaunch",
                enabled: false)
         expect(.manualInstall("1.1.0", reason: "Move SolStream to Applications to update it."),
-               status: "Move SolStream to Applications to update it.", action: "Show download")
+               status: "Move SolStream to Applications to update it.", action: "Show Download")
         expect(.failed("The update's signature didn't verify."),
                status: "The update's signature didn't verify.", action: nil)
 
@@ -725,25 +748,25 @@ final class SettingsWindowTests: XCTestCase {
             expect(.failed(reason.reason), status: reason.reason, action: nil)
         }
         let notWritable = UpdateError.install(.notWritable(URL(fileURLWithPath: "/Applications"))).reason
-        expect(.manualInstall("10.10.10", reason: notWritable), status: notWritable, action: "Show download")
+        expect(.manualInstall("10.10.10", reason: notWritable), status: notWritable, action: "Show Download")
         updater.isStreaming = true
         expect(.ready("10.10.10"), status: "Update 10.10.10 is ready to install.",
-               action: "Install after stream")
+               action: "Install After Stream")
         // Nothing downloads during a stream, so no button offers to. This
         // updater has no bundle to install into, so nothing downloads after
         // it either, and the status does not say it will.
         expect(.available("10.10.10"), status: "Update 10.10.10 is available.", action: nil)
         expect(.waitingForStream("10.10.10"), status: "Update 10.10.10 installs when the stream closes.",
-               action: "Don't install")
+               action: "Don't Install")
         expect(.installed("10.10.10"),
                status: "Update 10.10.10 is installed. Restarts after the stream.",
                action: nil, enabled: false)
         // Back at the app list the stream is closed, and it still waits.
         updater.session = .atPicker
         expect(.ready("10.10.10"), status: "Update 10.10.10 is ready to install.",
-               action: "Install on leaving")
+               action: "Install on Leaving")
         expect(.waitingForStream("10.10.10"), status: "Update 10.10.10 installs when you leave this PC.",
-               action: "Don't install")
+               action: "Don't Install")
         expect(.installed("10.10.10"),
                status: "Update 10.10.10 is installed. Restarts when you leave.",
                action: nil, enabled: false)

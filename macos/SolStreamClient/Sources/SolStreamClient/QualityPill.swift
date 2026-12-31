@@ -491,7 +491,7 @@ final class QualityPill: DS.Box {
     private weak var soundQualityNote: NSTextField?
     private weak var mouseHint: NSTextField?
     /// Desktop or Gaming, set again when the mode changes elsewhere -- the
-    /// Host menu's ⌃⌘G with the popover open.
+    /// PC menu's ⌃⌘G with the popover open.
     private weak var modes: SolarSegments?
     private weak var qualityNote: NSTextField?
     private weak var muteButton: NSButton?
@@ -624,7 +624,7 @@ final class QualityPill: DS.Box {
     /// the PC for the cause. `.audio` among the overrides is `--no-audio`, the
     /// one flag that sets it.
     /// Whether no sound is asked of the PC at all -- by the flag or in
-    /// Settings -- so there is nothing to mute: the Host menu's Mute Sound is
+    /// Settings -- so there is nothing to mute: the PC menu's Mute Sound is
     /// off then, as the popover's mute button is.
     static var sendsNoSound: Bool {
         commandLineOverrides.contains(.audio) || !StreamSettings.shared.streamsAudio

@@ -525,7 +525,7 @@ final class QualityPillTests: XCTestCase {
     }
 
 
-    /// With sound off there is nothing for the Host menu's Mute Sound to do.
+    /// With sound off there is nothing for the PC menu's Mute Sound to do.
     func testNoSoundIsSaidForTheMenu() {
         XCTAssertFalse(QualityPill.sendsNoSound)
         StreamSettings.shared.streamsAudio = false
@@ -536,7 +536,7 @@ final class QualityPillTests: XCTestCase {
     }
 
 
-    /// The mode changed elsewhere -- the Host menu's ⌃⌘G -- moves the open
+    /// The mode changed elsewhere -- the PC menu's ⌃⌘G -- moves the open
     /// popover's switch with it.
     func testTheMouseSwitchFollowsAModeSetElsewhere() throws {
         let detail = detail()

@@ -13,7 +13,7 @@ struct OffScreenWatch {
 
         var words: String {
             switch self {
-            case .minimised: return "Minimised on the PC"
+            case .minimised: return "Minimized on the PC"
             case .hidden: return "Hidden on the PC"
             }
         }

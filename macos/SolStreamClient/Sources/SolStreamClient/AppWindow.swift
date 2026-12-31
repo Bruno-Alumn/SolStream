@@ -2969,6 +2969,14 @@ final class AppWindow: NSObject, NSWindowDelegate {
                                          typingGoesTo: typingGoesTo,
                                          occludedBy: ownedWindows.isEmpty ? occludedBy : nil)
         applyTitleBar()
+        // Only a subtitle says these; the other warnings have a note, which
+        // is read out.
+        let unnoted = Self.unnotedWarning(warning, inputBlocked: inputBlocked,
+                                          typingGoesTo: offScreen.said == nil ? typingGoesTo : nil)
+        if unnoted != unnotedWarning, let unnoted, hasKeyboard {
+            Self.speak(unnoted, priority: .medium)
+        }
+        unnotedWarning = unnoted
     }
 
     /// The app's title on the PC, all of it: what menus and alerts call this
@@ -2978,6 +2986,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
     /// What the title bar warns of now, or empty.
     private var warning = ""
+    private var unnotedWarning: String?
+
+    /// `warning` as VoiceOver says it, when nothing but the title bar tells of
+    /// it: the app minimised or hidden on the PC, or another in front of it.
+    static func unnotedWarning(_ warning: String, inputBlocked: String?,
+                               typingGoesTo: String?) -> String? {
+        guard inputBlocked == nil, typingGoesTo == nil, !warning.isEmpty else { return nil }
+        return warning.replacingOccurrences(of: "⚠ ", with: "")
+    }
 
     private func applyTitleBar() {
         guard let window else { return }

@@ -13,6 +13,12 @@ import DesignSystem
 /// nothing here touches the network. Hosts are picked through the host row,
 /// the way a person picks one.
 final class ConnectWindowTests: XCTestCase {
+    func testTheWindowResizesAtOnceUnderReduceMotion() {
+        XCTAssertTrue(ConnectWindow.animatesResize(visible: true, reducesMotion: false))
+        XCTAssertFalse(ConnectWindow.animatesResize(visible: true, reducesMotion: true))
+        XCTAssertFalse(ConnectWindow.animatesResize(visible: false, reducesMotion: false))
+    }
+
     private var directory: URL!
     /// The recent hosts, kept in this test's own folder: the standard
     /// defaults of a test run are shared by every test run on the Mac at

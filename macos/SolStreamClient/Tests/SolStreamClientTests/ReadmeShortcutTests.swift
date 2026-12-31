@@ -5,7 +5,7 @@ import XCTest
 /// The README is the page Help › SolStream Help opens, and the shortcuts it
 /// gives for menu items have to be ones the Mac keeps.
 final class ReadmeShortcutTests: XCTestCase {
-    /// It gave Host › Switch App… as ⌘O and Host › Disconnect as ⌘D. In a
+    /// It gave PC › Switch App… as ⌘O and PC › Disconnect as ⌘D. In a
     /// stream a bare ⌘ key goes to the PC as Control, so following it sent
     /// Ctrl+O or Ctrl+D to the Windows app and nothing on the Mac happened.
     func testEveryMenuShortcutInTheReadmeStaysOnTheMac() throws {
@@ -14,7 +14,7 @@ final class ReadmeShortcutTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("README.md")
         let text = try String(contentsOf: readme, encoding: .utf8)
-        // A bold menu path, "Host › Switch App…", then its keys in brackets.
+        // A bold menu path, "PC › Switch App…", then its keys in brackets.
         let pattern = try NSRegularExpression(
             pattern: #"(?:\*\*|<b>)([^*<|]+ › [^*<|]+)(?:\*\*|</b>) \(((?:<kbd>[^<]+</kbd>)+)\)"#)
         let matches = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
@@ -41,7 +41,7 @@ final class ReadmeShortcutTests: XCTestCase {
             seen.append(title)
         }
         // The pattern still finds what it is there to check.
-        XCTAssertTrue(seen.contains("Host › Switch App…"), "\(seen)")
-        XCTAssertTrue(seen.contains("Host › Disconnect"), "\(seen)")
+        XCTAssertTrue(seen.contains("PC › Switch App…"), "\(seen)")
+        XCTAssertTrue(seen.contains("PC › Disconnect"), "\(seen)")
     }
 }
