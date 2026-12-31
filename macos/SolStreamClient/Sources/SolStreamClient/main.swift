@@ -156,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var preferredOldAddress = false
     /// Handed over before launching had finished, and opened once it has.
     private var queuedLink: AppLink?
-    private var didFinishLaunching = false
+    var didFinishLaunching = false
     private var receivedLink = false
     /// Which PC the picker is showing, what it can launch, and how to have
     /// it list them again.
@@ -178,6 +178,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// how a PC is looked for on the network and knocked at. A test's own
     /// there: no list comes up over the person's work, and nothing is sent.
     var showList: (_ list: AppPicker, _ quietly: Bool) -> Void = { $0.show(quietly: $1) }
+    /// The tests open stream windows without putting them on screen, and
+    /// connect to a PC of their own.
+    var showsWindows = true
+    var newConnection: (_ host: String) -> AgentConnection = { AgentConnection(host: $0) }
     var isInUse: (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }
     var discover: MovedPC.Discover = MovedPC.onTheNetwork
     var reach: (_ address: String, _ timeoutMs: Int32) -> Bool = {
@@ -637,7 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Not a stream that is lost: its address may be the dead one now, and
         // the launcher's the one that works.
         let link = link.at(anyOf: [agent?.isSessionUp == true ? streamHost : nil, pickerHost])
-        NSApp.activate(ignoringOtherApps: true)
+        if showsWindows { NSApp.activate(ignoringOtherApps: true) }
         // Whichever window it is: one added beside the first is on screen
         // too, and opened again it was added twice. And the stream's own app
         // with its first window closed is on screen still in the windows it
@@ -1157,7 +1161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showPicker(host: String, reusing existing: AgentConnection? = nil,
                     quietly: Bool = false) {
         let agentHost = agentHostOverride ?? host
-        let agent = existing ?? AgentConnection(host: agentHost)
+        let agent = existing ?? newConnection(agentHost)
         // The stream's callbacks must not survive into the picker: they are
         // stored on the connection and it goes on receiving the host's pushes.
         agent.resetCallbacks()
@@ -1517,7 +1521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.tokenPromptParent = nil
             guard let token else {
                 let message = "\(host) needs its pairing token. It's on SolStream's window "
-                    + "on the PC, under \"Pairing token\". Connect again to enter it."
+                    + "on the PC, under \u{201C}Pairing token\u{201D}. Connect again to enter it."
                 // Cancelled, not a sheet with no window to go on: the
                 // connection is told, or its next reconnect asks again.
                 if parent != nil { agent?.declineToken(saying: message) }
@@ -1734,7 +1738,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return "\(app) is waiting for an answer on \(host)'s own screen, usually "
                 + "Windows asking for administrator permission, which can't be given from "
                 + "here. Answer it at the PC, then pick \(app)'s Open window row. To avoid "
-                + "this, turn off \"Run as administrator\" for the app on the PC."
+                + "this, turn off \u{201C}Run as administrator\u{201D} for the app on the PC."
         case .declined:
             return "\(app) needs administrator permission and \(host) declined. Open it again "
                 + "and choose Yes on the PC."
@@ -2477,7 +2481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// - Parameter whenPlaced: see `AppWindow.show`.
     /// - Parameter link: the app it is opened for; see `AppWindow.link`.
     @discardableResult
-    private func addAppWindow(target: RemoteWindow, tile: CGRect, link: AppLink? = nil,
+    func addAppWindow(target: RemoteWindow, tile: CGRect, link: AppLink? = nil,
                               whenPlaced: Bool = false, quietly: Bool = false,
                               beside: Bool = false) -> AppWindow? {
         guard let session, let agent, let host = streamHost, let display = streamDisplay else {
@@ -2625,8 +2629,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let link, !quietly, !testMode {
             appWindow.placeKey = StreamPlaces.key(for: link)
         }
-        appWindow.show(after: previous, whenPlaced: whenPlaced, quietly: quietly,
-                       beside: beside, others: appWindows.compactMap { $0 === appWindow ? nil : $0.window })
+        if showsWindows {
+            appWindow.show(after: previous, whenPlaced: whenPlaced, quietly: quietly,
+                           beside: beside,
+                           others: appWindows.compactMap { $0 === appWindow ? nil : $0.window })
+        }
         appWindow.setInputBlocked(inputBlockedShort)
         appWindow.setKeyboardElsewhere(keyboardElsewhereNow)
         if let note = inputBlockedNow {

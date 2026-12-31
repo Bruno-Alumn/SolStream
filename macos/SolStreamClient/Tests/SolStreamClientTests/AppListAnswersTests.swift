@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import AgentChannel
+@testable import MediaSession
 @testable import SolStreamClient
 
 /// What the app list makes of the PC's answers, in the app itself over a real
@@ -227,6 +228,73 @@ final class AppListAnswersTests: XCTestCase {
         XCTAssertEqual(spinners(in: list), 0)
         // Told so, it is not opened by surprise at the next window.
         XCTAssertNil(app.pendingOpen)
+    }
+
+    /// Another Mac took the PC from the stream and is gone again: a launcher
+    /// for another app opens it at the first click, over a new connection.
+    func testALauncherAfterThePCWentToAnotherMacConnectsAgain() throws {
+        let token = "00112233445566778899aabbccddeeff"
+        let lose = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var launched: [String] = []
+        host = ScriptedHost { index, connection in
+            if index == 1 {
+                connection.send(ScriptedHost.busy(offering: ScriptedHost.randomHex(32)))
+                _ = connection.readLine(timeout: 5)
+                connection.send(ScriptedHost.busy(holder: "other"))
+                Thread.sleep(forTimeInterval: 0.2)
+                return connection.close()
+            }
+            guard let channel = connection.greetAndAuthenticate(token: token)?.channel else { return }
+            if index == 0 {
+                _ = lose.wait(timeout: .now() + 20)
+                return connection.close()
+            }
+            while let record = connection.readRecord(timeout: 30),
+                  let plain = try? channel.openAsHost(record),
+                  let request = ScriptedHost.json(String(decoding: plain, as: UTF8.self)),
+                  let command = request["cmd"] as? String {
+                if command == "launch" {
+                    lock.withLock { launched.append(request["path"] as? String ?? "") }
+                }
+                connection.sendRecord(command == "ping" ? #"{"type":"pong"}"#
+                    : command == "windows" ? Self.windows
+                    : command == "apps" ? Self.apps
+                    : command == "displays" ? ScriptedHost.displays : Self.refused,
+                                      sealedBy: channel)
+            }
+        }
+        let port = try host.start()
+        TokenStore.set(token, for: "::1")
+        app.showsWindows = false
+        app.didFinishLaunching = true
+        app.newConnection = { AgentConnection(host: $0, port: port, token: token) }
+        agent = app.newConnection("::1")
+        agent.connect()
+        waitUntil("connected") { agent.isSessionUp }
+        app.agent = agent
+        app.streamHost = "::1"
+        app.session = AppWindow.unshownSession()
+        app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                          width: 3600, height: 2338, isPrimary: true,
+                                          isCaptured: true)
+        let window = RemoteWindow(id: 1, pid: 1, title: "Notepad", className: "Notepad", x: 0, y: 0,
+                                  width: 800, height: 600, isOccluded: false, occludedBy: nil,
+                                  captionInset: 0)
+        XCTAssertNotNil(app.addAppWindow(
+            target: window, tile: CGRect(x: 0, y: 0, width: 800, height: 600),
+            link: AppLink(host: "::1", name: "Notepad", path: #"C:\Notepad.lnk"#)))
+        lose.signal()
+        waitUntil("the PC is another Mac's") { !agent.willReconnect }
+
+        let launcher = folder.appendingPathComponent("Paint." + AppLink.fileExtension)
+        try AppLink(host: "::1", name: "Paint", path: #"C:\Paint.lnk"#).encoded().write(to: launcher)
+        app.application(NSApplication.shared, open: [launcher])
+        waitUntil("the app is opened") { lock.withLock { !launched.isEmpty } }
+        XCTAssertEqual(lock.withLock { launched.first }, #"C:\Paint.lnk"#)
+        XCTAssertTrue(app.appWindows.isEmpty)
+        XCTAssertEqual(host.connections, 3)
+        app.agent?.disconnect()
     }
 
     /// Clicked while another app opens, a launcher whose list did not come is

@@ -1245,7 +1245,7 @@ Screen Describe(const HostStatus& status) {
         screen.what = L"Streaming your main display.";
         screen.why = L"SolStream's virtual display is installed, but Windows isn't using it. "
                      L"Set up attaches it, so the picture fits your Mac and nothing dragged "
-                     L"over the application goes with it.";
+                     L"over the app goes with it.";
         screen.mark = Mark::NeedsYou;
         OfferSetUp(screen, false);
         return screen;
@@ -1277,7 +1277,7 @@ Screen Describe(const HostStatus& status) {
     if (!status.virtual_display) {
         screen.what = L"Streaming your main display.";
         screen.why = L"That works, but everything on that display goes to your Mac, "
-                     L"including anything you drag over the application, and the "
+                     L"including anything you drag over the app, and the "
                      L"picture is your monitor's size rather than your Mac's. ";
         screen.mark = Mark::NeedsYou;
         // No button where pressing it can only fail: the driver that is here
@@ -1468,7 +1468,7 @@ SetupCopy CopyForPhase() {
                 copy.go = L"Remove";
             } else {
                 copy.headline = L"Install SolStream on this PC.";
-                copy.lead = L"Afterwards your Mac can open one application from here.";
+                copy.lead = L"Afterwards your Mac can open this PC's apps.";
                 // What InstallSelf actually writes: three firewall rules, all
                 // naming SolStream.exe -- the agent's TCP port, the media UDP
                 // port, and discovery's, from this PC's own network only. Taken

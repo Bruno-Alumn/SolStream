@@ -57,7 +57,7 @@ final class UIPolishTwoTests: XCTestCase {
 
         // One that did hear it keeps the card it had.
         let quiet = StreamSession.lostDetail(pc: "DESKTOP", heardHost: true, port: 47631)
-        XCTAssertTrue(quiet.hasPrefix("No picture from DESKTOP."), quiet)
+        XCTAssertTrue(quiet.hasPrefix("The PC answers but sends no picture."), quiet)
         XCTAssertFalse(quiet.contains("47631"), quiet)
     }
 

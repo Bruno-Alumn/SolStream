@@ -5444,7 +5444,9 @@ void SettleMinimised() {
             now.length = sizeof(now);
             // Maximised, its size does not show, and asking would flash it.
             if (as_given && !IsZoomed(window) && GetWindowPlacement(window, &now)
-                && solstream::Rescaled(owed[i].placement.rcNormalPosition, now.rcNormalPosition)) {
+                && solstream::Rescaled(owed[i].placement.rcNormalPosition, now.rcNormalPosition)
+                // Put away again meanwhile, it is not to be brought back up.
+                && !IsIconic(window) && IsWindowVisible(window)) {
                 WINDOWPLACEMENT placement = owed[i].placement;
                 placement.showCmd = SW_SHOWNOACTIVATE;
                 solstream::RestorePlacement(

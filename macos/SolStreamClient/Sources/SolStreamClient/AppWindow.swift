@@ -13,7 +13,7 @@ import AgentChannel
 /// window. Several of these can exist over a single stream.
 final class AppWindow: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
-    private var metalView: MetalView?
+    private(set) var metalView: MetalView?
     private(set) var inputCapture: InputCapture?
 
     /// Not `let`: when the stream is lost and restarted, the window stays and
@@ -1089,6 +1089,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
         window.contentView = view
         view.describe(title)
         metalView = view
+        // Until its place on the PC is settled; see `hideStatus`.
+        view.holdsStatus = true
 
         // Over the picture rather than in the title bar: it is about the
         // pointer, which has just vanished from exactly there.
@@ -1422,6 +1424,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     private func firstPlacementLanded() {
         guard !firstPlacementDone else { return }
         firstPlacementDone = true
+        metalView?.holdsStatus = false
         if hideStatusWhenPlaced {
             hideStatusWhenPlaced = false
             metalView?.hideStatus()

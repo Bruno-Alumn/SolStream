@@ -7,6 +7,7 @@
 
 #include "capture.h"
 #include "encoder.h"
+#include "hardware_return.h"
 #include "host_stat.h"
 #include "input.h"
 #include "silent_client.h"
@@ -343,6 +344,9 @@ struct MediaSession::Impl {
     /// second or two later, and the session would keep the software one to its
     /// end. Capture thread only.
     bool waitForHardware = false;
+    /// The pass ended to try the hardware encoder again; see HardwareReturn.
+    /// Capture thread only.
+    bool returningToHardware = false;
     /// When this pass started encoding, or 0 when it never got that far: a
     /// rebuild that fails before then is retried too. Capture thread only.
     long long encodingSince = 0;
@@ -433,6 +437,9 @@ size_t MediaSession::Impl::SendSealed(const unsigned char* plaintext, size_t len
     bytesSent.fetch_add(total);
     return total;
 }
+
+/// What this run of the host knows of the hardware encoder, across sessions.
+HardwareReturn g_hardwareReturn;
 
 /// Wait until `deadline` (QPC ticks) on `timer`, a high-resolution waitable
 /// timer, or on 1 ms sleeps where there is none (Windows before 1803).
@@ -624,6 +631,7 @@ void MediaSession::Impl::CaptureLoop() {
         deviceLost = false;
         encoderFailed = false;
         displayClosed = false;
+        returningToHardware = false;
         encodingSince = 0;
         RunCapture();
         // A minute of pictures since the last rebuild starts the count again,
@@ -663,6 +671,12 @@ void MediaSession::Impl::CaptureLoop() {
                           "device (%d of 3)",
                 recoveries);
             Sleep(1000);
+            continue;
+        }
+        if (returningToHardware && running.load() && !retargetWanted.load()) {
+            // Not a loss, so not counted as one; but a pass that then does not
+            // open is one to rebuild after.
+            recovering = true;
             continue;
         }
         if (!retargetWanted.load()) {
@@ -929,6 +943,11 @@ void MediaSession::Impl::RunCapture() {
                 encoderFailed = true;
                 break;
             }
+            if (g_hardwareReturn.Look(encoder->Software(), MillisBetween(encodingSince, Now()))) {
+                Log("[media] trying the hardware encoder again");
+                returningToHardware = true;
+                break;
+            }
             const uint64_t pictures = encoder->Pictures();
             if (pictures != picturesSeen) {
                 picturesSeen = pictures;
@@ -1027,7 +1046,8 @@ void MediaSession::Impl::RunCapture() {
             }
         }
     }
-    if (running.load() && !retargetWanted.load() && !deviceLost && !capture->Running()) {
+    if (running.load() && !retargetWanted.load() && !deviceLost && !returningToHardware
+        && !capture->Running()) {
         // The capture's item closing is not always the source going. A driver
         // restart closes it before the once-a-second look at the device above
         // comes round, and a display that Windows makes again -- a mode

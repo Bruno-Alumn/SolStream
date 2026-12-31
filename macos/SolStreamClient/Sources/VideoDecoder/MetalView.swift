@@ -590,8 +590,12 @@ public final class MetalView: NSView {
         return drawingPaused
     }
 
+    /// Whether a picture leaves the card where it is, and only `hideStatus`
+    /// takes it away: the owner has a reason to wait. Main thread.
+    public var holdsStatus = false
+
     private func present(_ pixelBuffer: CVPixelBuffer, hidesStatus: Bool, covered: Bool = false) {
-        if hidesStatus && !showingError { overlay.setHidden(true) }
+        if hidesStatus && !showingError && !holdsStatus { overlay.setHidden(true) }
 
         guard let metalLayer = layer as? CAMetalLayer, let textureCache else { return }
         // Nothing to see: minimised, on another Space, or covered. The newest

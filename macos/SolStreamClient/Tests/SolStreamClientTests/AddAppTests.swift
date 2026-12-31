@@ -41,7 +41,7 @@ final class AddAppTests: XCTestCase {
     // MARK: Picker
 
     func testThePickerSaysItAdds() {
-        XCTAssertEqual(AppPicker.wording(adding: false).heading, "Choose an application")
+        XCTAssertEqual(AppPicker.wording(adding: false).heading, "Choose an app")
         XCTAssertEqual(AppPicker.wording(adding: false).back, "Back")
         XCTAssertEqual(AppPicker.wording(adding: true).heading, "Add a window to the stream")
         XCTAssertEqual(AppPicker.wording(adding: true).back, "Cancel")
@@ -54,7 +54,7 @@ final class AddAppTests: XCTestCase {
         XCTAssertEqual(picker.window.subtitle, "Add a window to the stream")
         let plain = AppPicker(host: "pc", onChoose: { _ in }, onCancel: {})
         XCTAssertFalse(plain.adding)
-        XCTAssertEqual(plain.window.subtitle, "Choose an application")
+        XCTAssertEqual(plain.window.subtitle, "Choose an app")
     }
 
     func testStreamedWindowsAreNotListed() {

@@ -544,3 +544,57 @@ final class OwnSizeTests: XCTestCase {
                        "larger than the screen: its title bar and left edge")
     }
 }
+
+/// The card over a window until the PC has put the app in its place.
+final class OpeningCardTests: XCTestCase {
+    /// The first pictures show the app where it was on the PC, not yet moved.
+    func testAPictureDoesNotTakeTheCardDownBeforeTheAppIsPlaced() throws {
+        _ = NSApplication.shared
+        let window = AppWindow.unshown()
+        defer { window.close() }
+        let view = try XCTUnwrap(window.metalView)
+        var frame: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:],
+                             kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &frame)
+        let picture = try XCTUnwrap(frame)
+        window.setStatus("Connecting")
+        view.displayFrame(picture)
+        RunLoop.main.run(until: Date() + 0.2)
+        XCTAssertTrue(view.isShowingBusyStatus, "a picture took it down")
+        window.hideStatus()
+        view.displayFrame(picture)
+        RunLoop.main.run(until: Date() + 0.2)
+        XCTAssertTrue(view.isShowingBusyStatus)
+
+        // This PC never answers, which holds the picture back two seconds.
+        window.placeAndLock()
+        let end = Date() + 10
+        while view.isShowingBusyStatus, Date() < end { RunLoop.main.run(until: Date() + 0.02) }
+        XCTAssertFalse(view.isShowingBusyStatus)
+        XCTAssertTrue(window.isPlaced)
+
+        // From then on a picture is enough.
+        window.setStatus("Reconnecting\u{2026}")
+        XCTAssertTrue(view.isShowingBusyStatus)
+        view.displayFrame(picture)
+        RunLoop.main.run(until: Date() + 0.2)
+        XCTAssertFalse(view.isShowingBusyStatus)
+    }
+
+    /// A dialog closes when the PC says it is gone, not when it says nothing.
+    func testADialogOutlivesAnUnansweredLook() {
+        func status(alive: Bool = true, visible: Bool = true,
+                    minimized: Bool = false) -> RemoteWindowStatus {
+            var status = RemoteWindowStatus(isAlive: alive, isOccluded: false, occludedBy: nil)
+            status.isVisible = visible
+            status.isMinimized = minimized
+            return status
+        }
+        XCTAssertFalse(OwnedWindow.hasGone(nil))
+        XCTAssertFalse(OwnedWindow.hasGone(status()))
+        XCTAssertTrue(OwnedWindow.hasGone(status(alive: false)))
+        XCTAssertTrue(OwnedWindow.hasGone(status(visible: false)))
+        XCTAssertTrue(OwnedWindow.hasGone(status(minimized: true)))
+    }
+}

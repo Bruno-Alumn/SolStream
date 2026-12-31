@@ -101,7 +101,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// What the picker says it is for: its heading, which the window also
     /// carries as its subtitle, and its way out.
     static func wording(adding: Bool) -> (heading: String, back: String) {
-        adding ? ("Add a window to the stream", "Cancel") : ("Choose an application", "Back")
+        adding ? ("Add a window to the stream", "Cancel") : ("Choose an app", "Back")
     }
 
     init(host: String, adding: Bool = false, onChoose: @escaping (Choice) -> Void,

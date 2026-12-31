@@ -63,6 +63,7 @@
 #include "host_theme.h"
 #include "window_fit.h"
 #include "media/audio_reopen.h"
+#include "media/hardware_return.h"
 #include "media/conversion_failures.h"
 #include "media/audio_source.h"
 #include "media/audio_downmix.h"
@@ -832,6 +833,8 @@ void TestRefusesHeldSize() {
     // Asked at the third look at one size, and then seldom.
     int asked = 0;
     for (int i = 1; i <= 100; ++i) {
+        // As the watcher looks: first whether it is in place.
+        CHECK(!InPlace(watch, grown, held));
         const bool asks = RefusesHeldSize(watch, grown, held, 192);
         CHECK(!asks || i % kRefusalsBetweenAsking == kRefusalsBeforeAsking);
         asked += asks;
@@ -7974,6 +7977,32 @@ void TestFullScreen() {
 }
 
 /// Which encoder is tried first, and what is left when it will not open.
+/// Back to the hardware encoder once it has been away; see HardwareReturn.
+void TestHardwareReturn() {
+    using media::HardwareReturn;
+    {
+        // A PC whose hardware never worked is left on software.
+        HardwareReturn way;
+        CHECK(!way.Look(false, 3000));
+        CHECK(!way.Look(true, 3600000));
+    }
+    HardwareReturn way;
+    CHECK(!way.Look(false, 10000));
+    // Lost. Tried after ten seconds, a minute and five, and then left.
+    CHECK(!way.Look(true, 9999));
+    CHECK(way.Look(true, 10000));
+    CHECK(!way.Look(true, 10000) && !way.Look(true, 59999));
+    CHECK(way.Look(true, 60000));
+    CHECK(!way.Look(true, 299999) && way.Look(true, 300000));
+    CHECK(!way.Look(true, 86400000));
+    // One that comes back and fails again soon does not start it over.
+    CHECK(!way.Look(false, 59000));
+    CHECK(!way.Look(true, 86400000));
+    // One that holds does.
+    CHECK(!way.Look(false, 60000));
+    CHECK(way.Look(true, 10000));
+}
+
 void TestEncoderOrder() {
     using media::EncoderCandidate;
     using media::EncoderOrder;
@@ -8270,6 +8299,7 @@ int wmain(int argc, wchar_t** argv) {
     TestHostStat();
     TestSilentClient();
     TestLostModifiers();
+    TestHardwareReturn();
     TestEncoderOrder();
     TestMediaFoundationTrouble();
     TestFeedLedger();

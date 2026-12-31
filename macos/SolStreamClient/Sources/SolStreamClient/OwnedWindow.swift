@@ -221,6 +221,13 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
         reposition()
     }
 
+    /// Whether the PC says the dialog is no longer to be seen. A dropped
+    /// connection answers nothing, which is no reason to close one.
+    static func hasGone(_ status: RemoteWindowStatus?) -> Bool {
+        guard let status else { return false }
+        return !status.isAlive || !status.isVisible || status.isMinimized
+    }
+
     /// Every half second, and one at a time: where the dialog is, and whether
     /// it is still there. The host's `closed` push is the quick way it goes;
     /// this is the one that still works after a reconnect, when the host has
@@ -235,11 +242,9 @@ final class OwnedWindow: NSObject, NSWindowDelegate {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.pollInFlight = false
-                    // A dropped connection answers nil: not a reason to close.
-                    guard let status else { return }
-                    if !status.isAlive || !status.isVisible || status.isMinimized {
+                    if Self.hasGone(status) {
                         self.hostWindowClosed(noticedBy: "poll")
-                    } else if let fresh = status.frame {
+                    } else if let fresh = status?.frame {
                         self.moved(to: fresh)
                     }
                 }

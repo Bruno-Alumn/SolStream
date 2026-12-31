@@ -240,11 +240,11 @@ enum TokenPrompt {
             rejected
                 ? """
                 The token may have changed, or a character was mistyped. \
-                Check it against "Pairing token" in SolStream on the PC.
+                Check it against “Pairing token” in SolStream on the PC.
                 """
                 : """
                 Open SolStream on the Windows PC. It shows the token, 32 letters \
-                and numbers, under "Pairing token".
+                and numbers, under “Pairing token”.
 
                 Type it here once. This Mac remembers it for this PC.
                 """

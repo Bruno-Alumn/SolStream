@@ -915,7 +915,8 @@ extension StreamSession {
             return nothingArrived(from: pc, port: port)
                 + " Check the PC is awake too, then choose Try Again."
         }
-        return "No picture from \(pc). Check the PC isn't locked "
+        // The card's heading has the PC's name already.
+        return "The PC answers but sends no picture. Check it isn't locked "
             + "or showing a Windows prompt, and that nothing on the "
             + "network blocks SolStream, then choose Try Again."
     }
