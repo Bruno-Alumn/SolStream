@@ -473,7 +473,7 @@ public enum DS {
             case 0: tint = DS.accentTint; label.textColor = DS.accentTintInk
             case 1: tint = DS.raised;     label.textColor = DS.accentInk
             case 2: tint = DS.raised;     label.textColor = DS.textSecondary
-            default: tint = DS.raised;    label.textColor = DS.textMuted
+            default: tint = DS.raised;    label.textColor = DS.text
             }
             needsDisplay = true
         }
