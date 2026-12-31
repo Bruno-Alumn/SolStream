@@ -4930,13 +4930,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Those that came since this was last chosen, or the same again: the note
     /// that one arrived is gone in seconds, and said only where to look for it.
     @objc func revealReceivedFiles() {
-        let files = receivedFiles
+        let files = receivedFiles, folder = FileReceiver.folder
         receivedFilesShown = true
         // Whether they are still there is for the disk to say, not waited for.
         FileReceiver.disk.async { [showInFinder] in
-            let there = files.filter { FileManager.default.fileExists(atPath: $0.path) }
-            let folder = FileReceiver.folder
-            DispatchQueue.main.async { showInFinder(there.isEmpty ? [folder] : there) }
+            func isThere(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+            var there = files.filter(isThere)
+            // Finder does nothing about a folder that is gone.
+            if there.isEmpty { there = [isThere(folder) ? folder : folder.deletingLastPathComponent()] }
+            DispatchQueue.main.async { showInFinder(there) }
         }
     }
 
@@ -5264,9 +5266,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// file. Now they go with the next connection to greet: fetched over it
     /// when it is to the same PC, said to be lost at once when it is not.
     /// One that will come back by itself keeps its files.
-    private func takeOverFiles(with agent: AgentConnection) {
+    /// `canStop` for a file that a receiver before the last still has: left
+    /// out, it was handed to the last one, over a connection closed for good.
+    /// Not private, for the tests.
+    func takeOverFiles(with agent: AgentConnection) {
         guard let waiting = fileReceiver, waiting.agent !== agent,
-              waiting.hasFilesToCome, !waiting.agent.willReconnect else { return }
+              waiting.hasFilesToCome || waiting.canStop, !waiting.agent.willReconnect else { return }
         _ = fileReceiver(for: agent)
     }
 
@@ -5297,7 +5302,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 if self.receivedFilesShown { self.receivedFiles = [] }
                 self.receivedFilesShown = false
-                self.receivedFiles.append(file)
+                // Once each: a name is free again when its file was moved away.
+                // And no more than anyone would pick through.
+                self.receivedFiles = (self.receivedFiles.filter { $0 != file } + [file]).suffix(500)
             }
             // Held in the window in front, until the report replaces it.
             receiver.onProgress = { [weak self] text in

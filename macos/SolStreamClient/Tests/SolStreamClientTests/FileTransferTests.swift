@@ -506,11 +506,54 @@ final class FileTransferTests: XCTestCase {
         between.replaced(by: last)
         drop.signal()
         waitUntil("it has come") { !reports.isEmpty }
-        XCTAssertTrue(reports[0].hasPrefix("film.mov arrived"), reports[0])
+        XCTAssertEqual(reports.first?.hasPrefix("film.mov arrived"), true, "\(reports)")
         XCTAssertEqual(offered.offsets, [0, 1000, 2000])
         XCTAssertEqual(try Data(contentsOf: received.appendingPathComponent("film.mov")), offered.body)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: received.path), ["film.mov"])
         withExtendedLifetime(between) {}
+    }
+
+    /// The same through the app: left for one connection, and that for the
+    /// next, before the file is known to be lost. The one between has nothing
+    /// of its own to come, and is replaced all the same.
+    func testTheAppTakesAFileOnToTheNewestConnection() throws {
+        let offered = Offered(), drop = DispatchSemaphore(value: 0), lock = NSLock()
+        var held = false
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { request in
+                guard request["cmd"] as? String == "download" else { return #"{"ok":false}"# }
+                if request["offset"] as? Int == 1000,
+                   !lock.withLock({ defer { held = true }; return held }) {
+                    drop.wait()
+                    return nil
+                }
+                return offered.answer(request)
+            }
+        }
+        let port = try host.start(); defer { host.stop() }
+        defer { drop.signal() }
+        let first = connected(to: port), between = connected(to: port), newest = connected(to: port)
+        defer { newest.disconnect() }
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        app.receiveFile(.init(id: Self.number, name: "film.mov", size: Int64(offered.body.count)),
+                        from: first)
+        waitUntil("it waits for its second part") { lock.withLock { held } }
+        // All before the main queue hears that the file was lost.
+        func leave(_ agent: AgentConnection) {
+            agent.disconnect()
+            for _ in 0..<5000 where agent.willReconnect { usleep(1000) }
+            XCTAssertFalse(agent.willReconnect)
+        }
+        leave(first)
+        app.takeOverFiles(with: between)
+        leave(between)
+        app.takeOverFiles(with: newest)
+        XCTAssertTrue(app.fileReceiver?.agent === newest)
+        let film = received.appendingPathComponent("film.mov")
+        waitUntil("it has come") { FileManager.default.fileExists(atPath: film.path) }
+        XCTAssertEqual(offered.offsets, [0, 1000, 2000])
+        XCTAssertEqual(try? Data(contentsOf: film), offered.body)
     }
 
     /// Quitting just after going to another PC, with Downloads busy: the part
@@ -568,6 +611,15 @@ final class FileTransferTests: XCTestCase {
         try FileManager.default.removeItem(at: received.appendingPathComponent("c.txt"))
         show()
         XCTAssertEqual(shown, [["a.txt", "b.txt"], ["a.txt", "b.txt"], ["c.txt"], ["received"]])
+        // Another by a name that is free again, once; and the folder gone.
+        come("d.txt")
+        try FileManager.default.removeItem(at: received.appendingPathComponent("d.txt"))
+        come("d.txt")
+        show()
+        XCTAssertEqual(shown.last, ["d.txt"])
+        try FileManager.default.removeItem(at: received)
+        show()
+        XCTAssertEqual(shown.last, [folder.lastPathComponent])
     }
 
     /// The progress names the key only while the key would stop that file: not
