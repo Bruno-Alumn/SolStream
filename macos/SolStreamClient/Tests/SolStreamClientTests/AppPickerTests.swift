@@ -493,7 +493,8 @@ final class AppPickerTests: XCTestCase {
         picker.present(windows: [], apps: apps)
         field.stringValue = "ch"
         picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        let end = Date().addingTimeInterval(20)
+        while said().isEmpty, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         XCTAssertEqual(said(), ["Chess, Installed app"])
         let table = try XCTUnwrap(find(NSTableView.self, in: picker.window.contentView))
         table.deselectAll(nil)

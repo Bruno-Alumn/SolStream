@@ -64,8 +64,8 @@ final class StreamLoopbackTests: XCTestCase {
     }
 
     func testSoundAndTheRoundTripAreHeard() throws {
+        // Silent at first: it answers no ping yet.
         let host = try MediaLoopbackHost()
-        host.pongAfter = 0.02
         let heard = Kept<SMTAudioPacket>(), stats = Kept<MediaClient.Stats>()
         let client = MediaClient(keys: host.keys, host: "127.0.0.1", port: host.port, resendsVideo: true)
         client.onAudio = { heard.add($0) }
@@ -76,6 +76,7 @@ final class StreamLoopbackTests: XCTestCase {
         XCTAssertEqual(client.silentFor, 0, "never heard is not gone silent")
         XCTAssertFalse(client.hasHeardHost)
 
+        host.pongAfter = 0.02
         let sent = SMTAudioPacket(format: .opus, sequence: 9, payload: Data([0x78, 1, 2, 3]))
         host.send(sent.plaintext)
         XCTAssertTrue(host.listen(5) { !heard.all.isEmpty })
