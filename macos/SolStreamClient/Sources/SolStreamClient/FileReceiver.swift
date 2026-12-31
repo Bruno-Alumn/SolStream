@@ -75,6 +75,8 @@ final class FileReceiver {
 
         init(_ offer: Offer) { self.offer = offer }
 
+        var isCalledOff: Bool { lock.withLock { calledOff } }
+
         /// The file it had made, if it had: with none, there is nothing in
         /// Downloads to see to, and no reason to wait for it.
         @discardableResult
@@ -87,7 +89,7 @@ final class FileReceiver {
 
         /// On `disk`. False when it could not be made, or is not wanted.
         func create(_ url: URL) -> Bool {
-            guard !lock.withLock({ calledOff }),
+            guard !isCalledOff,
                   FileManager.default.createFile(atPath: url.path, contents: nil) else { return false }
             let wanted = lock.withLock { () -> Bool in
                 if !calledOff { made = url }
@@ -222,9 +224,7 @@ final class FileReceiver {
                 // sixteen slots for half an hour, and the next Send to Mac is
                 // told to wait for files that are not on their way.
                 self.agent.cancelDownload(id: offer.id)
-                for part in [offer.part, opening.callOff()].compactMap({ $0 }) {
-                    Self.disk.async { try? FileManager.default.removeItem(at: part) }
-                }
+                Self.removePart(of: offer)
                 self.done(refusal.report)
             }
         }
@@ -248,6 +248,9 @@ final class FileReceiver {
         func refuse(_ report: String) -> Result<OpenPart, Refusal> {
             .failure(Refusal(report: report))
         }
+        // Called off while it waited its turn: Downloads is left alone, and
+        // nobody hears of it.
+        guard !opening.isCalledOff else { return refuse("") }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
@@ -263,9 +266,14 @@ final class FileReceiver {
         }
         let partial = partToGoOn(with: offer) ?? new
         guard FileManager.default.fileExists(atPath: partial.path)
-                || opening.create(partial),
-              let handle = try? FileHandle(forWritingTo: partial),
+                || opening.create(partial) else {
+            return refuse("Couldn't save \(name) in Downloads › SolStream.")
+        }
+        guard let handle = try? FileHandle(forWritingTo: partial),
               let start = try? handle.seekToEnd() else {
+            // The one just made is nobody's: here, as the offer may be handed
+            // on before the main queue hears of this.
+            if partial == new { try? FileManager.default.removeItem(at: new) }
             return refuse("Couldn't save \(name) in Downloads › SolStream.")
         }
         return .success(OpenPart(url: partial, handle: handle, start: Int64(start)))

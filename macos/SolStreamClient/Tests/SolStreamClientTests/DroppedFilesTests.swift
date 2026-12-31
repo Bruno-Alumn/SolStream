@@ -104,6 +104,81 @@ final class DroppedFilesTests: XCTestCase {
         XCTAssertFalse(AppWindow.isElsewhere(folder.appendingPathComponent("none")))
     }
 
+    /// Dropped from a disk that takes its time, or a server that has gone: the
+    /// window goes on, says what it waits for, and can stop it, or close. What
+    /// the disk says after that is nobody's.
+    func testADiskThatWaitsHoldsUpOnlyTheDrop() throws {
+        let file = folder.appendingPathComponent("a.txt")
+        try Data("one".utf8).write(to: file)
+        let look = AppWindow.lookAtFile
+        defer { AppWindow.lookAtFile = look }
+        func wait(until ready: () -> Bool) {
+            let end = Date().addingTimeInterval(10)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        }
+        for closes in [false, true] {
+            let disk = DispatchSemaphore(value: 0), looked = expectation(description: "looked")
+            defer { disk.signal() }
+            AppWindow.lookAtFile = {
+                XCTAssertFalse(Thread.isMainThread)
+                _ = disk.wait(timeout: .now() + 20)
+                defer { looked.fulfill() }
+                return look($0)
+            }
+            let window = AppWindow.unshown()
+            XCTAssertTrue(window.filesDropped([file]))
+            XCTAssertTrue(AppWindow.isSendingFiles)
+            wait { window.shownNote == AppWindow.fetchingText(1) }
+            XCTAssertEqual(window.shownNote, AppWindow.fetchingText(1))
+            XCTAssertFalse(window.filesDropped([file]), "two at once")
+            if closes {
+                window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+            } else {
+                window.stopSendingFiles()
+            }
+            wait { !AppWindow.isSendingFiles }
+            XCTAssertFalse(AppWindow.isSendingFiles, "every later drop is refused")
+            XCTAssertFalse(TransferHold.shared.isHeld)
+            if !closes { XCTAssertEqual(window.shownNote, AppWindow.stoppedText(received: 0)) }
+            disk.signal()
+            self.wait(for: [looked], timeout: 10)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            XCTAssertFalse(AppWindow.isSendingFiles, "sent all the same")
+        }
+    }
+
+    /// Nothing but a folder: said, and the next drop is taken.
+    func testAFolderAloneIsNotSent() {
+        let window = AppWindow.unshown()
+        XCTAssertTrue(window.filesDropped([folder]))
+        let end = Date().addingTimeInterval(10)
+        while AppWindow.isSendingFiles, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertFalse(AppWindow.isSendingFiles)
+        XCTAssertEqual(window.shownNote, AppWindow.onlyFilesText)
+        XCTAssertFalse(window.isSendingHere)
+    }
+
+    /// A link to a file goes under its own name, and a folder is left out.
+    func testWhatIsDroppedIsLookedThrough() throws {
+        let file = folder.appendingPathComponent("log-2026.txt")
+        try Data("four".utf8).write(to: file)
+        let link = folder.appendingPathComponent("latest.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let gone = folder.appendingPathComponent("gone.txt")
+        let done = expectation(description: "looked")
+        AppWindow.look(at: [link, folder, gone, file], isStopped: { false }, slow: {}) { files in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(files?.map(\.name), ["latest.txt", "log-2026.txt"])
+            XCTAssertEqual(files?.map(\.url.lastPathComponent), ["log-2026.txt", "log-2026.txt"])
+            XCTAssertEqual(files?.map(\.size), [4, 4])
+            XCTAssertEqual(files?.contains { $0.isElsewhere }, false)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 10)
+    }
+
     // MARK: - Files promised
 
     /// Writes "attachment" for each promise, or fails, as an app dragged from.

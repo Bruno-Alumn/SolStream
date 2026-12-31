@@ -2038,7 +2038,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
             say(Self.busySendingText, for: 4)
             return false
         }
-        return sendFiles(urls, cancellation: AgentConnection.UploadCancellation())
+        sendFiles(urls, cancellation: AgentConnection.UploadCancellation())
+        return true
     }
 
     /// Files an app makes only as they are dropped: an attachment from Mail, a
@@ -2075,12 +2076,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
                                 + "\(missing == 1 ? "it" : "them") to a folder first, then drop "
                                 + "\(missing == 1 ? "it" : "them") from there.", for: 8)
             }
-            if !self.sendFiles(files, cancellation: cancellation, missing: missing,
-                               whenDone: coming.remove) {
-                coming.remove()
-                // Said why; "Getting the file…" must not come back after it.
-                self.holdNote(nil, as: .sending)
-            }
+            self.sendFiles(files, cancellation: cancellation, missing: missing,
+                           whenDone: coming.remove)
         }
         return true
     }
@@ -2089,29 +2086,100 @@ final class AppWindow: NSObject, NSWindowDelegate {
     ///   - missing: how many more were dropped that never came to be files.
     ///   - whenDone: called once none of them is read any more.
     private func sendFiles(_ urls: [URL], cancellation: AgentConnection.UploadCancellation,
-                           missing: Int = 0, whenDone: @escaping () -> Void = {}) -> Bool {
-        // Through aliases and links, to what they point at, but under the
-        // name that was dropped: an alias of a file is that file, not the
-        // little bookmark that stands for it.
-        let dropped = urls.map { (name: $0.lastPathComponent, url: Self.resolvingAlias($0)) }
-            .filter {
-                (try? $0.url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
-            }
-        let files = dropped.map(\.url)
-        let names = dropped.map(\.name)
-        guard !files.isEmpty else {
-            say(Self.onlyFilesText, for: 6)
-            return false
-        }
-        // Said when the rest have gone, not swallowed: a folder dropped with
-        // files -- or a link to nothing -- is left out, and the note says so.
-        let leftOut = urls.count - files.count
+                           missing: Int = 0, whenDone: @escaping () -> Void = {}) {
         Self.isSendingFiles = true
         TransferHold.shared.set(true, for: "sending")
         sendingFiles = cancellation
-        let sizes = files.map {
-            Int64((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        Self.look(at: urls, isStopped: { cancellation.isCancelled }, slow: { [weak self] in
+            self?.say(Self.fetchingText(urls.count))
+        }) { [weak self] files in
+            guard let self, !self.isClosing else {
+                AppWindow.isSendingFiles = false
+                return whenDone()
+            }
+            if let files, !files.isEmpty {
+                return self.send(files, of: urls.count, cancellation: cancellation,
+                                 missing: missing, whenDone: whenDone)
+            }
+            Self.isSendingFiles = false
+            self.sendingFiles = nil
+            whenDone()
+            self.say(files == nil ? Self.stoppedText(received: 0) : Self.onlyFilesText, for: 6)
+            // Said why; "Getting the file…" must not come back after it.
+            self.holdNote(nil, as: .sending)
         }
+    }
+
+    /// A file dropped, as it was when it was looked at.
+    struct DroppedFile {
+        /// The name that was dropped, whatever it stands for.
+        let name: String
+        let url: URL
+        let size: Int64
+        let isElsewhere: Bool
+
+        /// Nil for anything but a file. Through aliases and links, to what
+        /// they point at, but under the name that was dropped: an alias of a
+        /// file is that file, not the little bookmark that stands for it.
+        init?(_ dropped: URL) {
+            url = AppWindow.resolvingAlias(dropped)
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else { return nil }
+            name = dropped.lastPathComponent
+            size = Int64(values.fileSize ?? 0)
+            isElsewhere = AppWindow.isElsewhere(url)
+        }
+    }
+
+    /// Looks at one that was dropped. Replaced in the tests.
+    static var lookAtFile: (URL) -> DroppedFile? = { DroppedFile($0) }
+
+    /// The files among `urls`, told on the main queue and once; nil when it was
+    /// stopped. Not looked at on the main queue: a disk that was asleep takes
+    /// seconds to say what is on it, and a server that has gone a minute for
+    /// each, with the streams standing still. `slow` is called when it takes
+    /// long enough to say so.
+    static func look(at urls: [URL], isStopped: @escaping () -> Bool, slow: @escaping () -> Void,
+                     done: @escaping ([DroppedFile]?) -> Void) {
+        var told = false
+        func tell(_ files: [DroppedFile]?) {
+            guard !told else { return }
+            told = true
+            done(isStopped() ? nil : files)
+        }
+        let look = lookAtFile
+        // Not one queue for every drop: the next would wait behind one stopped
+        // because its server had gone.
+        DispatchQueue.global(qos: .userInitiated).async {
+            var files: [DroppedFile] = []
+            for url in urls where !isStopped() {
+                if let file = look(url) { files.append(file) }
+            }
+            DispatchQueue.main.async { tell(files) }
+        }
+        func watch(first: Bool) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                guard !told else { return }
+                guard !isStopped() else { return tell(nil) }
+                if first { slow() }
+                watch(first: false)
+            }
+        }
+        watch(first: true)
+    }
+
+    /// - Parameter dropped: how many were, files or not.
+    private func send(_ found: [DroppedFile], of dropped: Int,
+                      cancellation: AgentConnection.UploadCancellation,
+                      missing: Int, whenDone: @escaping () -> Void) {
+        let files = found.map(\.url)
+        let names = found.map(\.name)
+        let sizes = found.map(\.size)
+        /// Those still to come from iCloud or the like.
+        var elsewhere = Set(found.indices.filter { found[$0].isElsewhere })
+        // Said when the rest have gone, not swallowed: a folder dropped with
+        // files -- or a link to nothing -- is left out, and the note says so.
+        let leftOut = dropped - files.count
         let total = max(sizes.reduce(0, +), 1)
         var done: Int64 = 0
         var losses = Losses()
@@ -2121,7 +2189,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         func send(_ index: Int, then: @escaping (Sent) -> Void) {
             let file = files[index]
             let name = names[index]
-            say(Self.isElsewhere(file) ? Self.downloadingText(name)
+            say(elsewhere.contains(index) ? Self.downloadingText(name)
                 : Self.sendingText(files.count, name: name, percent: Int(done * 100 / total)))
             // What the PC said when it turned the file down for a reason of
             // its own -- too big, no room -- said instead of a guess.
@@ -2131,6 +2199,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                          progress: { [weak self] sent in
                 DispatchQueue.main.async {
                     crossed = sent
+                    elsewhere.remove(index)
                     let percent = Int((done + sent) * 100 / total)
                     self?.say(Self.sendingText(files.count, name: name,
                                                percent: percent))
@@ -2201,7 +2270,6 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 }
             }
         }
-        return true
     }
 
     /// How often one file is sent again over a connection that keeps going:

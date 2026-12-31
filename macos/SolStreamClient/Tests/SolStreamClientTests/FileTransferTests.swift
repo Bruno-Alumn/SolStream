@@ -306,6 +306,45 @@ final class FileTransferTests: XCTestCase {
         XCTAssertEqual(late.callOff(), part)
     }
 
+    /// Called off before its turn came, a file has nothing made for it in
+    /// Downloads, not even the folder.
+    func testAFileCalledOffInTimeLeavesDownloadsAlone() {
+        let folder = received.appendingPathComponent("SolStream", isDirectory: true)
+        FileReceiver.folderOverride = folder
+        let receiver = FileReceiver(agent: AgentConnection(host: "192.0.2.5"))
+        FileReceiver.disk.suspend()
+        receiver.receive(.init(id: Self.number, name: "a.txt", size: 1))
+        receiver.removeParts()
+        FileReceiver.disk.resume()
+        FileReceiver.disk.sync {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /// Made and then not to be written to: the empty file goes at once, also
+    /// when the offer is handed on before the main queue hears of it.
+    func testAPartFileThatCannotBeOpenedIsNotLeft() throws {
+        for handedOn in [false, true] {
+            let receiver = FileReceiver(agent: AgentConnection(host: "192.0.2.5"))
+            var reports: [String] = []
+            receiver.onReport = { reports.append($0) }
+            // Nobody may write to a file made now, its owner included.
+            let mask = umask(0o777)
+            receiver.receive(.init(id: Self.number, name: "a.txt", size: 1))
+            FileReceiver.disk.sync {}
+            umask(mask)
+            if handedOn {
+                receiver.replaced(by: FileReceiver(agent: AgentConnection(host: "192.0.2.9")))
+            }
+            waitUntil("it is said") { reports.count == 1 }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            FileReceiver.disk.sync {}
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: received.path), [])
+            XCTAssertEqual(reports.count, 1)
+            XCTAssertEqual(reports.first?.hasPrefix(handedOn ? "a.txt didn't arrive" : "Couldn't save a.txt"),
+                           true, "\(reports)")
+        }
+    }
+
     /// Quitting leaves nothing half come in Downloads.
     func testQuittingRemovesTheParts() throws {
         let receiver = FileReceiver(agent: AgentConnection(host: "192.0.2.5"))
