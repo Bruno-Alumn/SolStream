@@ -19,6 +19,7 @@ Every token is a role, with a dark and a light value. Drawing code never knows w
 | `ground` | `#0E0F12` | `#F7F6F3` | window background |
 | `surface` | `#17191E` | `#FFFFFF` | cards, fields, list background |
 | `raised` | `#20232A` | `#EFEDE8` | hovered row, secondary button, chips |
+| `pressed` | `#2A2D35` | `#E4E1DA` | a secondary button or segment held down (Mac) |
 | `hairline` | `#2A2D35` | `#E4E1DA` | separators, resting borders |
 | `edge` | `#3A3E48` | `#CFCBC2` | hovered borders, floating panels |
 | `text` | `#F2F2F4` | `#17181B` | primary text |
@@ -36,6 +37,8 @@ Every token is a role, with a dark and a light value. Drawing code never knows w
 | `danger` | `#FF6B6B` | `#D02020` | failed dot, destructive text |
 
 Contrast: `text` on `ground` and `surface` is ≥ 14:1 in both themes; `textSecondary` ≥ 7:1; `textMuted` ≥ 4.5:1 on those two, and never on `raised` or `accentTint`, where it falls short (`textSecondary` and `accentTintInk` go there); `danger` ≥ 4.5:1 on all of them; `onAccent` on `accent` ≥ 4.5:1 (5.0 dark, 6.0 light); `accentInk` on `ground` ≥ 4.5:1 (10.0 dark, 6.9 light). `textFaint` is for placeholders and disabled labels only, never for anything that must be read.
+
+With Increase Contrast on, the Mac draws `hairline` and `edge` at ≥ 3:1, `textMuted` at ≥ 7:1 and `textFaint` at ≥ 4.5:1 on `ground` and `surface`: each takes the value one or two steps up.
 
 ## Type
 

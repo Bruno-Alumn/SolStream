@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-import DesignSystem
+@testable import DesignSystem
 
 /// The contrast the design doc promises, held by the colours themselves.
 final class ContrastTests: XCTestCase {
@@ -34,6 +34,31 @@ final class ContrastTests: XCTestCase {
                     let a = try luminance(colour, appearance), b = try luminance(fill, appearance)
                     let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
                     XCTAssertGreaterThanOrEqual(ratio, least,
+                                                "\(ink) on \(ground), \(name.rawValue)")
+                }
+            }
+        }
+    }
+
+    /// What Increase Contrast is turned on for: lines that can be seen, and
+    /// no text that is hard to read.
+    func testIncreaseContrastStrengthensLinesAndQuietText() throws {
+        DS.showsContrast = true
+        defer { DS.showsContrast = false }
+        let least: [(String, NSColor, Double)] = [
+            ("hairline", DS.hairline, 3), ("edge", DS.edge, 3), ("textMuted", DS.textMuted, 7),
+            ("textFaint", DS.textFaint, 4.5), ("textSecondary", DS.textSecondary, 7),
+        ]
+        for name in [NSAppearance.Name.darkAqua, .aqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: name))
+            let words = try luminance(DS.text, appearance)
+            let held = try luminance(DS.pressed, appearance)
+            XCTAssertGreaterThanOrEqual((max(words, held) + 0.05) / (min(words, held) + 0.05), 7,
+                                        "a pressed button's words, \(name.rawValue)")
+            for (ink, colour, least) in least {
+                for (ground, fill) in [("ground", DS.ground), ("surface", DS.surface)] {
+                    let a = try luminance(colour, appearance), b = try luminance(fill, appearance)
+                    XCTAssertGreaterThanOrEqual((max(a, b) + 0.05) / (min(a, b) + 0.05), least,
                                                 "\(ink) on \(ground), \(name.rawValue)")
                 }
             }

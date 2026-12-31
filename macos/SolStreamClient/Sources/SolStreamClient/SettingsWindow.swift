@@ -1293,7 +1293,7 @@ final class SolarSegments: NSControl {
                 switch (chosen, isEnabled) {
                 case (true, false): fill = DS.accentTint
                 case (true, true): fill = index == pressed ? DS.accentPressed : DS.accent
-                default: fill = DS.hairline
+                default: fill = DS.pressed
                 }
                 fill.setFill()
                 NSBezierPath(roundedRect: frame, xRadius: Self.radius, yRadius: Self.radius).fill()

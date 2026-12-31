@@ -23,22 +23,26 @@ public enum DS {
 
     /// Each token is a role with a dark and a light value, so drawing code never
     /// needs to know which theme it is in. The Increase Contrast variants are
-    /// optional and only the edges use them: a 1px line is the one thing in this
-    /// palette that genuinely depends on that setting.
+    /// optional: the lines, which are drawn faint on purpose, and the quieter
+    /// text have them. The rest reads at 7:1 as it is, or carries no words.
     private static func dynamic(dark: NSColor, light: NSColor,
                                 darkContrast: NSColor? = nil,
                                 lightContrast: NSColor? = nil) -> NSColor {
         NSColor(name: nil) { appearance in
-            switch appearance.bestMatch(from: [.darkAqua, .aqua,
-                                               .accessibilityHighContrastDarkAqua,
-                                               .accessibilityHighContrastAqua]) {
-            case .accessibilityHighContrastDarkAqua?: return darkContrast ?? dark
-            case .accessibilityHighContrastAqua?: return lightContrast ?? light
-            case .darkAqua?: return dark
-            default: return light
-            }
+            let match = appearance.bestMatch(from: [.darkAqua, .aqua,
+                                                    .accessibilityHighContrastDarkAqua,
+                                                    .accessibilityHighContrastAqua])
+            let isDark = match == .darkAqua || match == .accessibilityHighContrastDarkAqua
+            let isStrong = showsContrast || match == .accessibilityHighContrastDarkAqua
+                || match == .accessibilityHighContrastAqua
+            if isDark { return isStrong ? darkContrast ?? dark : dark }
+            return isStrong ? lightContrast ?? light : light
         }
     }
+
+    /// As with Increase Contrast on, for the tests: AppKit makes no such
+    /// appearance on request, only when the Mac is set to it.
+    nonisolated(unsafe) static var showsContrast = false
 
     private static func hex(_ value: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
@@ -53,26 +57,33 @@ public enum DS {
     public static let surface = dynamic(dark: hex(0x17191E), light: hex(0xFFFFFF))
     /// A hovered row, a secondary button, a chip.
     public static let raised = dynamic(dark: hex(0x20232A), light: hex(0xEFEDE8))
+    /// `raised` while the mouse is down on it. The hairline's own value, but
+    /// under words, so it stays as it is when Increase Contrast darkens lines.
+    public static let pressed = dynamic(dark: hex(0x2A2D35), light: hex(0xE4E1DA))
     /// Separators and resting borders. One pixel, never a box.
     public static let hairline = dynamic(dark: hex(0x2A2D35), light: hex(0xE4E1DA),
-                                         darkContrast: hex(0x3A3E48),
-                                         lightContrast: hex(0xCFCBC2))
+                                         darkContrast: hex(0x7C818D),
+                                         lightContrast: hex(0x6A6F79))
     /// Hovered borders, and the edge of a surface that floats — a list panel or
     /// a popover. A step stronger than `hairline`, because it has to hold its
     /// own against whatever it is covering rather than divide two things on the
     /// same plane.
     public static let edge = dynamic(dark: hex(0x3A3E48), light: hex(0xCFCBC2),
-                                     darkContrast: hex(0x7C818D),
-                                     lightContrast: hex(0x6A6F79))
+                                     darkContrast: hex(0xA9ADB8),
+                                     lightContrast: hex(0x4A4E57))
 
     public static let text = dynamic(dark: hex(0xF2F2F4), light: hex(0x17181B))
     /// Supporting text: the sentence under a title, a row's second line.
     public static let textSecondary = dynamic(dark: hex(0xA9ADB8), light: hex(0x4A4E57))
     /// Labels and captions on `ground` and `surface`. On `raised` it is too
     /// faint to read: `textSecondary` there.
-    public static let textMuted = dynamic(dark: hex(0x7C818D), light: hex(0x6A6F79))
+    public static let textMuted = dynamic(dark: hex(0x7C818D), light: hex(0x6A6F79),
+                                          darkContrast: hex(0xA9ADB8),
+                                          lightContrast: hex(0x4A4E57))
     /// Placeholders and disabled labels ONLY — never anything that must be read.
-    public static let textFaint = dynamic(dark: hex(0x5A5F6B), light: hex(0x9A9EA6))
+    public static let textFaint = dynamic(dark: hex(0x5A5F6B), light: hex(0x9A9EA6),
+                                          darkContrast: hex(0x7C818D),
+                                          lightContrast: hex(0x6A6F79))
 
     /// The logo's electric blue. The primary button's fill, a working dot, the
     /// focus ring, the caret. One thing per screen. A shade deeper in the dark
@@ -735,7 +746,7 @@ public enum DS {
                 shape.fill()
                 ink = DS.onAccent
             case .secondary:
-                (pressed ? DS.hairline : DS.raised).setFill()
+                (pressed ? DS.pressed : DS.raised).setFill()
                 shape.fill()
                 let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
                                         xRadius: Metric.buttonRadius - 0.5,
