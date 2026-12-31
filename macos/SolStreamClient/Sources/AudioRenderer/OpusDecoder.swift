@@ -95,8 +95,9 @@ final class OpusDecoder {
     /// with each one in a row, and by joining the next real packet to it.
     /// Silence in its place cut the sound off and on again: two clicks.
     ///
-    /// - Returns: false when there is nothing to carry on from, it
-    ///   has been for `mostConcealed` packets already, or the packets hold more than one frame, which the host's never do.
+    /// - Returns: false when there is nothing to carry on from, when it has
+    ///   been carried on for `mostConcealed` packets already, or when the
+    ///   packets hold more than one frame, which the host's never do.
     func conceal(_ body: (UnsafeBufferPointer<Int16>) -> Void) -> Bool {
         guard let converter, let lastTOC, lastTOC & 0x3 == 0,
               concealed < Self.mostConcealed else { return false }

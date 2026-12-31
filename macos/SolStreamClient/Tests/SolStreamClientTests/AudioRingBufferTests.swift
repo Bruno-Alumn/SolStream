@@ -176,9 +176,12 @@ final class AudioRingBufferTests: XCTestCase {
     }
 
     /// Opus leaves a faint trace of a sound that stops short, which looks
-    /// like one broken off. What comes after a pause is another sound.
-    func testASoundAfterAPauseIsNotFadedIn() {
-        for (pause, fades) in [(20, true), (400, false)] {
+    /// like one broken off. What comes after a pause is another sound -- but
+    /// not after a loud one cut off, which the network took that long to go
+    /// on with: that clicked after every dropout of 100 ms and more.
+    func testOnlyASoundBrokenOffIsFadedBackIn() {
+        for (trace, pause, fades) in [(40, 20, true), (40, 400, false), (nil, 20, true),
+                                      (nil, 400, true)] as [(Int16?, Int, Bool)] {
             let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
             let tick = AudioRingBuffer.idleFlushTicks / 100   // a millisecond
             func read(_ count: Int, at now: UInt64) -> [Int16] {
@@ -188,14 +191,34 @@ final class AudioRingBufferTests: XCTestCase {
                 }
                 return out
             }
-            write(tone(frames: 48 * 30, from: 0) + [Int16](repeating: 40, count: 960), to: ring)
+            write(tone(frames: 48 * 30, from: 0)
+                  + [Int16](repeating: trace ?? 0, count: trace == nil ? 0 : 960), to: ring)
             var now: UInt64 = 1_000 * tick
             while ring.available > 0 { _ = read(960, at: now); now += 10 * tick }
             _ = read(960, at: now)
             now += UInt64(pause) * tick
             let sharp = [Int16](repeating: 9000, count: 96 * 30)
             sharp.withUnsafeBufferPointer { ring.write($0, now: now) }
-            XCTAssertEqual(read(480, at: now)[0] < 9000, fades, "after \(pause) ms")
+            XCTAssertEqual(read(480, at: now)[0] < 9000, fades, "\(trace ?? 8000), \(pause) ms")
+        }
+    }
+
+    /// A long hole filled while a backlog is still being trimmed, with next to
+    /// nothing left waiting: the trim does not take the fade with it.
+    func testATrimLeavesTheFadeIntoAHole() {
+        for left in [0, 24, 48] {
+            let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+            let first = ring.levels.ceiling / 2 + 240 + left
+            write(tone(frames: first, from: 0), to: ring)
+            var heard = read(480, from: ring)
+            heard += read(ring.available - 2 * left, from: ring)
+            XCTAssertEqual(ring.available, 2 * left)
+            let dropped = ring.framesDropped
+            ring.writeSilence(5760)
+            XCTAssertGreaterThan(ring.framesDropped, dropped, "nothing was trimmed")
+            while ring.available > 0 { heard += read(480, from: ring) }
+            XCTAssertGreaterThan(heard.prefix(960).max() ?? 0, 7000, "nothing was played")
+            XCTAssertLessThan(worstStep(heard), 700, "\(left) frames waiting")
         }
     }
 

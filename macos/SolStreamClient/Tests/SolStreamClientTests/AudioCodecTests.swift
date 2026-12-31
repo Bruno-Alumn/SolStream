@@ -164,6 +164,15 @@ final class AudioCodecTests: XCTestCase {
         XCTAssertTrue(decoder.conceal { XCTAssertEqual($0.count, 1920) })
     }
 
+    /// Lossless sound never went through the decoder, so it has nothing to
+    /// carry on: the hole is filled with silence, all of it.
+    func testALosslessHoleIsFilledWithSilence() {
+        let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.steady.latency)
+        [Int16](repeating: 0, count: 960).withUnsafeBufferPointer { ring.write($0) }
+        AudioRenderer.fill(1920, of: ring, with: OpusDecoder())
+        XCTAssertEqual(ring.available, 2880)
+    }
+
     /// A hole the device has played silence over already gets nothing more.
     func testAHoleHeardAlreadyIsNotFilled() throws {
         let decoder = OpusDecoder()

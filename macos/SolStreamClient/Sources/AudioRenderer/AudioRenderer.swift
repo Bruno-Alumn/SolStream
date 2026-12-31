@@ -246,7 +246,6 @@ public final class AudioRenderer {
     @discardableResult
     public func playOpus(_ packet: Data) -> Bool {
         guard !packet.isEmpty, isRunningOrRetried() else { return false }
-        playsOpus = true
         return opus.decode(packet) { samples in
             let usable = samples.count - (samples.count % 2)
             guard usable > 0 else { return }
@@ -261,14 +260,15 @@ public final class AudioRenderer {
     /// Something in place of `packets` that never came, each as long as the
     /// last one that did, up to 60 ms in all. Without it the timeline closed
     /// up over the hole: the sound jumped, and the next underrun came sooner.
-    /// Opus carries its sound on across the hole; PCM fades out and in again.
+    /// Opus carries its sound on across the hole; PCM, of which the decoder
+    /// has had nothing to carry on from, fades out and in again.
     /// Receive thread only, as playAudio is.
     public func fillGap(packets: Int) {
         guard packets > 0, lastPacketSamples > 0, isRunning,
               !rest.withLock({ $0.isResting }) else { return }
         let cap = Int(sampleRate) * Int(channelCount) * 60 / 1000
         let count = min(packets * lastPacketSamples, cap)
-        Self.fill(count, of: ringBuffer, with: playsOpus ? opus : nil)
+        Self.fill(count, of: ringBuffer, with: opus)
     }
 
     /// `fillGap`, apart from the output so that it can be tested.
@@ -288,7 +288,8 @@ public final class AudioRenderer {
     }
 
     /// When packets started arriving with nothing asked for, in uptime
-    /// nanoseconds; zero while the device asks. And when the last packet came. Receive thread only.
+    /// nanoseconds; zero while the device asks. And when the last packet
+    /// came. Receive thread only.
     private var stallSince: UInt64 = 0
     private var lastPacketAt: UInt64 = 0
 
@@ -323,8 +324,6 @@ public final class AudioRenderer {
 
     /// Samples in the last packet played, for `fillGap`. Receive thread only.
     private var lastPacketSamples = 0
-    /// Whether that was Opus: a stream is one or the other throughout.
-    private var playsOpus = false
 
     /// Running, or -- after a start that failed -- started now, at most every
     /// two seconds. A failure was final for the session: every packet was
@@ -1008,23 +1007,25 @@ final class AudioRingBuffer {
     /// the sound was 60 ms behind instead of 20, and 40 half a minute on.
     func writeSilence(_ count: Int, now: UInt64 = mach_absolute_time()) {
         guard count > 0 else { return }
-        let silence = [Int16](repeating: 0, count: count)
+        var silence = [Int16](repeating: 0, count: count)
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         if priming, filled == 0 { return }
         // Faded into, from the last sample there is, and out of again by the
         // next write: cut off and on, each end of the hole was a click. With
         // nothing left waiting that is the last one played, still behind it.
-        let start = head
-        let follows = filled > 0 || sounding
-        let left = follows ? Int(storage[(head + capacity - 2) % capacity]) : 0
-        let right = follows ? Int(storage[(head + capacity - 1) % capacity]) : 0
-        silence.withUnsafeBufferPointer { writeLocked($0, now: now) }
-        let frames = min(trimStep, count, filled) / 2
-        for frame in 0..<frames {
-            storage[(start + frame * 2) % capacity] = Int16(left * (frames - frame - 1) / frames)
-            storage[(start + frame * 2 + 1) % capacity] = Int16(right * (frames - frame - 1) / frames)
+        // Shaped before it is written: written first, a trim could take the
+        // place of the fade, and leave the cut.
+        if filled > 0 || sounding {
+            let left = Int(storage[(head + capacity - 2) % capacity])
+            let right = Int(storage[(head + capacity - 1) % capacity])
+            let frames = min(trimStep, count) / 2
+            for frame in 0..<frames {
+                silence[frame * 2] = Int16(left * (frames - frame - 1) / frames)
+                silence[frame * 2 + 1] = Int16(right * (frames - frame - 1) / frames)
+            }
         }
+        silence.withUnsafeBufferPointer { writeLocked($0, now: now) }
         fadesInNext = true
     }
 
@@ -1151,7 +1152,7 @@ final class AudioRingBuffer {
         lastAsked = 0
         fadesInNext = false
         sounding = false
-        brokeOff = false
+        brokeOffAt = 0
         fadeInLeft = 0
         fadeOutLeft = 0
         startingOver = afterRest
@@ -1194,8 +1195,13 @@ final class AudioRingBuffer {
 
     /// Something has been read out since the ring last ran dry.
     private var sounding = false
-    /// It ran dry in the middle of a sound, not after one that had ended.
-    private var brokeOff = false
+    /// How loud it was over the last 2 ms before it ran dry, or 0 when it had
+    /// ended by then.
+    private var brokeOffAt = 0
+    /// Above this it was still sounding, however long ago. Opus leaves a
+    /// trace of a sound that stops short, mostly well below it; one above
+    /// only softens the first 2 ms of the next sound.
+    static let stillSounding = 512
     /// Frames left of the fade in, and of the one out from `fadeOutFrom`.
     private var fadeInLeft = 0
     private var fadeOutLeft = 0
@@ -1209,12 +1215,11 @@ final class AudioRingBuffer {
         fadeOutFrom = (Int(storage[(tail + capacity - 2) % capacity]),
                        Int(storage[(tail + capacity - 1) % capacity]))
         fadeOutLeft = trimStep / 2
-        brokeOff = false
-        for back in 1...trimStep
-        where abs(Int(storage[(tail + capacity - back) % capacity])) > Int(AudioRenderer.silence) {
-            brokeOff = true
-            break
+        brokeOffAt = 0
+        for back in 1...trimStep {
+            brokeOffAt = max(brokeOffAt, abs(Int(storage[(tail + capacity - back) % capacity])))
         }
+        if brokeOffAt <= Int(AudioRenderer.silence) { brokeOffAt = 0 }
     }
 
     /// Apply the fades to what goes to the device: `take` samples of sound
@@ -1284,14 +1289,16 @@ final class AudioRingBuffer {
             tail = (tail + take) % capacity
             filled -= take
             sounding = true
-            // Not after a pause: that is another sound, whose first instant is
-            // its own. Opus leaves a trace after a sound that stops short,
-            // which looks like one broken off.
-            if brokeOff {
-                brokeOff = false
-                if now > lastPlayed, now - lastPlayed < Self.idleFlushTicks {
+            // Not after a pause that followed next to nothing: that is another
+            // sound, whose first instant is its own, and what was left of the
+            // one before only its trace (`stillSounding`). A loud one cut off
+            // goes on however long the network took.
+            if brokeOffAt > 0 {
+                if brokeOffAt > Self.stillSounding
+                    || now > lastPlayed && now - lastPlayed < Self.idleFlushTicks {
                     fadeInLeft = trimStep / 2
                 }
+                brokeOffAt = 0
             }
             lastPlayed = now
             leastWaiting = min(leastWaiting, filled)
