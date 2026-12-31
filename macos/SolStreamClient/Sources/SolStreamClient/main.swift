@@ -1420,6 +1420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard agent.isSessionUp else { return }
                     guard let windows else {
                         Log.error("[app] \(host) gave no list of its windows")
+                        if !asksAgain { picker.fetchIconsSoon() }
                         // Over a list from before, nothing: that one stands.
                         // But an app waiting to open would wait on. Nothing
                         // either while the PC is being asked again, as it is
@@ -1470,6 +1471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             }
+            picker?.forgetMissingIcons()
             fill(apps: true)
             self?.streamPCSearch?.stop()
             self?.preferredOldAddress = false
@@ -2443,6 +2445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.clipboard?.hostCameBack()
             self.addPicker?.connectionIsBack()
+            self.addPicker?.forgetMissingIcons()
             self.refillAddPicker?()
             let lost = self.session
             // The windows are placed again once it is known that they are still
@@ -3988,6 +3991,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     guard let windows else {
                         Log.error("[app] \(host) gave no list of its windows")
+                        if !asksAgain { picker.fetchIconsSoon() }
                         // Over a list from before, nothing: that one stands.
                         if !asksAgain, !hasWindows || picker.isIncomplete {
                             picker.listFailed("\(self.pcLabel(host)) didn't send its list of "

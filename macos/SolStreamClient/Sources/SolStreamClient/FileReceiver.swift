@@ -9,7 +9,8 @@ import SolStreamLogging
 /// use. Each is written beside its final name and moved there only once every
 /// byte has come, so a half-sent file never looks whole; a name already taken
 /// gets a number, so nothing on the Mac is ever overwritten.
-/// Used on the main queue only, where every answer from `download` arrives.
+/// Used on the main queue only, where every answer from `download` arrives;
+/// what it does in Downloads is done on `disk`.
 final class FileReceiver {
     struct Offer {
         let id: UInt64
@@ -34,8 +35,11 @@ final class FileReceiver {
     private var current: String? {
         didSet { TransferHold.shared.set(current != nil, for: ObjectIdentifier(self)) }
     }
-    /// Where it is being written.
-    private var currentPart: URL?
+    /// Where it is being written, or is about to be.
+    private var currentParts: [URL] = []
+    /// The part file being opened for `current`. Nothing of it is asked for
+    /// yet, so until it is open the file can still go with the queue.
+    private var opening: Opening?
     /// Waiting for the connection to come back, with the rest still queued.
     private var paused = false
     /// Replaced by a new connection's receiver: nothing more is fetched here.
@@ -52,11 +56,61 @@ final class FileReceiver {
     /// download cut short by a crash or a power cut is hidden and can be 8 GB.
     private static var swept = false
 
+    /// Everything done in Downloads, in order, and none of it on the main
+    /// queue: a disk that was asleep, or a server's, keeps a file waiting for
+    /// seconds, and macOS keeps the first one waiting until the person has
+    /// said whether SolStream may use the folder. The streams stood still
+    /// meanwhile. One for every receiver: a part one lets go of is opened by
+    /// the next.
+    static let disk = DispatchQueue(label: "com.solstream.downloads")
+
+    /// One part file being opened on `disk`, which may take as long as the
+    /// person takes to answer macOS. It can be called off meanwhile, which
+    /// waits for nothing.
+    final class Opening: @unchecked Sendable {
+        let offer: Offer
+        private let lock = NSLock()
+        private var calledOff = false
+        private var made: URL?
+
+        init(_ offer: Offer) { self.offer = offer }
+
+        /// The file it had made, if it had: with none, there is nothing in
+        /// Downloads to see to, and no reason to wait for it.
+        @discardableResult
+        func callOff() -> URL? {
+            lock.withLock {
+                calledOff = true
+                return made
+            }
+        }
+
+        /// On `disk`. False when it could not be made, or is not wanted.
+        func create(_ url: URL) -> Bool {
+            guard !lock.withLock({ calledOff }),
+                  FileManager.default.createFile(atPath: url.path, contents: nil) else { return false }
+            let wanted = lock.withLock { () -> Bool in
+                if !calledOff { made = url }
+                return !calledOff
+            }
+            if !wanted { try? FileManager.default.removeItem(at: url) }
+            return wanted
+        }
+    }
+
+    private static func onDisk<T>(_ work: @escaping () -> T, then: @escaping (T) -> Void) {
+        disk.async {
+            let result = work()
+            DispatchQueue.main.async { then(result) }
+        }
+    }
+
     init(agent: AgentConnection) {
         self.agent = agent
         if !Self.swept {
             Self.swept = true
-            Self.removeLeftoverParts(in: Self.folder)
+            let folder = Self.folder
+            Self.disk.async { Self.removeLeftoverParts(in: folder) }
         }
     }
 
@@ -89,8 +143,13 @@ final class FileReceiver {
     func replaced(by receiver: FileReceiver) {
         guard !abandoned else { return }
         abandoned = true
-        let waiting = queue
+        var waiting = queue
         queue.removeAll()
+        // One still being opened is as good as queued.
+        if let opening {
+            waiting.insert(opening.offer, at: 0)
+            stopOpening()
+        }
         if TokenStore.isSamePC(receiver.agent.hostName, agent.hostName) {
             successor = receiver
             for offer in waiting { receiver.receive(offer) }
@@ -110,11 +169,26 @@ final class FileReceiver {
     }
 
     /// SolStream is quitting: no part of a file that will not be finished stays
-    /// in Downloads, hidden and as large as what had come of it.
+    /// in Downloads, hidden and as large as what had come of it. Here and now:
+    /// there is no later.
     func removeParts() {
         abandoned = true
-        queue.forEach(Self.removePart)
-        if let currentPart { try? FileManager.default.removeItem(at: currentPart) }
+        let parts = currentParts + [stopOpening()].compactMap { $0 }
+        for part in queue.compactMap(\.part) + parts {
+            try? FileManager.default.removeItem(at: part)
+        }
+    }
+
+    /// The file being opened is not this receiver's to fetch any more: see
+    /// `next`, which tidies up after one that was opened all the same. The
+    /// part file made for it, if there is one yet.
+    @discardableResult
+    private func stopOpening() -> URL? {
+        guard let opening else { return nil }
+        self.opening = nil
+        current = nil
+        currentParts = []
+        return opening.callOff()
     }
 
     private func next() {
@@ -123,13 +197,56 @@ final class FileReceiver {
         let name = Self.safeName(offer.name)
         current = name
         let folder = Self.folder
-        // Each early failure lets go of the offer: otherwise it holds one of
-        // the host's sixteen slots for half an hour, and the next Send to Mac
-        // is told to wait for files that are not on their way.
-        func refuse(_ report: String) {
-            agent.cancelDownload(id: offer.id)
-            Self.removePart(of: offer)
-            done(report)
+        let new = folder.appendingPathComponent(".\(UUID().uuidString)\(Self.partSuffix)")
+        currentParts = [offer.part].compactMap { $0 }
+        let opening = Opening(offer)
+        self.opening = opening
+        Self.onDisk({ Self.open(opening, named: name, orNew: new, in: folder) }) { opened in
+            guard self.opening === opening else {
+                // Handed on, or SolStream is quitting. The part the offer came
+                // with went with it.
+                if case .success(let file) = opened {
+                    Self.disk.async {
+                        try? file.handle.close()
+                        if file.url == new { try? FileManager.default.removeItem(at: new) }
+                    }
+                }
+                return
+            }
+            self.opening = nil
+            switch opened {
+            case .success(let file):
+                self.fetch(offer, named: name, into: file, in: folder)
+            case .failure(let refusal):
+                // Lets go of the offer: otherwise it holds one of the host's
+                // sixteen slots for half an hour, and the next Send to Mac is
+                // told to wait for files that are not on their way.
+                self.agent.cancelDownload(id: offer.id)
+                for part in [offer.part, opening.callOff()].compactMap({ $0 }) {
+                    Self.disk.async { try? FileManager.default.removeItem(at: part) }
+                }
+                self.done(refusal.report)
+            }
+        }
+    }
+
+    /// A part file open for the rest of its file, which starts at `start`.
+    private struct OpenPart {
+        let url: URL
+        let handle: FileHandle
+        let start: Int64
+    }
+
+    /// Why there is no part file to write to, for the person.
+    private struct Refusal: Error { let report: String }
+
+    /// On `disk`: the part file the offer is written to, `new` when it has
+    /// none to go on in.
+    private static func open(_ opening: Opening, named name: String, orNew new: URL,
+                             in folder: URL) -> Result<OpenPart, Refusal> {
+        let offer = opening.offer
+        func refuse(_ report: String) -> Result<OpenPart, Refusal> {
+            .failure(Refusal(report: report))
         }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -138,29 +255,33 @@ final class FileReceiver {
         }
         let room = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
                                                         .volumeAvailableCapacityKey])
-        if let free = Self.free(purging: room?.volumeAvailableCapacityForImportantUsage,
-                                plain: room?.volumeAvailableCapacity),
-           !Self.hasRoom(for: offer.size - Self.bytes(in: offer.part), free: free) {
+        if let free = free(purging: room?.volumeAvailableCapacityForImportantUsage,
+                           plain: room?.volumeAvailableCapacity),
+           !hasRoom(for: offer.size - bytes(in: offer.part), free: free) {
             return refuse("Couldn't save \(name): there isn't enough room on this Mac. Free up "
                           + "some space and send it again.")
         }
-        let partial = Self.partToGoOn(with: offer)
-            ?? folder.appendingPathComponent(".\(UUID().uuidString)\(Self.partSuffix)")
+        let partial = partToGoOn(with: offer) ?? new
         guard FileManager.default.fileExists(atPath: partial.path)
-                || FileManager.default.createFile(atPath: partial.path, contents: nil),
+                || opening.create(partial),
               let handle = try? FileHandle(forWritingTo: partial),
               let start = try? handle.seekToEnd() else {
             return refuse("Couldn't save \(name) in Downloads › SolStream.")
         }
+        return .success(OpenPart(url: partial, handle: handle, start: Int64(start)))
+    }
+
+    private func fetch(_ offer: Offer, named name: String, into file: OpenPart, in folder: URL) {
+        let partial = file.url, handle = file.handle, start = file.start
         Log.info("[files] receiving \(offer.size) bytes from the PC"
                  + (start > 0 ? ", going on at \(start)" : ""))
-        currentPart = partial
-        lastPercent = Self.percent(received: Int64(start), of: offer.size)
+        currentParts = [partial]
+        lastPercent = Self.percent(received: start, of: offer.size)
         if offer.size == 0 { lastPercent = 0 }
         onProgress?(Self.receivingText(name: name, percent: lastPercent, queued: queue.count))
         // Held strongly until the download ends, replaced or not: the part file
         // is this closure's to move or delete either way.
-        agent.download(id: offer.id, size: offer.size, from: Int64(start), into: handle,
+        agent.download(id: offer.id, size: offer.size, from: start, into: handle,
                        progress: { received in
             // Told on the connection's queue; said on the main one, once a percent.
             DispatchQueue.main.async {
@@ -173,18 +294,25 @@ final class FileReceiver {
                                                     queued: self.queue.count))
             }
         }) { outcome in
-            try? handle.close()
-            self.currentPart = nil
+            // The part file is done with, for good.
+            func giveUp(_ report: String) {
+                Self.onDisk({
+                    try? handle.close()
+                    try? FileManager.default.removeItem(at: partial)
+                }) { self.done(report) }
+            }
             switch outcome {
             case .done:
                 break
             case .lost:
+                Self.disk.async { try? handle.close() }
                 // From here on once there is a connection: the host still has
                 // the offer. From the start each time, a large file over a
                 // link that drops never came to its end.
                 var rest = offer
                 rest.part = partial
                 self.current = nil
+                self.currentParts = []
                 if self.abandoned {
                     if let successor = self.successor {
                         successor.receive(rest)
@@ -200,26 +328,33 @@ final class FileReceiver {
                 self.onProgress?(Self.waitingText(name: name))
                 return self.waitForConnection(since: Date())
             case .refused(let why):
-                try? FileManager.default.removeItem(at: partial)
-                return self.done(why.map { "\(name) didn't arrive. \($0)" }
+                return giveUp(why.map { "\(name) didn't arrive. \($0)" }
                     ?? "\(name) didn't arrive from the PC. Send it again.")
             case .unwritable:
-                try? FileManager.default.removeItem(at: partial)
-                return self.done("Couldn't save \(name) in Downloads › SolStream. Check there's "
-                                 + "room on this Mac, then send it again.")
+                return giveUp("Couldn't save \(name) in Downloads › SolStream. Check there's "
+                              + "room on this Mac, then send it again.")
             }
-            guard let destination = Self.move(partial, toName: name, in: folder) else {
-                try? FileManager.default.removeItem(at: partial)
-                return self.done("Couldn't save \(name) in Downloads › SolStream.")
+            Self.onDisk({ () -> URL? in
+                try? handle.close()
+                // Before it has its name: SolStream may quit in between.
+                Self.markDownloaded(partial)
+                guard let saved = Self.move(partial, toName: name, in: folder) else {
+                    try? FileManager.default.removeItem(at: partial)
+                    return nil
+                }
+                return saved
+            }) { saved in
+                guard let saved else {
+                    return self.done("Couldn't save \(name) in Downloads › SolStream.")
+                }
+                // The Downloads stack in the Dock bounces, as for any download.
+                DistributedNotificationCenter.default().post(
+                    name: Notification.Name("com.apple.DownloadFileFinished"),
+                    object: saved.path)
+                Log.info("[files] saved a file from the PC")
+                self.done("\(saved.lastPathComponent) arrived from the PC. It's in "
+                          + "Downloads › SolStream.")
             }
-            Self.markDownloaded(destination)
-            // The Downloads stack in the Dock bounces, as for any download.
-            DistributedNotificationCenter.default().post(
-                name: Notification.Name("com.apple.DownloadFileFinished"),
-                object: destination.path)
-            Log.info("[files] saved a file from the PC")
-            self.done("\(destination.lastPathComponent) arrived from the PC. It's in "
-                      + "Downloads › SolStream.")
         }
     }
 
@@ -252,7 +387,8 @@ final class FileReceiver {
     }
 
     private static func removePart(of offer: Offer) {
-        if let part = offer.part { try? FileManager.default.removeItem(at: part) }
+        guard let part = offer.part else { return }
+        disk.async { try? FileManager.default.removeItem(at: part) }
     }
 
     private static func bytes(in part: URL?) -> Int64 {
@@ -272,12 +408,13 @@ final class FileReceiver {
         guard let part = offer.part else { return nil }
         let come = bytes(in: part)
         if come > 0, come < offer.size, offer.id >= firstLastingNumber { return part }
-        removePart(of: offer)
+        try? FileManager.default.removeItem(at: part)
         return nil
     }
 
     private func done(_ report: String) {
         current = nil
+        currentParts = []
         onReport?(report)
         next()
     }

@@ -221,6 +221,47 @@ final class AppListAnswersTests: XCTestCase {
         waitUntil("the icons go on") { icons() > meanwhile }
     }
 
+    /// The connection goes while icons are being asked for, and the PC that is
+    /// back does not send its lists: the rows still there ask for theirs again,
+    /// with nobody scrolling. One it says it has none for is not asked for
+    /// twice over the same connection.
+    func testIconsAreAskedForAgainOnceThePCIsBack() throws {
+        let lock = NSLock()
+        var asked: [Int: [String]] = [:]
+        host = ScriptedHost { number, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 30)),
+                  let command = request["cmd"] as? String {
+                let id = request["path"] as? String ?? (request["id"] as? NSNumber)?.stringValue ?? "?"
+                let again = lock.withLock { () -> Bool in
+                    if command == "icon" { asked[number, default: []].append(id) }
+                    return asked.keys.contains { $0 != number }
+                }
+                switch command {
+                case "ping": connection.send(#"{"type":"pong"}"#)
+                case "windows" where !again: connection.send(Self.windows)
+                case "apps" where !again: connection.send(Self.apps)
+                case "icon" where !again: return connection.close()
+                default: connection.send(Self.refused)
+                }
+            }
+        }
+        agent = AgentConnection(host: "::1", port: try host.start())
+        agent.connect()
+        waitUntil("connected") { agent.isSessionUp }
+        app.showPicker(host: "::1", reusing: agent)
+        let list = try XCTUnwrap(app.picker)
+        waitUntil("listed") { rows(in: list) == 2 }
+        list.window.contentView?.layoutSubtreeIfNeeded()
+        waitUntil("asked for, and the connection gone") { lock.withLock { asked.count == 1 } }
+        let every = { lock.withLock { asked.filter { $0.value.count >= 2 }.map(\.value) } }
+        waitUntil("asked for again") { every().contains { Set($0).count == 2 } }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(rows(in: list), 2)
+        let last = try XCTUnwrap(lock.withLock { asked.max { $0.key < $1.key }?.value })
+        XCTAssertEqual(last.count, Set(last).count, "asked for twice: \(last)")
+    }
+
     /// Nothing open and no apps given, with the PC being asked again already:
     /// the list says it is asking, not nothing at all.
     func testAskedAgainAtOnceIsStillAsking() throws {

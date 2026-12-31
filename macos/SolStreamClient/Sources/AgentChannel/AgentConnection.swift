@@ -2674,10 +2674,15 @@ public final class AgentConnection {
     /// with whether every byte came, in order.
     ///
     /// `completion` says how it ended: see `DownloadOutcome`.
+    ///
+    /// Written on a queue of its own, as a file sent is read on one: a disk
+    /// that was asleep, or a server's, holds a write for seconds, and on
+    /// `queue` that held every other request and the pings with it.
     public func download(id: UInt64, size: Int64, from start: Int64 = 0,
                          into handle: FileHandle,
                          progress: ((Int64) -> Void)? = nil,
                          completion: @escaping (DownloadOutcome) -> Void) {
+        let writer = FileWriter(handle)
         var received = start
         func finish(_ outcome: DownloadOutcome) {
             DispatchQueue.main.async { completion(outcome) }
@@ -2704,19 +2709,42 @@ public final class AgentConnection {
                     self.cancelDownload(id: id)
                     return finish(.refused(why))
                 }
-                do {
-                    try handle.write(contentsOf: chunk)
-                } catch {
-                    Log.error("[files] could not write file \(id): \(error)")
-                    self.cancelDownload(id: id)
-                    return finish(.unwritable)
+                writer.write(chunk) { error in
+                    self.onQueue {
+                        if let error {
+                            Log.error("[files] could not write file \(id): \(error)")
+                            self.cancelDownload(id: id)
+                            return finish(.unwritable)
+                        }
+                        received += Int64(chunk.count)
+                        progress?(received)
+                        if received < size { next() } else { finish(.done) }
+                    }
                 }
-                received += Int64(chunk.count)
-                progress?(received)
-                if received < size { next() } else { finish(.done) }
             }
         }
         next()
+    }
+
+    /// A file written a chunk at a time on a queue of its own, where a write
+    /// that waits holds up nothing else.
+    private final class FileWriter: @unchecked Sendable {
+        private let handle: FileHandle
+        private let queue = DispatchQueue(label: "com.solstream.download")
+
+        init(_ handle: FileHandle) { self.handle = handle }
+
+        /// `then` is called on the writer's own queue, with what went wrong.
+        func write(_ chunk: Data, then: @escaping (Error?) -> Void) {
+            queue.async {
+                do {
+                    try self.handle.write(contentsOf: chunk)
+                    then(nil)
+                } catch {
+                    then(error)
+                }
+            }
+        }
     }
 
     /// How a `download` ended.
@@ -2930,6 +2958,7 @@ public final class AgentConnection {
 
     /// `work` on `queue`, now or in a moment.
     private func onQueue(after seconds: Double = 0, _ work: @escaping () -> Void) {
+        guard seconds > 0 else { return queue.async { work() } }
         queue.asyncAfter(deadline: .now() + seconds) { work() }
     }
 

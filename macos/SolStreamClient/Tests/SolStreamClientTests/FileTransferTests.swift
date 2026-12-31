@@ -136,6 +136,176 @@ final class FileTransferTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: received.path), ["disk.img"])
     }
 
+    /// A disk that keeps the write waiting -- one asleep, or a server's --
+    /// keeps nothing else waiting: the PC is still asked, and still answers.
+    /// Held up too, the pings stopped, and the PC took this Mac for gone.
+    func testADiskThatWaitsHoldsUpNothingElse() throws {
+        // More than a pipe holds, so writing it waits for a reader.
+        let body = Data(repeating: 7, count: 300_000)
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { request in
+                switch request["cmd"] as? String {
+                case "download":
+                    return #"{"type":"download","ok":true,"total":\#(body.count),"offset":0,"#
+                        + #""data":"\#(body.base64EncodedString())"}"#
+                case "windows": return #"{"type":"windows","windows":[]}"#
+                default: return #"{"ok":false}"#
+                }
+            }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        let disk = Pipe()
+        let ended = expectation(description: "ended")
+        var outcome: AgentConnection.DownloadOutcome?
+        agent.download(id: Self.number, size: Int64(body.count), into: disk.fileHandleForWriting) {
+            outcome = $0
+            ended.fulfill()
+        }
+        // The write is under way once some of it has come out.
+        var come = try XCTUnwrap(disk.fileHandleForReading.read(upToCount: 1))
+        let answered = expectation(description: "answered")
+        agent.windows { _ in answered.fulfill() }
+        let inTime = XCTWaiter.wait(for: [answered], timeout: 5) == .completed
+        XCTAssertNil(outcome, "said to be written before it was")
+        while come.count < body.count,
+              let more = try disk.fileHandleForReading.read(upToCount: min(65_536, body.count - come.count)) {
+            come += more
+        }
+        wait(for: [ended], timeout: 10)
+        XCTAssertTrue(inTime, "the PC was not asked while the disk waited")
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(come, body)
+    }
+
+    /// Downloads that waits -- for its disk, or for the person to say whether
+    /// SolStream may use it -- holds up the file and not SolStream, first as
+    /// it is opened and then as it is saved; and the file comes whole.
+    func testDownloadsThatWaitsHoldsUpOnlyTheFile() throws {
+        let offered = Offered()
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { $0["cmd"] as? String == "download" ? offered.answer($0) : #"{"ok":false}"# }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        let receiver = FileReceiver(agent: agent)
+        var report: String?
+        receiver.onReport = { report = $0 }
+        func files() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: received.path)
+        }
+
+        FileReceiver.disk.suspend()
+        var waits = true
+        defer { if waits { FileReceiver.disk.resume() } }
+        receiver.receive(.init(id: Self.number, name: "film.mov", size: Int64(offered.body.count)))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(try files(), [], "it did not wait for the disk")
+        XCTAssertEqual(offered.offsets, [])
+        XCTAssertTrue(receiver.hasFilesToCome)
+
+        // Let go for the opening alone: the saving waits in its turn.
+        let saves = DispatchSemaphore(value: 0)
+        defer { saves.signal() }
+        FileReceiver.disk.async { saves.wait() }
+        FileReceiver.disk.resume()
+        waits = false
+        waitUntil("every part has come") { offered.offsets == [0, 1000, 2000] }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertNil(report, "said to be saved before it was")
+        XCTAssertFalse(try files().contains("film.mov"))
+        saves.signal()
+        waitUntil("it is saved") { report != nil }
+        XCTAssertEqual(report?.hasPrefix("film.mov arrived"), true, report ?? "")
+        XCTAssertEqual(try Data(contentsOf: received.appendingPathComponent("film.mov")), offered.body)
+        XCTAssertEqual(try files(), ["film.mov"])
+        XCTAssertFalse(receiver.hasFilesToCome)
+        XCTAssertNotNil(try received.appendingPathComponent("film.mov")
+            .resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
+    }
+
+    /// Quitting, or going to a PC, while Downloads still keeps a file from
+    /// being opened: nothing is left there, and nothing is asked of the PC
+    /// that was left. The same PC's next connection fetches both, in order.
+    func testAFileStillBeingOpenedGoesWithTheOthers() throws {
+        let lock = NSLock()
+        var asked: [UInt64] = []
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 30)) {
+                guard request["cmd"] as? String == "download",
+                      let id = (request["id"] as? NSNumber)?.uint64Value else {
+                    connection.send(#"{"type":"pong"}"#)
+                    continue
+                }
+                if request["cancel"] == nil { lock.withLock { asked.append(id) } }
+                connection.send(#"{"type":"download","ok":true,"total":1,"offset":0,"data":"QQ=="}"#)
+            }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        func files() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: received.path).sorted()
+        }
+        /// Two files offered to `receiver`, and what `meanwhile` does before
+        /// the disk lets the first be opened.
+        func opened(by receiver: FileReceiver, _ meanwhile: () -> Void) {
+            FileReceiver.disk.suspend()
+            receiver.receive(.init(id: Self.number, name: "a.txt", size: 1))
+            receiver.receive(.init(id: Self.number + 1, name: "b.txt", size: 1))
+            meanwhile()
+            FileReceiver.disk.resume()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        }
+        var reports: [String] = [], progress: [String] = []
+        func receiver(over agent: AgentConnection) -> FileReceiver {
+            let receiver = FileReceiver(agent: agent)
+            receiver.onReport = { reports.append($0) }
+            receiver.onProgress = { progress.append($0) }
+            return receiver
+        }
+
+        let quitting = receiver(over: agent)
+        opened(by: quitting) { quitting.removeParts() }
+        XCTAssertEqual(try files(), [])
+        XCTAssertEqual(reports + progress, [])
+        XCTAssertFalse(quitting.hasFilesToCome)
+        XCTAssertFalse(TransferHold.shared.isHeld, "the Mac is kept awake for it")
+
+        let left = receiver(over: agent)
+        opened(by: left) {
+            left.replaced(by: FileReceiver(agent: AgentConnection(host: "192.0.2.9")))
+        }
+        XCTAssertEqual(try files(), [])
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertTrue(reports.first?.hasPrefix("2 files didn't arrive: SolStream connected to another PC") == true,
+                      "\(reports)")
+        XCTAssertEqual(progress, [])
+        XCTAssertEqual(lock.withLock { asked }, [])
+
+        reports = []
+        let before = FileReceiver(agent: AgentConnection(host: "::1", port: port))
+        before.onProgress = { _ in XCTFail("said by the one before") }
+        let after = receiver(over: agent)
+        opened(by: before) { before.replaced(by: after) }
+        waitUntil("both are saved") { reports.count == 2 }
+        XCTAssertEqual(try files(), ["a.txt", "b.txt"])
+        XCTAssertEqual(lock.withLock { asked }, [Self.number, Self.number + 1])
+    }
+
+    /// Quitting sees to a part file there is, and not to one still to be made:
+    /// asking for that one would wait for the disk, or macOS's question.
+    func testAnOpeningCalledOffHasOnlyTheFileItMade() throws {
+        let part = received.appendingPathComponent(".a.solstream-part")
+        let early = FileReceiver.Opening(.init(id: Self.number, name: "a.txt", size: 1))
+        XCTAssertNil(early.callOff())
+        XCTAssertFalse(early.create(part))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: part.path))
+        let late = FileReceiver.Opening(.init(id: Self.number, name: "a.txt", size: 1))
+        XCTAssertTrue(late.create(part))
+        XCTAssertEqual(late.callOff(), part)
+    }
+
     /// Quitting leaves nothing half come in Downloads.
     func testQuittingRemovesTheParts() throws {
         let receiver = FileReceiver(agent: AgentConnection(host: "192.0.2.5"))
@@ -183,6 +353,7 @@ final class FileTransferTests: XCTestCase {
         second.replaced(by: FileReceiver(agent: AgentConnection(host: "192.0.2.9")))
         XCTAssertEqual(reports.count, 1)
         XCTAssertTrue(reports.first?.contains("another PC") == true, "\(reports)")
+        FileReceiver.disk.sync {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: part.path), "the part was left behind")
     }
 
@@ -243,5 +414,12 @@ final class FileTransferTests: XCTestCase {
         wait(for: [sent], timeout: 20)
         XCTAssertEqual(path, "C:\\app.log")
         XCTAssertGreaterThan(try Data(contentsOf: file).count, size, "it did not grow")
+    }
+
+    private func waitUntil(_ what: String, file: StaticString = #filePath, line: UInt = #line,
+                           _ holds: () -> Bool) {
+        let end = Date().addingTimeInterval(20)
+        while !holds(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        XCTAssertTrue(holds(), what, file: file, line: line)
     }
 }

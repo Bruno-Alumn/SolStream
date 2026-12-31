@@ -79,7 +79,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var requestedIcons: Set<String> = []
     /// Icons asked for and not answered yet, and how many may be: enough that
     /// the PC always has the next one, over a slow connection too.
-    private var iconsOut = 0
+    private var iconsOut: Set<String> = []
     private static let iconsAtOnce = 4
     private var fetchesIcons = false
     /// Put away for good, or for a stream.
@@ -1071,6 +1071,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// the PC list; closing the window is leaving, so the owner may quit.
     /// `close()` only orders the window out, so it never lands here.
     func windowWillClose(_ notification: Notification) {
+        isAway = true
         if let onCloseButton {
             onCloseButton()
         } else {
@@ -1129,7 +1130,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     /// Once the rows now being drawn are in the list.
-    private func fetchIconsSoon() {
+    func fetchIconsSoon() {
         guard !fetchesIcons else { return }
         fetchesIcons = true
         DispatchQueue.main.async { [weak self] in
@@ -1145,17 +1146,17 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// asked for while one opens, or once the list is put away.
     private func fetchIcons() {
         guard !isAway, !isBusy, let agent, agent.isSessionUp,
-              iconsOut < Self.iconsAtOnce else { return }
+              iconsOut.count < Self.iconsAtOnce else { return }
         var drawn: [Int] = []
         tableView.enumerateAvailableRowViews { _, row in drawn.append(row) }
         let inView = tableView.rows(in: tableView.visibleRect)
         drawn = drawn.filter { $0 >= 0 && $0 < rows.count }.sorted {
             (inView.contains($0) ? 0 : 1, $0) < (inView.contains($1) ? 0 : 1, $1)
         }
-        for row in drawn where iconsOut < Self.iconsAtOnce {
+        for row in drawn where iconsOut.count < Self.iconsAtOnce {
             let key = rows[row].key
             guard iconCache[key] == nil, requestedIcons.insert(key).inserted else { continue }
-            iconsOut += 1
+            iconsOut.insert(key)
             let answered: (CGImage?) -> Void = { [weak self, weak agent] image in
                 DispatchQueue.main.async { self?.iconCame(image, for: key, from: agent) }
             }
@@ -1166,8 +1167,16 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
     }
 
+    /// The PC has greeted. What it was asked as the connection went it has not
+    /// answered, and back quickly enough that looked like "no icon": whatever
+    /// has none is asked for once more, after the lists: as they redraw the
+    /// rows, or by `fetchIconsSoon` when the PC does not send them.
+    func forgetMissingIcons() {
+        requestedIcons.formIntersection(iconsOut.union(iconCache.keys))
+    }
+
     private func iconCame(_ image: CGImage?, for key: String, from agent: AgentConnection?) {
-        iconsOut -= 1
+        iconsOut.remove(key)
         if let image {
             iconCache[key] = image
             // Only the rows currently showing this key need redrawing.
