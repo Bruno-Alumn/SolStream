@@ -658,6 +658,9 @@ final class SettingsWindowTests: XCTestCase {
     /// not taken from where it has gone meanwhile.
     @MainActor
     func testTheUpdateButtonKeepsTheKeyboard() throws {
+        let setting = SolarSwitch.tabReachesIt
+        SolarSwitch.tabReachesIt = { true }
+        defer { SolarSwitch.tabReachesIt = setting }
         let updater = makeUpdater()
         let pane = SettingsPane(updater: updater)
         pane.launchers = { [] }
@@ -667,6 +670,9 @@ final class SettingsWindowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = pane
         pane.refresh()
+        // As on screen: without it AppKit has no next control to hand to.
+        window.recalculateKeyViewLoop()
+        XCTAssertNotNil(pane.checkButton.nextValidKeyView)
         XCTAssertTrue(window.makeFirstResponder(pane.checkButton))
         updater.state = .checking
         updater.state = .available("1.1.0")

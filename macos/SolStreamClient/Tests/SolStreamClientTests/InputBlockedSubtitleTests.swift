@@ -118,7 +118,12 @@ final class InputBlockedSubtitleTests: XCTestCase {
     func testAWarningIsSaidOnceItStandsAndSomebodyHearsIt() {
         var said: [String] = []
         let voice = WarningVoice(settles: 0.1, voice: DS.Announcer { text, _ in said.append(text) })
-        func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.4)) }
+        func settle(until lines: Int? = nil) {
+            let end = Date().addingTimeInterval(lines == nil ? 0.4 : 10)
+            while Date() < end, lines.map({ said.count < $0 }) ?? true {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+        }
         voice.take("Firefox in front", heard: true)
         voice.take(nil, heard: true)
         settle()
@@ -127,13 +132,13 @@ final class InputBlockedSubtitleTests: XCTestCase {
         settle()
         XCTAssertEqual(said, [])
         voice.take("Firefox in front", heard: true)
-        settle()
+        settle(until: 1)
         voice.take("Firefox in front", heard: true)
         settle()
         XCTAssertEqual(said, ["Firefox in front"])
         voice.take(nil, heard: true)
         voice.take("Firefox in front", heard: true)
-        settle()
+        settle(until: 2)
         XCTAssertEqual(said.count, 2, "news again")
     }
 }

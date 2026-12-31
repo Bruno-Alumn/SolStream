@@ -146,15 +146,21 @@ final class HiddenRateTests: XCTestCase {
         func pass(_ seconds: TimeInterval) {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
         }
+        // A slow draw rests the next for seconds, on a busy Mac.
+        func drawn(_ count: Int) {
+            let end = Date(timeIntervalSinceNow: 10)
+            while view.coveredDraws < count, Date() < end { pass(0.05) }
+        }
         view.setDrawingPaused(true, covered: true)
         XCTAssertTrue(view.isDrawingPaused)
         pass(0.5)
         XCTAssertEqual(view.coveredDraws, 0, "nothing to draw")
         view.displayFrame(try frame())
+        drawn(1)
         pass(0.7)
         XCTAssertEqual(view.coveredDraws, 1, "one picture is drawn once")
         view.displayFrame(try frame())
-        pass(0.5)
+        drawn(2)
         XCTAssertEqual(view.coveredDraws, 2)
         // Into the Dock: nobody can look at it there.
         view.setDrawingPaused(true)

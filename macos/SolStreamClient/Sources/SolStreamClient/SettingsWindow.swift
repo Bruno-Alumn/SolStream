@@ -1398,7 +1398,9 @@ final class SolarSwitch: NSView {
 
     // Tab reaches it only with Full Keyboard Access on, as it does a checkbox;
     // otherwise a click would leave a focus ring behind.
-    override var acceptsFirstResponder: Bool { isEnabled && NSApp.isFullKeyboardAccessEnabled }
+    override var acceptsFirstResponder: Bool { isEnabled && Self.tabReachesIt() }
+    /// Replaceable for the tests, which must not hang on this Mac's setting.
+    static var tabReachesIt: () -> Bool = { NSApp.isFullKeyboardAccessEnabled }
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
 
     override func keyDown(with event: NSEvent) {

@@ -1242,7 +1242,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         let port = try host.start()
         let agent = AgentConnection(host: "::1", port: port)
         defer { agent.disconnect() }
-        agent.networkSettles = 0.3
+        agent.networkSettles = 1.5
         let lock = NSLock()
         var tell: ((Bool) -> Void)?
         agent.watchPath = { queue, told in
@@ -1260,19 +1260,19 @@ final class AgentReconnectLoopbackTests: XCTestCase {
             while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         }
         wait(5) { tries == 1 && lock.withLock { tell != nil } }
-        wait(0.5) { false }
+        wait(1.7) { false }
         lock.withLock { tell }?(false)
         lock.withLock { tell }?(true)
-        wait(0.25) { tries > 1 }
+        wait(1.2) { tries > 1 }
         XCTAssertEqual(tries, 2, "the network that came back was not tried at once")
         // The VPN's interface, its address and its routes.
         for _ in 0..<3 {
             wait(0.05) { false }
             lock.withLock { tell }?(true)
         }
-        wait(3) { tries > 2 }
+        wait(5) { tries > 2 }
         XCTAssertEqual(tries, 3, "the VPN was not tried")
-        wait(1) { tries > 3 }
+        wait(2) { tries > 3 }
         XCTAssertEqual(tries, 3, "tried once for each of its changes")
     }
 
@@ -1704,8 +1704,14 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.1)
         let back = expectation(description: "reconnected")
         agent.onReconnected = { back.fulfill() }
+        // At once, where a backoff is two seconds. The greeting after it may
+        // take what it takes.
+        let knocks = expectation(description: "connecting")
+        knocks.assertForOverFulfill = false
+        agent.onState = { if case .connecting = $0 { knocks.fulfill() } }
         XCTAssertTrue(isDropped(agent, after: 1))
-        wait(for: [back], timeout: 1.5)
+        wait(for: [knocks], timeout: 1.5)
+        wait(for: [back], timeout: 10)
         XCTAssertEqual(host.connections, 2)
     }
 

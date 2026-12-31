@@ -299,10 +299,10 @@ final class AppListAnswersTests: XCTestCase {
 
     /// A stream on screen from a PC that, once the Mac is said to have woken,
     /// answers or does not.
-    /// - Parameter check: given what was streaming, when the PC was first asked
-    ///   for a stream, if it has been, and a way to have it fall silent.
+    /// - Parameter check: given what was streaming, how long after the wake
+    ///   the PC was first asked for a stream, if it has been, and a way to have it fall silent.
     private func afterAWake(answering: Bool,
-                            check: (StreamSession, @escaping () -> Date?, () -> Void) throws -> Void)
+                            check: (StreamSession, @escaping () -> TimeInterval?, () -> Void) throws -> Void)
         throws {
         let token = "00112233445566778899aabbccddeeff"
         let lock = NSLock()
@@ -343,8 +343,9 @@ final class AppListAnswersTests: XCTestCase {
         if !answering { lock.withLock { asleep = true } }
         let woken = try XCTUnwrap(app.session)
         let before = lock.withLock { pongs }
+        let woke = Date()
         app.restartStreamAfterWake()
-        try check(woken, { lock.withLock { asked } }, {
+        try check(woken, { lock.withLock { asked }?.timeIntervalSince(woke) }, {
             waitUntil("the first wake is answered") { lock.withLock { pongs > before } }
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             lock.withLock { asleep = true }
@@ -354,9 +355,8 @@ final class AppListAnswersTests: XCTestCase {
     /// Two seconds on, for the network to be back.
     func testAWakeRestartsTheStreamOfAPCThatAnswers() throws {
         try afterAWake(answering: true) { woken, asked, _ in
-            let woke = Date()
             waitUntil("a stream is asked for") { asked() != nil }
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(asked()).timeIntervalSince(woke), 1.9)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(asked()), 1.9)
             XCTAssertFalse(app.session === woken)
         }
     }

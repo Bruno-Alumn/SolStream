@@ -429,6 +429,8 @@ final class AppPickerTests: XCTestCase {
     /// again only when a refresh leaves Return opening another.
     func testWhatWasTypedIsAnsweredByTheListThatComes() throws {
         let picker = makePicker(filled: false)
+        var inFront = true
+        picker.isInFront = { inFront }
         let said = recorded(picker)
         let field = try XCTUnwrap(editable(in: picker))
         picker.window.makeFirstResponder(field)
@@ -439,13 +441,47 @@ final class AppPickerTests: XCTestCase {
         XCTAssertEqual(said(), [])
         func list(_ names: String...) {
             picker.present(windows: [], apps: names.map { RemoteApp(name: $0, path: "C:\\\($0).lnk") })
-            settle()
+        }
+        func wait(for lines: Int) {
+            let end = Date().addingTimeInterval(10)
+            while said().count < lines, Date() < end {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
         }
         list("Chess", "Chrome")
+        wait(for: 1)
         list("Chess", "Chrome", "Paint")
+        settle()
         XCTAssertEqual(said(), ["Chess, Installed app"])
         list("Chrome", "Paint")
+        wait(for: 2)
         XCTAssertEqual(said(), ["Chess, Installed app", "Chrome, Installed app"])
+        // Behind the stream, a refresh is nobody's news.
+        inFront = false
+        list("Chess", "Paint")
+        settle()
+        XCTAssertEqual(said().count, 2)
+    }
+
+    /// An open that failed leaves no row selected among those the search
+    /// found: not the same as finding none.
+    func testRowsWithNoneSelectedAreNotSaidToBeNone() throws {
+        let picker = makePicker(filled: false)
+        picker.isInFront = { true }
+        let said = recorded(picker)
+        let field = try XCTUnwrap(editable(in: picker))
+        let apps = ["Chess", "Chrome", "Notepad"].map { RemoteApp(name: $0, path: "C:\\\($0).lnk") }
+        picker.showBusy("Opening Notepad…", key: "not in the list")
+        field.stringValue = "ch"
+        picker.present(windows: [], apps: apps)
+        let table = try XCTUnwrap(find(NSTableView.self, in: picker.window.contentView))
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(table.selectedRow, -1)
+        picker.clearBusy()
+        picker.present(windows: [], apps: apps)
+        XCTAssertEqual(table.selectedRow, -1)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        XCTAssertEqual(said(), [])
     }
 
     func testTheSameFailureAfterTryAgainIsSaidAgain() throws {

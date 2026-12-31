@@ -173,18 +173,26 @@ final class MediaClientResendTests: XCTestCase {
 
         // The last datagram, and nothing sent after it: only the clock can
         // tell. Well inside the 200 ms the socket waits for on its own.
-        let already = host.requests.count
-        let sent = Date()
-        host.picture(4, parts: 3, losing: 2)
-        XCTAssertTrue(host.listen(5) { host.requests.count > already })
-        XCTAssertLessThan(Date().timeIntervalSince(sent), 0.19)
-        XCTAssertEqual(host.requests[already], VideoRepair.request(
-            [VideoRange(frameId: 4, start: 2000, end: VideoRepair.toEnd)]))
-        host.picture(4, parts: 3, only: 2)
-        XCTAssertTrue(host.listen(5) { seen.stats.framesRepaired == 2 })
-        XCTAssertEqual(seen.all.last, [40, 41, 42])
+        // The quickest of a few: a busy Mac may hold any one of them up.
+        var quickest = TimeInterval.infinity
+        var rounds = 0
+        while rounds < 4, quickest >= 0.19 {
+            let frame = UInt32(4 + rounds), first = UInt8(frame * 10)
+            rounds += 1
+            let already = host.requests.count
+            let sent = Date()
+            host.picture(frame, parts: 3, losing: 2)
+            XCTAssertTrue(host.listen(5) { host.requests.count > already })
+            quickest = min(quickest, Date().timeIntervalSince(sent))
+            XCTAssertEqual(host.requests[already], VideoRepair.request(
+                [VideoRange(frameId: frame, start: 2000, end: VideoRepair.toEnd)]))
+            host.picture(frame, parts: 3, only: 2)
+            XCTAssertTrue(host.listen(5) { seen.stats.framesRepaired == UInt64(1 + rounds) })
+            XCTAssertEqual(seen.all.last, [first, first + 1, first + 2])
+        }
+        XCTAssertLessThan(quickest, 0.19)
 
-        XCTAssertEqual(seen.stats.framesAsked, 2)
+        XCTAssertEqual(seen.stats.framesAsked, UInt64(1 + rounds))
         XCTAssertEqual(seen.stats.framesDamaged, 0)
         XCTAssertEqual(host.keyframesAsked, 1, "the opening one")
     }

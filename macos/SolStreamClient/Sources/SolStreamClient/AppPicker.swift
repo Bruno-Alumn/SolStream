@@ -457,7 +457,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
         // What Return opens for what was typed may be another app now. Said
         // only if it is, and by VoiceOver itself with the keyboard in the list.
-        if !isBusy, window.firstResponder !== tableView,
+        if !isBusy, isInFront(), window.firstResponder !== tableView,
            !searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty {
             saySearchResult()
         }
@@ -618,6 +618,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private lazy var statusVoice = MainActor.assumeIsolated {
         DS.Announcer { [weak self] in self?.speak($0, $1) }
     }
+    /// Whether this window has the keyboard; stood in for by the tests, whose
+    /// windows never do.
+    lazy var isInFront: () -> Bool = { [weak window] in window?.isKeyWindow == true }
     /// The row Return opens, while the keyboard is in the search field: ↑, ↓
     /// and typing change it in a list VoiceOver is not on.
     private lazy var rowVoice = MainActor.assumeIsolated {
@@ -633,8 +636,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             let row = tableView.selectedRow
             if rows.indices.contains(row) {
                 rowVoice.sayWhenSettled(Self.spoken(rows[row]), key: rows[row].key)
-            } else {
+            } else if rows.isEmpty {
                 rowVoice.sayWhenSettled(emptyLabel.stringValue)
+            } else {
+                rowVoice.hush()  // rows, and none of them for Return to open
             }
         }
     }
