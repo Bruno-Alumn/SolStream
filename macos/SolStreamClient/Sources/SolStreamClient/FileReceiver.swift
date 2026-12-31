@@ -27,6 +27,8 @@ final class FileReceiver {
     /// large file sent from the PC said nothing for minutes, and Send to Mac
     /// looked as if it had not worked. Held until the report replaces it.
     var onProgress: ((String) -> Void)?
+    /// A file has been saved, and where.
+    var onSaved: ((URL) -> Void)?
     private var lastPercent = -1
 
     let agent: AgentConnection
@@ -154,16 +156,23 @@ final class FileReceiver {
     func replaced(by receiver: FileReceiver) {
         guard !abandoned else { return }
         abandoned = true
-        for earlier in before.allObjects + [self] { receiver.before.add(earlier) }
+        // One still being fetched by a receiver before this one goes on to the
+        // new one too, not to this: nothing is fetched here any more, and the
+        // file was lost without a word.
+        for earlier in before.allObjects + [self] {
+            receiver.before.add(earlier)
+            earlier.successor = TokenStore.isSamePC(receiver.agent.hostName, earlier.agent.hostName)
+                ? receiver : nil
+        }
+        before.removeAllObjects()
         var waiting = queue
         queue.removeAll()
         // One still being opened is as good as queued.
         if let opening {
             waiting.insert(opening.offer, at: 0)
-            stopOpening()
+            if let made = stopOpening() { Self.remove(made) }
         }
-        if TokenStore.isSamePC(receiver.agent.hostName, agent.hostName) {
-            successor = receiver
+        if successor != nil {
             for offer in waiting { receiver.receive(offer) }
             return
         }
@@ -240,7 +249,6 @@ final class FileReceiver {
     /// The file being opened is not this receiver's to fetch any more: see
     /// `next`, which tidies up after one that was opened all the same. The
     /// part file made for it, if there is one yet.
-    @discardableResult
     private func stopOpening() -> URL? {
         guard let opening else { return nil }
         self.opening = nil
@@ -428,6 +436,7 @@ final class FileReceiver {
                     name: Notification.Name("com.apple.DownloadFileFinished"),
                     object: saved.path)
                 Log.info("[files] saved a file from the PC")
+                self.onSaved?(saved)
                 self.done("\(saved.lastPathComponent) arrived from the PC. It's in "
                           + "Downloads › SolStream.")
             }

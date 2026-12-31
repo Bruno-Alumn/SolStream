@@ -387,12 +387,12 @@ final class FileTransferTests: XCTestCase {
         let stopped = [FileReceiver.stoppedText(["film.mov"])]
 
         let opening = receiver(over: agent)
-        FileReceiver.disk.suspend()
-        opening.receive(film)
-        XCTAssertTrue(opening.canStop)
-        opening.stop()
-        XCTAssertFalse(opening.canStop)
-        FileReceiver.disk.resume()
+        Self.whileTheDiskWaits {
+            opening.receive(film)
+            XCTAssertTrue(opening.canStop)
+            opening.stop()
+            XCTAssertFalse(opening.canStop)
+        }
         FileReceiver.disk.sync {}
         XCTAssertEqual(reports, stopped)
         XCTAssertEqual(try files(), [])
@@ -418,12 +418,12 @@ final class FileTransferTests: XCTestCase {
         // Quitting does not leave a stopped one's part to a disk that is busy.
         waitUntil("it waits too") { !TransferHold.shared.isHeld }
         XCTAssertEqual(try files().count, 1)
-        FileReceiver.disk.suspend()
-        away.stop()
-        XCTAssertEqual(try files().count, 1)
-        away.removeParts()
-        XCTAssertEqual(try files(), [])
-        FileReceiver.disk.resume()
+        try Self.whileTheDiskWaits {
+            away.stop()
+            XCTAssertEqual(try files().count, 1)
+            away.removeParts()
+            XCTAssertEqual(try files(), [])
+        }
 
         reports = []
         let before = receiver(over: agent), after = receiver(over: agent)
@@ -461,6 +461,113 @@ final class FileTransferTests: XCTestCase {
         waitUntil("it is saved") { !reports.isEmpty }
         XCTAssertTrue(reports[0].hasPrefix("film.mov arrived"), reports[0])
         XCTAssertEqual(try files(), ["film.mov"])
+    }
+
+    /// `Downloads` does nothing until `body` is over, however it ends.
+    private static func whileTheDiskWaits(_ body: () throws -> Void) rethrows {
+        FileReceiver.disk.suspend()
+        defer { FileReceiver.disk.resume() }
+        try body()
+    }
+
+    /// A file still coming when its connection was replaced, and that one's in
+    /// turn before the file was lost: it goes on over the newest, not to the
+    /// one between, which fetches nothing and lost it without a word.
+    func testAFileGoesOnOverTheNewestConnection() throws {
+        let offered = Offered(), drop = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var dropped = false
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { request in
+                guard request["cmd"] as? String == "download" else { return #"{"ok":false}"# }
+                if request["offset"] as? Int == 1000,
+                   !lock.withLock({ defer { dropped = true }; return dropped }) {
+                    drop.wait()
+                    return nil
+                }
+                return offered.answer(request)
+            }
+        }
+        let port = try host.start(); defer { host.stop() }
+        defer { drop.signal() }
+        let agent = connected(to: port), newest = connected(to: port)
+        defer { agent.disconnect(); newest.disconnect() }
+        var reports: [String] = []
+        func receiver(over agent: AgentConnection) -> FileReceiver {
+            let receiver = FileReceiver(agent: agent)
+            receiver.onReport = { reports.append($0) }
+            return receiver
+        }
+        let first = receiver(over: agent), last = receiver(over: newest)
+        let between = receiver(over: AgentConnection(host: "::1", port: port))
+        first.receive(.init(id: Self.number, name: "film.mov", size: Int64(offered.body.count)))
+        waitUntil("it waits for its second part") { lock.withLock { dropped } }
+        first.replaced(by: between)
+        between.replaced(by: last)
+        drop.signal()
+        waitUntil("it has come") { !reports.isEmpty }
+        XCTAssertTrue(reports[0].hasPrefix("film.mov arrived"), reports[0])
+        XCTAssertEqual(offered.offsets, [0, 1000, 2000])
+        XCTAssertEqual(try Data(contentsOf: received.appendingPathComponent("film.mov")), offered.body)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: received.path), ["film.mov"])
+        withExtendedLifetime(between) {}
+    }
+
+    /// Quitting just after going to another PC, with Downloads busy: the part
+    /// file made for the PC that was left does not stay.
+    func testQuittingAfterAReplacementLeavesNoPart() throws {
+        func files() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: received.path)
+        }
+        let left = FileReceiver(agent: AgentConnection(host: "192.0.2.5"))
+        let now = FileReceiver(agent: AgentConnection(host: "192.0.2.9"))
+        left.receive(.init(id: Self.number, name: "a.txt", size: 1))
+        FileReceiver.disk.sync {}
+        XCTAssertEqual(try files().count, 1)
+        try Self.whileTheDiskWaits {
+            left.replaced(by: now)
+            now.removeParts()
+            XCTAssertEqual(try files(), [])
+        }
+    }
+
+    /// The menu shows the files that came since it last did, the same again
+    /// with nothing new, and their folder once they have been moved away.
+    func testReceivedFilesAreShownInFinder() throws {
+        let offered = Offered()
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { $0["cmd"] as? String == "download" ? offered.answer($0) : #"{"ok":false}"# }
+        }
+        let port = try host.start(); defer { host.stop() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        var shown: [[String]] = []
+        app.showInFinder = { shown.append($0.map(\.lastPathComponent)) }
+        let item = NSMenuItem(title: "", action: #selector(AppDelegate.revealReceivedFiles),
+                              keyEquivalent: "")
+        XCTAssertFalse(app.validateMenuItem(item), "nothing has come yet")
+        var number = Self.number
+        func come(_ names: String...) {
+            for name in names {
+                app.receiveFile(.init(id: number, name: name, size: Int64(offered.body.count)), from: agent)
+                number += 1
+            }
+            waitUntil("they are saved") { app.fileReceiver?.hasFilesToCome == false }
+        }
+        func show() {
+            let before = shown.count
+            app.revealReceivedFiles()
+            waitUntil("shown") { shown.count > before }
+        }
+        come("a.txt", "b.txt")
+        XCTAssertTrue(app.validateMenuItem(item))
+        show(); show()
+        come("c.txt")
+        show()
+        try FileManager.default.removeItem(at: received.appendingPathComponent("c.txt"))
+        show()
+        XCTAssertEqual(shown, [["a.txt", "b.txt"], ["a.txt", "b.txt"], ["c.txt"], ["received"]])
     }
 
     /// The progress names the key only while the key would stop that file: not

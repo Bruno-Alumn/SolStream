@@ -2468,6 +2468,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// Stop this window's files on their way to the PC: the one crossing is
     /// taken off the PC, those across stay, the rest stay on the Mac.
     func stopSendingFiles() {
+        guard isSendingHere else { return }
         sendingFiles?.cancel()
         onSendingChange?()
     }

@@ -50,6 +50,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var receivingWindow: AppWindow?
     /// How far the file from the PC has come, as last said there.
     private var receivingProgress: String?
+    /// The files from the PC that came since they were last shown in Finder,
+    /// or the ones shown then.
+    private var receivedFiles: [URL] = []
+    private var receivedFilesShown = false
+    /// For the tests.
+    var showInFinder: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
     var session: StreamSession?
     var appWindows: [AppWindow] = []
     private(set) var picker: AppPicker?
@@ -4717,6 +4723,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // For files from the PC too, which only quitting stopped.
         Self.reserve(hostMenu.addItem(withTitle: Self.stopFilesTitle(sending: true, receiving: false),
                                       action: #selector(stopSendingFiles), keyEquivalent: "."))
+        hostMenu.addItem(withTitle: "Reveal Received Files in Finder",
+                         action: #selector(revealReceivedFiles), keyEquivalent: "")
         hostMenu.addItem(.separator())
         // The stream's two quick switches, also in the quality pill's popover.
         // Here as well, on ⌃⌘ keys a stream never takes: the pill hides with
@@ -4916,6 +4924,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.stopSendingFiles()
         } else {
             fileReceiver?.stop()
+        }
+    }
+
+    /// Those that came since this was last chosen, or the same again: the note
+    /// that one arrived is gone in seconds, and said only where to look for it.
+    @objc func revealReceivedFiles() {
+        let files = receivedFiles
+        receivedFilesShown = true
+        // Whether they are still there is for the disk to say, not waited for.
+        FileReceiver.disk.async { [showInFinder] in
+            let there = files.filter { FileManager.default.fileExists(atPath: $0.path) }
+            let folder = FileReceiver.folder
+            DispatchQueue.main.async { showInFinder(there.isEmpty ? [folder] : there) }
         }
     }
 
@@ -5272,6 +5293,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     NSApp.requestUserAttention(.informationalRequest)
                 }
             }
+            receiver.onSaved = { [weak self] file in
+                guard let self else { return }
+                if self.receivedFilesShown { self.receivedFiles = [] }
+                self.receivedFilesShown = false
+                self.receivedFiles.append(file)
+            }
             // Held in the window in front, until the report replaces it.
             receiver.onProgress = { [weak self] text in
                 self?.receivingProgress = text
@@ -5475,6 +5502,7 @@ extension AppDelegate: NSMenuItemValidation {
             menuItem.title = Self.stopFilesTitle(sending: sending, receiving: receiving)
             return sending || receiving
         }
+        if menuItem.action == #selector(revealReceivedFiles) { return !receivedFiles.isEmpty }
         if menuItem.action == #selector(cycleWindows(_:)) {
             let windows = cyclableWindows
             return Self.nextWindowIndex(current: currentCycleIndex(in: windows),
