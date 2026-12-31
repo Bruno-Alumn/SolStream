@@ -35,4 +35,31 @@ inline bool ShouldRefit(int now, int fitted) {
     return fitted < now || fitted >= now + 8;
 }
 
+/// A screen's work area, and where a window goes on it, in pixels.
+struct FitArea {
+    int left, top, right, bottom;
+};
+struct FitPlace {
+    int left, top;
+};
+
+/// Where a window at `left`, `top` and `had` wide goes as it becomes `width`
+/// by `height`; `work` is its screen's, or null where that is not known.
+///
+/// A new width goes to both sides. Kept by its left edge, a window across two
+/// screens changed which one held most of it, and with that its scale and its
+/// width, and back again without end. Moved up from the bottom edge alone it
+/// could do the same, so a window that is moved at all ends whole on its
+/// screen. One that only grows a line stays where the person put it.
+inline FitPlace PlaceFitted(int left, int top, int had, int width, int height,
+                            const FitArea* work) {
+    FitPlace place{left + (had - width) / 2, top};
+    if (!work || (had == width && top + height <= work->bottom)) {
+        return place;
+    }
+    place.left = (std::max)(work->left, (std::min)(place.left, work->right - width));
+    place.top = (std::max)(work->top, (std::min)(place.top, work->bottom - height));
+    return place;
+}
+
 }  // namespace solstream

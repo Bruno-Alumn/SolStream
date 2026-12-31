@@ -8551,6 +8551,44 @@ void SayPortTaken(unsigned port) {
                 MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
+/// How `--install` ended, said and as an exit code: by the process that did it,
+/// and by the one that asked Windows for the rights and waited. That one said
+/// nothing and succeeded whatever had happened, to whoever had typed it.
+static int SayInstalled(bool ok, const std::string& error, bool start_at_logon) {
+    if (!ok) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
+    // `error` is then the install's warning: it stands, but it may not be
+    // running, or may not start at logon, and this sentence must not say
+    // otherwise.
+    if (!error.empty()) {
+        std::fprintf(stdout, "%s\n", error.c_str());
+        return 0;
+    }
+    std::fputs(start_at_logon
+                   ? "SolStream is installed and running. It will start again "
+                     "when you log in.\n"
+                   : "SolStream is installed and running.\n",
+               stdout);
+    return 0;
+}
+
+/// The same for `--uninstall`; `said` is why it failed, or what of the
+/// virtual display stayed.
+static int SayUninstalled(bool ok, const std::string& said) {
+    if (!ok) {
+        std::fprintf(stderr, "%s\n", said.c_str());
+        return 1;
+    }
+    if (!said.empty()) {
+        std::fprintf(stdout, "%s\n", said.c_str());
+    }
+    std::fputs("SolStream has been removed. Your pairing token and "
+               "settings are kept in %LOCALAPPDATA%\\SolStream.\n", stdout);
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     // Before anything can ask for administrator rights by this file's path.
     solstream::PinOwnExecutable();
@@ -8650,8 +8688,18 @@ int wmain(int argc, wchar_t** argv) {
                         L"SolStream", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
             return 0;
         }
-        ShellExecuteW(nullptr, L"open", (L"microsoft-edge:" + ToWide(url)).c_str(),
-                      nullptr, nullptr, SW_SHOWNORMAL);
+        const HINSTANCE opened =
+            ShellExecuteW(nullptr, L"open", (L"microsoft-edge:" + ToWide(url)).c_str(),
+                          nullptr, nullptr, SW_SHOWNORMAL);
+        // 32 or less is a failure: a PC Edge was taken off.
+        if (reinterpret_cast<INT_PTR>(opened) <= 32) {
+            MessageBoxW(nullptr,
+                        L"No Mac is connected to open this link, and Microsoft Edge "
+                        L"didn't open it here. Connect from SolStream on your Mac, or "
+                        L"choose another web browser in Settings \u203A Apps \u203A "
+                        L"Default apps.",
+                        L"SolStream", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        }
         return 0;
     }
     ReleaseUnwantedConsole();
@@ -8841,7 +8889,8 @@ int wmain(int argc, wchar_t** argv) {
                 std::fprintf(stderr, "%s\n", error.c_str());
                 return 1;
             }
-            return 0;
+            const bool ok = solstream::ReadInstallResult(error);
+            return SayUninstalled(ok, error);
         }
         std::string error;
         std::string left;
@@ -8849,16 +8898,7 @@ int wmain(int argc, wchar_t** argv) {
         // What of the virtual display stayed goes back as the warning on an
         // uninstall that otherwise went through, for the window to say.
         solstream::WriteInstallResult(ok, ok ? left : error);
-        if (!ok) {
-            std::fprintf(stderr, "%s\n", error.c_str());
-            return 1;
-        }
-        if (!left.empty()) {
-            std::fprintf(stdout, "%s\n", left.c_str());
-        }
-        std::fputs("SolStream has been removed. Your pairing token and "
-                   "settings are kept in %LOCALAPPDATA%\\SolStream.\n", stdout);
-        return 0;
+        return SayUninstalled(ok, ok ? left : error);
     }
 
     if (install) {
@@ -8881,7 +8921,8 @@ int wmain(int argc, wchar_t** argv) {
                 std::fprintf(stderr, "%s\n", error.c_str());
                 return 1;
             }
-            return 0;
+            const bool ok = solstream::ReadInstallResult(error);
+            return SayInstalled(ok, error, options.start_at_logon);
         }
         // Hold this very file, sharing read access only, until it has been
         // copied: InstallSelf copies it into Program Files by path. Started by
@@ -8937,23 +8978,7 @@ int wmain(int argc, wchar_t** argv) {
         // The window that asked for this is in another process and cannot see a
         // return code, so the reason goes in a file it knows to read.
         solstream::WriteInstallResult(ok, error, display);
-        if (!ok) {
-            std::fprintf(stderr, "%s\n", error.c_str());
-            return 1;
-        }
-        // On a true return `error` is the install's warning: it stands, but it
-        // may not be running, or may not start at logon, and this sentence
-        // must not say otherwise.
-        if (!error.empty()) {
-            std::fprintf(stdout, "%s\n", error.c_str());
-            return 0;
-        }
-        std::fputs(options.start_at_logon
-                       ? "SolStream is installed and running. It will start again "
-                         "when you log in.\n"
-                       : "SolStream is installed and running.\n",
-                   stdout);
-        return 0;
+        return SayInstalled(ok, error, options.start_at_logon);
     }
 
     if (install_driver) {

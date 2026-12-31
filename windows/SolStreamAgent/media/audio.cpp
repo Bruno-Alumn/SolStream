@@ -875,9 +875,13 @@ void RunWholePc(Packetizer& packetizer, const std::function<bool()>& running,
     ULONGLONG nextDeviceCheck = 0;
     std::vector<float> converted, pending;
     // Read since the device opened (see ProcessTap::readOnce), and whether
-    // sound was playing at the last buffer (see Packetizer::EndSound).
+    // a sound is playing (see SoundEnd).
     bool readOnce = false;
-    bool sounding = false;
+    SoundEnd sound;
+    const auto endSound = [&] {
+        resampler.Finish(pending);
+        packetizer.EndSound(pending);
+    };
 
     while (running()) {
         const ULONGLONG now = GetTickCount64();
@@ -927,6 +931,10 @@ void RunWholePc(Packetizer& packetizer, const std::function<bool()>& running,
         HRESULT hr = loopback.capture->GetNextPacketSize(&available);
         if (SUCCEEDED(hr) && available == 0) {
             trouble.Worked();
+            if (sound.NothingCame(now)) {
+                endSound();
+                packetizer.Drain(pending);
+            }
             Sleep(kPacketMs);
             continue;
         }
@@ -946,14 +954,12 @@ void RunWholePc(Packetizer& packetizer, const std::function<bool()>& running,
                 // Nothing is playing; see Packetizer on why nothing is sent --
                 // after a short silence to end what was playing on (Packetizer::
                 // EndSound), which arrives as this flag here, not as zeros.
-                if (sounding) {
-                    resampler.Finish(pending);
-                    packetizer.EndSound(pending);
-                    sounding = false;
+                if (sound.Silent()) {
+                    endSound();
                 }
                 silent.fetch_add(1);
             } else if (frames > 0) {
-                sounding = true;
+                sound.Heard();
                 Convert(loopback.format, data, frames, converted);
                 resampler.Run(converted, pending);
             }

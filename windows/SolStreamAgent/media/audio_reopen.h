@@ -162,6 +162,47 @@ private:
     bool sayOpened_ = true;
 };
 
+/// How long nothing at all has to come from a capture that was playing before
+/// the sound counts as over. Four packets: less is a late thread.
+constexpr uint64_t kSoundOverMs = 40;
+
+/// When a sound has ended, so that what the resampler and Opus still hold of
+/// it is played now (see Packetizer::EndSound). Windows says so with a packet
+/// marked silent, or, once no program has a sound open, by sending nothing:
+/// the end of the last sound was then kept, and played as a tick at the start
+/// of the next.
+class SoundEnd {
+public:
+    /// Sound came.
+    void Heard() {
+        sounding_ = true;
+        waiting_ = false;
+    }
+
+    /// A packet marked silent. True when a sound ended with it.
+    bool Silent() {
+        const bool ended = sounding_;
+        sounding_ = false;
+        return ended;
+    }
+
+    /// Nothing was there to read at `now`. True once, when that has lasted
+    /// kSoundOverMs after a sound.
+    bool NothingCame(uint64_t now) {
+        if (!sounding_) { return false; }
+        if (!waiting_) {
+            waiting_ = true;
+            since_ = now;
+        }
+        return now - since_ >= kSoundOverMs && Silent();
+    }
+
+private:
+    bool sounding_ = false;
+    bool waiting_ = false;
+    uint64_t since_ = 0;
+};
+
 /// How long the PC has to have been without an output device before the Mac is
 /// told. A switch from one to another -- a Bluetooth headset connecting, a
 /// monitor waking with the sound it carries -- can leave none for a second or

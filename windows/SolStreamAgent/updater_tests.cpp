@@ -823,6 +823,59 @@ void TestDisplayEnd() {
     CHECK(HdrLeftOn("").empty());
 }
 
+void TestPlaceFitted() {
+    const FitArea work{0, 0, 1920, 1040};
+    const auto at = [&](int left, int top, int had, int width, int height) {
+        return PlaceFitted(left, top, had, width, height, &work);
+    };
+    // A line more leaves it where it was put, off the side included.
+    FitPlace place = at(-100, 200, 500, 500, 600);
+    CHECK(place.left == -100 && place.top == 200);
+    // A new width goes to both sides.
+    place = at(400, 200, 500, 600, 600);
+    CHECK(place.left == 350 && place.top == 200);
+    place = PlaceFitted(400, 900, 500, 600, 600, nullptr);
+    CHECK(place.left == 350 && place.top == 900);
+    // Moved up from the bottom edge: whole on the screen, sides too, or most
+    // of it could be on the screen beside this one, at another scale.
+    place = at(1600, 700, 500, 500, 600);
+    CHECK(place.left == 1420 && place.top == 440);
+    // Too tall or too wide for the screen: from its top left corner.
+    place = at(300, 700, 500, 2000, 1200);
+    CHECK(place.left == 0 && place.top == 0);
+    // Whatever moves it, it is then where asking again leaves it.
+    for (int left = -600; left <= 2200; left += 70) {
+        for (int top = -300; top <= 1200; top += 70) {
+            for (const int had : {500, 625, 750}) {
+                const FitPlace once = at(left, top, had, 625, 700);
+                const FitPlace twice = at(once.left, once.top, 625, 625, 700);
+                CHECK(twice.left == once.left && twice.top == once.top);
+            }
+        }
+    }
+}
+
+/// Windows ends a sound with a packet marked silent, or by sending nothing.
+void TestSoundEnd() {
+    using solstream::media::SoundEnd;
+    SoundEnd sound;
+    // Nothing has played: nothing ends.
+    CHECK(!sound.Silent());
+    CHECK(!sound.NothingCame(0) && !sound.NothingCame(1000));
+    sound.Heard();
+    CHECK(sound.Silent() && !sound.Silent());
+    CHECK(!sound.NothingCame(2000) && !sound.NothingCame(3000));
+    // Nothing comes: over after 40 ms of it, and once.
+    sound.Heard();
+    CHECK(!sound.NothingCame(5000) && !sound.NothingCame(5039));
+    CHECK(sound.NothingCame(5040) && !sound.NothingCame(5050) && !sound.Silent());
+    // A gap between two packets is no end, however many there are.
+    for (uint64_t now = 6000; now < 7000; now += 40) {
+        sound.Heard();
+        CHECK(!sound.NothingCame(now) && !sound.NothingCame(now + 30));
+    }
+}
+
 void TestFittedDpi() {
     // Room enough: the screen's own scale.
     CHECK(FittedDpi(96, 560.0f, 1000) == 96);
@@ -8038,6 +8091,8 @@ int wmain(int argc, wchar_t** argv) {
     TestSetUpFailureText();
     TestDisplayEnd();
     TestFittedDpi();
+    TestPlaceFitted();
+    TestSoundEnd();
     TestSendRefusalSaidOnce();
     TestLogonTask();
     TestLogonTaskAccounts();

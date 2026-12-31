@@ -781,6 +781,12 @@ std::string Refused(const std::string& reason) {
          + "\",\"reason\":\"" + JsonEscape(reason) + "\"}";
 }
 
+/// Windows would not make the file, or not keep it: the folder's permissions,
+/// or security software. Without a reason the Mac says to check for room.
+constexpr char kNoFileInFolder[] =
+    "The PC couldn't make a file in Downloads\\SolStream. Check that folder on the PC, "
+    "then send it again.";
+
 std::string UploadRefusal(unsigned long long total, unsigned long long free_bytes) {
     if (total > kMaxUploadBytes) {
         return "That file is too big to send to the PC (the limit is 8 GB).";
@@ -845,8 +851,7 @@ std::string UploadJson(const std::string& name, long long offset, long long tota
         }
         if (path.empty() && odd_error != 0) {
             Log("[transfer] no name for an upload: error %lu", odd_error);
-            return Refused("The PC couldn't make a file in Downloads\\SolStream. Check "
-                           "that folder on the PC, then send it again.");
+            return Refused(kNoFileInFolder);
         }
         if (path.empty()) {
             return Refused("Downloads\\SolStream on the PC already has too many files with "
@@ -855,7 +860,8 @@ std::string UploadJson(const std::string& name, long long offset, long long tota
         HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
                                   FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) {
-            return Error("upload", "could not create the file");
+            Log("[transfer] could not create the upload: %lu", GetLastError());
+            return Refused(kNoFileInFolder);
         }
         // Best effort: where it cannot be set, DropUpload still covers every
         // ending but the host's own.
@@ -895,7 +901,7 @@ std::string UploadJson(const std::string& name, long long offset, long long tota
     if (!DeleteWhenClosed(g_upload.file, false)) {
         Log("[transfer] could not keep the finished upload: %lu", GetLastError());
         DropUpload();
-        return Error("upload", "could not finish the file on the PC");
+        return Refused(kNoFileInFolder);
     }
     CloseHandle(g_upload.file);
     const std::string path = ToUtf8(g_upload.path);

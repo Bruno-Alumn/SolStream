@@ -1416,20 +1416,12 @@ void FitToContent(HWND window, float content_bottom, bool shrink) {
     // and no further than the top of the work area.
     RECT at{};
     GetWindowRect(window, &at);
-    // A new width goes to both sides. Kept by its left edge, a window across two
-    // screens changed which one held most of it, and with that its scale and
-    // its width, and back again without end.
-    // And whole on the screen it is on, which its other edges can change too.
-    LONG left = at.left + ((at.right - at.left) - width) / 2;
-    LONG top = at.top;
-    if (placed && at.right - at.left != width) {
-        left = (std::max)(info.rcWork.left, (std::min)(left, info.rcWork.right - width));
-        top = (std::max)(info.rcWork.top, top);
-    }
-    if (placed && top + height > info.rcWork.bottom) {
-        top = (std::max)(info.rcWork.top, info.rcWork.bottom - height);
-    }
-    SetWindowPos(window, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    const FitArea work{(int) info.rcWork.left, (int) info.rcWork.top,
+                       (int) info.rcWork.right, (int) info.rcWork.bottom};
+    const FitPlace place = PlaceFitted((int) at.left, (int) at.top, (int) (at.right - at.left),
+                                       width, height, placed ? &work : nullptr);
+    SetWindowPos(window, nullptr, place.left, place.top, width, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /// The start of a painting: nothing is on the screen until it is drawn.
