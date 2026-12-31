@@ -1010,7 +1010,9 @@ final class AudioRingBuffer {
         var silence = [Int16](repeating: 0, count: count)
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
-        if priming, filled == 0 { return }
+        // What comes next is still another part of the sound, however quiet it
+        // was when it ran dry: the packets that never came say so.
+        if priming, filled == 0 { fadesInNext = true; return }
         // Faded into, from the last sample there is, and out of again by the
         // next write: cut off and on, each end of the hole was a click. With
         // nothing left waiting that is the last one played, still behind it.

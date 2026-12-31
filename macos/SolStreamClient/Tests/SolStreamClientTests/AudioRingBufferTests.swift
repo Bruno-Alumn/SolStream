@@ -203,6 +203,24 @@ final class AudioRingBufferTests: XCTestCase {
         }
     }
 
+    /// Quiet when the ring ran dry, and loud by the time the packets come
+    /// again: the lost ones say it is one sound, not the pause before another.
+    func testALoudReturnAfterLostPacketsDoesNotClick() {
+        for level in [0, 400] as [Int16] {
+            let ring = AudioRingBuffer(latency: AudioRenderer.Buffering.lowLatency.latency)
+            write([Int16](repeating: level, count: 96 * 30), to: ring)
+            while ring.available > 0 { _ = read(480, from: ring) }
+            _ = read(960, from: ring)
+            Thread.sleep(forTimeInterval: 0.15)
+            AudioRenderer.fill(5760, of: ring, with: nil)
+            XCTAssertEqual(ring.available, 0, "heard as silence already")
+            write([Int16](repeating: 9000, count: 96 * 30), to: ring)
+            let heard = read(480, from: ring)
+            XCTAssertLessThan(worstStep([0, 0] + heard), 700, "\(level) before")
+            XCTAssertEqual(heard.last, 9000)
+        }
+    }
+
     /// A long hole filled while a backlog is still being trimmed, with next to
     /// nothing left waiting: the trim does not take the fade with it.
     func testATrimLeavesTheFadeIntoAHole() {
