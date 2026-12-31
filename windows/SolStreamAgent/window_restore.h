@@ -72,8 +72,10 @@ int RestorePlacement(const WINDOWPLACEMENT& saved,
 /// it, and only stops showing it. The placement saved before the session says
 /// "shown", so putting it back as saved would bring back a window the user had
 /// just put away. Hidden, it still gets its place and size back, for whenever
-/// the application shows it again.
-WINDOWPLACEMENT PlacementForRestore(const WINDOWPLACEMENT& saved, bool visible);
+/// the application shows it again. So does one `minimised` now, which would
+/// otherwise come up over whatever somebody at the PC minimised it for.
+WINDOWPLACEMENT PlacementForRestore(const WINDOWPLACEMENT& saved, bool visible,
+                                    bool minimised = false);
 
 /// One window a host owes a restore to, as it is written down.
 struct OwedWindow {

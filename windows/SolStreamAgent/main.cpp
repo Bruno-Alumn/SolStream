@@ -2329,6 +2329,14 @@ struct WindowLock {
 
 CRITICAL_SECTION g_lock_cs;
 WindowLock g_locks[kMaxLocks];
+/// Windows let go of in full screen, and the frame bits each loses again as it
+/// comes out; see GiveBackFrames. Guarded by g_lock_cs.
+struct FrameOwed {
+    HWND window = nullptr;
+    DWORD pid = 0;
+    LONG_PTR bits = 0;
+};
+std::vector<FrameOwed> g_frames_owed;
 /// Serialises writing down what is owed; see RecordOwedWindows.
 CRITICAL_SECTION g_owed_cs;
 /// Windows owed a restore outside the active slots: left by a stopped host or
@@ -2537,8 +2545,12 @@ ClientLimits ClientSizeLimits(HWND window) {
     // Discord, which draw their title bar in the client area, were taken to
     // have Windows' own as well, and said to go a title bar smaller than they
     // do; one with a menu bar, not as small.
+    // Not for one that Windows scales: its smallest size is in its own pixels,
+    // as the frame worked out above is, and what is measured here is not.
     RECT whole{}, client{};
-    if (!IsIconic(window) && !IsZoomed(window) && GetWindowRect(window, &whole)
+    if (GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(window))
+            == DPI_AWARENESS_PER_MONITOR_AWARE
+        && !IsIconic(window) && !IsZoomed(window) && GetWindowRect(window, &whole)
         && GetClientRect(window, &client)) {
         const SIZE measured = solstream::MeasuredFurniture(whole, client);
         if (measured.cx >= 0) {
@@ -3246,6 +3258,13 @@ void FollowNewWindows() {
     };
     static std::map<HWND, Pending> pending;
     static std::map<HWND, Follower> followers;
+    /// Dialogs in their parent's picture as they opened; see InsideWatch.
+    struct Inside {
+        DWORD pid = 0;
+        HWND parent = nullptr;
+        solstream::InsideWatch watch;
+    };
+    static std::map<HWND, Inside> inside;
     /// The tenancies (WindowLock::generation) whose application has been
     /// looked over for windows that were open already: see below.
     static std::set<uint64_t> swept;
@@ -3261,6 +3280,7 @@ void FollowNewWindows() {
         epoch = now_epoch;
         pending.clear();
         followers.clear();
+        inside.clear();
         swept.clear();
     }
     HWND held[kMaxLocks] = {};
@@ -3282,6 +3302,7 @@ void FollowNewWindows() {
                == 0) {
         pending.clear();
         followers.clear();
+        inside.clear();
         swept.clear();
         return;
     }
@@ -3339,6 +3360,30 @@ void FollowNewWindows() {
         PushFeature(solstream::kPushWindowOpened,
                     "{\"type\":\"closed\",\"id\":" + std::to_string(id) + "}");
         it = followers.erase(it);
+    }
+
+    for (auto it = inside.begin(); it != inside.end();) {
+        HWND window = it->first;
+        DWORD pid = 0;
+        if (!IsWindow(window) || !GetWindowThreadProcessId(window, &pid) || pid != it->second.pid
+            || !IsWindowVisible(window) || is_held(window) || !stream_of(it->second.parent)) {
+            it = inside.erase(it);
+            continue;
+        }
+        if (IsIconic(window) || IsIconic(it->second.parent)
+            || !it->second.watch.Left(VisibleFrame(window), ClientAreaInScreen(it->second.parent))
+            || pending.size() >= 32) {
+            ++it;
+            continue;
+        }
+        // Judged again below, as if just shown.
+        Log("[follow] window %llu is no longer whole in the picture of window %llu",
+            (unsigned long long) IdFromWindow(window),
+            (unsigned long long) IdFromWindow(it->second.parent));
+        Pending again;
+        again.shown_at = now;
+        pending.emplace(window, again);
+        it = inside.erase(it);
     }
 
     for (const auto& [window, at] : shown) {
@@ -3491,6 +3536,15 @@ void FollowNewWindows() {
         // A menu or a tooltip drawn over the window it belongs to is in that
         // window's picture already.
         if (owned && solstream::WhollyInside(VisibleFrame(window), ClientAreaInScreen(parent))) {
+            // Looked at again, a menu or a tooltip aside: a dialog can grow
+            // past the edge, or the edge come in past it.
+            if (inside.size() < 32
+                && !solstream::IsPopupWindow(cls, GetWindowLongPtrW(window, GWL_EXSTYLE))) {
+                Inside kept;
+                kept.pid = pid;
+                kept.parent = parent;
+                inside[window] = kept;
+            }
             continue;
         }
         if (followers.size() >= 32) {
@@ -4643,17 +4697,30 @@ UINT MonitorDpi(HMONITOR monitor);
 /// Take over the size a fixed-size window in slot `i` gave itself, and tell the
 /// Mac, whose window follows. True while the window is to be left alone. Only
 /// for a Mac that understands: for any other it is put back, as it always was.
+/// A resizable one, when it no longer goes as small as it is held.
 bool WatchOwnSize(int i, HWND window, uint64_t generation, const RECT& now) {
     if ((InterlockedCompareExchange(&g_push_features, 0, 0) & solstream::kPushResized) == 0) {
         return false;
     }
     const UINT dpi = MonitorDpi(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
     solstream::OwnSize change = solstream::OwnSize::None;
-    EnterCriticalSection(&g_lock_cs);
     WindowLock& lock = g_locks[i];
-    if (lock.active && lock.window == window && lock.generation == generation
-        && lock.geometry_locked && !lock.placing) {
-        change = solstream::NextOwnSize(lock.own_size, now, lock.desired, dpi);
+    const auto ours = [&] {
+        return lock.active && lock.window == window && lock.generation == generation
+            && lock.geometry_locked && !lock.placing;
+    };
+    EnterCriticalSection(&g_lock_cs);
+    const bool ask = ours() && solstream::RefusesHeldSize(lock.own_size, now, lock.desired, dpi);
+    LeaveCriticalSection(&g_lock_cs);
+    // Outside the lock: it waits on the application.
+    const POINT smallest = ask ? ClientSizeLimits(window).minimum : POINT{0, 0};
+    EnterCriticalSection(&g_lock_cs);
+    if (ours()) {
+        change = ask && solstream::NeedsMoreThanHeld(now, lock.desired, smallest)
+                     ? solstream::OwnSize::Taken
+                 : lock.own_size.fixed
+                     ? solstream::NextOwnSize(lock.own_size, now, lock.desired, dpi)
+                     : solstream::OwnSize::None;
         if (change == solstream::OwnSize::Taken) {
             // Where the Mac put it, at its new size; moved back there, should
             // it have moved as well, at the next look.
@@ -4697,6 +4764,8 @@ void WaitForWatcher(HWND window) {
 }
 
 std::string InputBlockedReason(std::string& app);
+
+void GiveBackFrames();
 
 /// Put a locked window back if anything moved or resized it, and everything
 /// else that has to notice the desktop changing. Runs for the life of the host.
@@ -4862,6 +4931,7 @@ DWORD WINAPI WatcherProc(LPVOID) {
             RescueStrandedWindows();
         }
         RetryOwedRestoresIfDue();
+        GiveBackFrames();
         NotifyWindowsChangedIfSettled();
         NotifyStreamedWindows();
         FollowNewWindows();
@@ -5143,6 +5213,13 @@ solstream::RestoreOutcome RestoreWindow(const WindowLock& saved) {
     if (saved.removed_style != 0) {
         const LONG_PTR current = GetWindowLongPtrW(window, GWL_STYLE);
         SetWindowLongPtrW(window, GWL_STYLE, current | saved.removed_style);
+        if (solstream::FrameLostAgain(saved.full_screen, current)) {
+            EnterCriticalSection(&g_lock_cs);
+            if (g_frames_owed.size() < 32) {
+                g_frames_owed.push_back({window, saved.pid, saved.removed_style});
+            }
+            LeaveCriticalSection(&g_lock_cs);
+        }
     }
     // Drop back out of the always-on-top band unless the window was already in
     // it: left set, the window floats above everything the user does next with
@@ -5175,7 +5252,8 @@ solstream::RestoreOutcome RestoreWindow(const WindowLock& saved) {
     if (saved.saved_placement.length == sizeof(WINDOWPLACEMENT)) {
         const bool visible = IsWindowVisible(window) != FALSE;
         const WINDOWPLACEMENT placement =
-            solstream::PlacementForRestore(saved.saved_placement, visible);
+            solstream::PlacementForRestore(saved.saved_placement, visible,
+                                           IsIconic(window) != FALSE);
         bool matched = false;
         const int tries = solstream::RestorePlacement(
             placement,
@@ -5225,6 +5303,49 @@ solstream::RestoreOutcome RestoreWindow(const WindowLock& saved) {
             (unsigned long long) IdFromWindow(window), z_order_error);
     }
     return solstream::RestoreOutcome::Restored;
+}
+
+/// Give windows released in full screen their frame bits once more, now they
+/// have come out of it; see FrameLostAgain. Watcher thread.
+void GiveBackFrames() {
+    std::vector<FrameOwed> owed;
+    EnterCriticalSection(&g_lock_cs);
+    owed.swap(g_frames_owed);
+    LeaveCriticalSection(&g_lock_cs);
+    if (owed.empty()) {
+        return;
+    }
+    for (size_t i = owed.size(); i-- > 0;) {
+        HWND window = owed[i].window;
+        DWORD pid = 0;
+        if (!IsWindow(window) || !GetWindowThreadProcessId(window, &pid) || pid != owed[i].pid) {
+            owed.erase(owed.begin() + i);
+            continue;
+        }
+        const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
+        if (!solstream::HasCaption(style) || Unresponsive(window)) {
+            continue;
+        }
+        EnterCriticalSection(&g_lock_cs);
+        const int slot = FindSlotLocked(window);
+        if (slot >= 0) {
+            // Streamed again meanwhile: that tenancy gives them back.
+            g_locks[slot].removed_style |= owed[i].bits & ~style;
+        }
+        LeaveCriticalSection(&g_lock_cs);
+        if (slot < 0 && (style & owed[i].bits) != owed[i].bits) {
+            SetWindowLongPtrW(window, GWL_STYLE, style | owed[i].bits);
+            SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                             | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+            Log("[restore] window %llu came out of full screen; its frame is back",
+                (unsigned long long) IdFromWindow(window));
+        }
+        owed.erase(owed.begin() + i);
+    }
+    EnterCriticalSection(&g_lock_cs);
+    g_frames_owed.insert(g_frames_owed.end(), owed.begin(), owed.end());
+    LeaveCriticalSection(&g_lock_cs);
 }
 
 /// Finish a restore marked by BeginRestore. The queue and its in-progress mark

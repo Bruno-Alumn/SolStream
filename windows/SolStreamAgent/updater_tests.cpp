@@ -823,6 +823,77 @@ void TestDisplayEnd() {
     CHECK(HdrLeftOn("").empty());
 }
 
+/// A window that can be resized but no longer goes as small as it is held.
+void TestRefusesHeldSize() {
+    using namespace solstream;
+    const RECT held{100, 50, 900, 650}, grown{100, 50, 1200, 650};
+    OwnSizeWatch watch{false, {}, 192};
+    CHECK(!RefusesHeldSize(watch, held, held, 192));
+    // Asked at the third look at one size, and then seldom.
+    int asked = 0;
+    for (int i = 1; i <= 100; ++i) {
+        const bool asks = RefusesHeldSize(watch, grown, held, 192);
+        CHECK(!asks || i % kRefusalsBetweenAsking == kRefusalsBeforeAsking);
+        asked += asks;
+    }
+    CHECK(asked == 3);
+    // Put back in between, or another size every time: not asked.
+    for (int i = 0; i < 20; ++i) {
+        CHECK(!RefusesHeldSize(watch, i % 2 ? grown : held, held, 192));
+    }
+    for (int i = 0; i < 20; ++i) {
+        CHECK(!RefusesHeldSize(watch, RECT{0, 0, 900 + i, 600}, held, 192));
+    }
+    // Smaller, at another scaling, or a fixed window, which has its own rule.
+    OwnSizeWatch fixed{true, {}, 192};
+    for (int i = 0; i < 10; ++i) {
+        CHECK(!RefusesHeldSize(watch, RECT{0, 0, 700, 500}, held, 192));
+        CHECK(!RefusesHeldSize(watch, grown, held, 96));
+        CHECK(!RefusesHeldSize(fixed, grown, held, 192));
+    }
+    // Only where its smallest size is the reason, on the side that grew.
+    CHECK(NeedsMoreThanHeld(grown, held, POINT{1100, 300}));
+    CHECK(NeedsMoreThanHeld(grown, held, POINT{1000, 1}));
+    CHECK(!NeedsMoreThanHeld(grown, held, POINT{800, 600}));
+    CHECK(!NeedsMoreThanHeld(grown, held, POINT{1, 900}));
+}
+
+/// A window let go of in full screen loses the frame bits again coming out.
+void TestFrameLostAgain() {
+    using namespace solstream;
+    const LONG_PTR framed = WS_CAPTION | WS_VISIBLE, bare = WS_POPUP | WS_VISIBLE;
+    const RECT monitor{0, 0, 1920, 1080}, held{0, 0, 800, 600};
+    FullScreenWatch watch;
+    CHECK(!FrameLostAgain(watch, bare));  // never had a caption
+    NextFullScreen(watch, framed, held, monitor, held);
+    CHECK(!FrameLostAgain(watch, framed));
+    CHECK(FrameLostAgain(watch, bare));  // gone since the last look
+    CHECK(NextFullScreen(watch, bare, monitor, monitor, held) == FullScreenChange::Entered);
+    CHECK(FrameLostAgain(watch, bare));
+    CHECK(!FrameLostAgain(watch, framed));
+}
+
+void TestInsideWatch() {
+    using namespace solstream;
+    const RECT parent{0, 0, 800, 600}, dialog{100, 100, 500, 400}, big{100, 100, 500, 700};
+    InsideWatch watch;
+    for (int i = 0; i < 10; ++i) { CHECK(!watch.Left(dialog, parent)); }
+    // Grown past the edge, and left there.
+    CHECK(!watch.Left(big, parent));
+    CHECK(!watch.Left(big, parent) && !watch.Left(big, parent));
+    CHECK(watch.Left(big, parent));
+    // The parent made smaller, a step at every look: not until it stops.
+    watch = {};
+    for (int width = 600; width > 400; width -= 10) {
+        CHECK(!watch.Left(dialog, RECT{0, 0, width, 600}));
+    }
+    const RECT small{0, 0, 410, 600};
+    CHECK(!watch.Left(dialog, small) && !watch.Left(dialog, small));
+    CHECK(watch.Left(dialog, small));
+    // Back inside, it starts over.
+    CHECK(!watch.Left(dialog, parent) && !watch.Left(dialog, small));
+}
+
 void TestMeasuredFurniture() {
     const auto is = [](SIZE size, LONG cx, LONG cy) { return size.cx == cx && size.cy == cy; };
     // Windows' own title bar and borders, and an app that draws its own.
@@ -6137,6 +6208,12 @@ void TestPlacementForRestore() {
         CHECK(PlacementDistance(hidden.rcNormalPosition, saved.rcNormalPosition) == 0);
         CHECK(hidden.length == saved.length && hidden.flags == saved.flags);
         CHECK(hidden.ptMinPosition.x == -32000);
+        // Minimised since: left so, and maximised again when it comes up.
+        const WINDOWPLACEMENT down = PlacementForRestore(saved, true, true);
+        CHECK(down.showCmd == SW_SHOWMINNOACTIVE);
+        CHECK(((down.flags & WPF_RESTORETOMAXIMIZED) != 0) == (show == SW_SHOWMAXIMIZED));
+        CHECK(PlacementDistance(down.rcNormalPosition, saved.rcNormalPosition) == 0);
+        CHECK(PlacementForRestore(saved, false, true).showCmd == SW_HIDE);
     }
 }
 
@@ -8114,6 +8191,9 @@ int wmain(int argc, wchar_t** argv) {
     TestDisplayEnd();
     TestFittedDpi();
     TestMeasuredFurniture();
+    TestRefusesHeldSize();
+    TestFrameLostAgain();
+    TestInsideWatch();
     TestPlaceFitted();
     TestSoundEnd();
     TestSendRefusalSaidOnce();

@@ -91,6 +91,15 @@ inline FullScreenChange NextFullScreen(FullScreenWatch& watch, LONG_PTR style,
     return FullScreenChange::None;
 }
 
+/// Whether an application whose window is given back its frame bits will take
+/// them away again: it had a caption while it was streamed, and has none now.
+/// Coming out of full screen it puts back the style it had going in, and that
+/// was without the bits the lock removed. Its window could then not be resized
+/// or maximised until the application was started again.
+inline bool FrameLostAgain(const FullScreenWatch& watch, LONG_PTR style) {
+    return (watch.on || watch.armed) && !HasCaption(style);
+}
+
 /// Whether the watcher should leave the window alone for now; see hold_until.
 inline bool WaitingForMac(const FullScreenWatch& watch, ULONGLONG now) {
     return watch.hold_until != 0 && now < watch.hold_until;

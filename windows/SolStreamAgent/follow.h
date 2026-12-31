@@ -338,4 +338,29 @@ inline bool WhollyInside(const RECT& inner, const RECT& outer) {
         && inner.bottom <= outer.bottom;
 }
 
+/// A dialog that was in its parent's picture when it opened, and so was not
+/// told to the Mac, looked at again: it can grow, or its parent shrink, and
+/// its buttons were then outside the picture with no window of their own.
+struct InsideWatch {
+    RECT inner{}, outer{};
+    int looks = 0;
+
+    /// Whether it has left the picture and stayed put for three looks: not
+    /// while either is still being dragged or resized.
+    bool Left(const RECT& window, const RECT& parent) {
+        const auto same = [](const RECT& a, const RECT& b) {
+            return a.left == b.left && a.top == b.top && a.right == b.right
+                && a.bottom == b.bottom;
+        };
+        const bool still = same(window, inner) && same(parent, outer);
+        inner = window;
+        outer = parent;
+        if (WhollyInside(window, parent) || !still) {
+            looks = 0;
+            return false;
+        }
+        return ++looks >= 3;
+    }
+};
+
 }  // namespace solstream

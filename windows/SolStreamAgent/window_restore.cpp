@@ -88,10 +88,17 @@ int RestorePlacement(const WINDOWPLACEMENT& saved,
     return calls;
 }
 
-WINDOWPLACEMENT PlacementForRestore(const WINDOWPLACEMENT& saved, bool visible) {
+WINDOWPLACEMENT PlacementForRestore(const WINDOWPLACEMENT& saved, bool visible,
+                                    bool minimised) {
     WINDOWPLACEMENT placement = saved;
     if (!visible) {
         placement.showCmd = SW_HIDE;
+    } else if (minimised) {
+        // Maximised before, it is again once it is brought back up.
+        if (saved.showCmd == SW_SHOWMAXIMIZED) {
+            placement.flags |= WPF_RESTORETOMAXIMIZED;
+        }
+        placement.showCmd = SW_SHOWMINNOACTIVE;
     }
     return placement;
 }

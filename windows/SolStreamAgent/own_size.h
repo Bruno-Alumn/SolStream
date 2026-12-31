@@ -9,7 +9,9 @@
 //
 // A window that can be resized is held as before: there the Mac's window is
 // what says how big it is, and applications are forever putting back a size
-// they remember.
+// they remember. Unless it no longer goes that small: an application near its
+// smallest size that opens a side panel grows, and refuses the old size for as
+// long as it is asked, with the Mac showing a part of it. See RefusesHeldSize.
 //
 // Header-only and with nothing to call, so the test program can check it.
 
@@ -42,6 +44,9 @@ struct OwnSizeWatch {
     SIZE seen{};
     /// The scaling of the monitor it was on when placed; 0 when not known.
     unsigned dpi = 0;
+    /// For a window that can be resized: looks in a row at `seen`, bigger than
+    /// it is held to, although it was put back after each.
+    int refusals = 0;
 };
 
 inline SIZE SizeOf(const RECT& rect) {
@@ -68,6 +73,40 @@ inline OwnSize NextOwnSize(OwnSizeWatch& watch, const RECT& now, const RECT& hel
     }
     watch.seen = {};
     return OwnSize::Taken;
+}
+
+/// How often a window that can be resized has to have come back at one size
+/// before it is asked how small it goes, and how often again after that. The
+/// asking waits on the application.
+constexpr int kRefusalsBeforeAsking = 3;
+constexpr int kRefusalsBetweenAsking = 40;
+
+/// Whether to ask a window that can be resized for its smallest size now: it
+/// keeps coming back at one size, bigger than the one it is `held` to.
+inline bool RefusesHeldSize(OwnSizeWatch& watch, const RECT& now, const RECT& held,
+                            unsigned dpi) {
+    const SIZE size = SizeOf(now), was = SizeOf(held);
+    if (watch.fixed || dpi != watch.dpi || was.cx <= 0 || was.cy <= 0
+        || (size.cx <= was.cx + 2 && size.cy <= was.cy + 2)) {
+        watch.refusals = 0;
+        return false;
+    }
+    if (size.cx != watch.seen.cx || size.cy != watch.seen.cy) {
+        watch.seen = size;
+        watch.refusals = 1;
+        return false;
+    }
+    ++watch.refusals;
+    return watch.refusals % kRefusalsBetweenAsking == kRefusalsBeforeAsking;
+}
+
+/// Whether the `smallest` size it gives is why: bigger than it is held to, on
+/// a side it came back bigger on. Not an application putting back a size it
+/// remembers, which it does without needing it.
+inline bool NeedsMoreThanHeld(const RECT& now, const RECT& held, POINT smallest) {
+    const SIZE size = SizeOf(now), was = SizeOf(held);
+    return (size.cx > was.cx + 2 && smallest.x > was.cx + 2)
+        || (size.cy > was.cy + 2 && smallest.y > was.cy + 2);
 }
 
 }  // namespace solstream
