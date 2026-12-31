@@ -953,7 +953,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Told that its list did not come, whoever clicked a launcher is not
     /// waiting on it: the app opened by itself at some later refresh.
-    private func stopWaitingToOpen() {
+    private func listFailed(_ message: String, on picker: AppPicker?) {
+        guard picker?.listFailed(message, toOpen: pendingOpen != nil) == true else { return }
         pendingOpen = nil
         launchWake?.stop()
     }
@@ -1363,9 +1364,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             // stands. But an app waiting to open would wait on.
                             if shownWindows == nil || picker?.isIncomplete == true
                                 || self.pendingOpen != nil {
-                                picker?.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
-                                                   + "and apps. Choose Back, then connect again.")
-                                self.stopWaitingToOpen()
+                                self.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
+                                                + "and apps. Choose Back, then connect again.", on: picker)
                             }
                             return
                         }
@@ -1373,9 +1373,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         picker?.present(windows: windows, apps: apps, complete: cachedApps != nil)
                         if cachedApps == nil {
                             Log.error("[app] \(host) gave no list of its apps")
-                            picker?.listFailed("\(self.pcLabel(host)) didn't send its list of apps. "
-                                               + "Choose Back, then connect again.")
-                            self.stopWaitingToOpen()
+                            self.listFailed("\(self.pcLabel(host)) didn't send its list of apps. "
+                                            + "Choose Back, then connect again.", on: picker)
                         }
                         self.pickerApps = apps
                         self.openPending(windows: windows, apps: apps, host: host, agent: agent)
@@ -1423,8 +1422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.inputBlockedReset()
             self.keyboardElsewhere(nil)
             self.appWindows.forEach { $0.forgetOcclusion() }
-            // Windows still open there are reported afresh.
-            self.missedOpens.removeAll()
+            self.missedOpens.reconnected()
         }
         agent.onFileOffer = { [weak self, weak agent] id, name, size in
             guard let self, let agent else { return }
@@ -2646,6 +2644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // or on a locked Mac, never changes to being out of sight.
                 self.refreshHiddenRate()
                 self.bringBackNext()
+                self.followMissed()
             case .stalled(let seconds):
                 self.pictureLive = false
                 self.stayAwake.pictureLost()
@@ -2709,6 +2708,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // or on a locked Mac, never changes to being out of sight.
                 self.refreshHiddenRate()
                 self.bringBackNext()
+                self.followMissed()
             case .failed(let message):
                 self.pictureLive = false
                 self.stayAwake.pictureLost()
@@ -3261,7 +3261,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.refreshHiddenRate()
             self.appWindows.forEach { $0.inputBecameLive() }
             Log.info("[app] stream restarted")
-            self.missedOpens.takeAll().forEach { self.follow($0, agent: agent) }
         }
     }
 
@@ -4357,7 +4356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if case .refuse(let reason) = gate {
                 // The PC tells of each window once. A dialog that opened while
                 // the stream was away left its app ignoring clicks, unseen.
-                let later = !appWindows.isEmpty && !connectionLostShown && !streamEnded
+                let later = !appWindows.isEmpty && !connectionLostShown
                 if later { missedOpens.add(opened) }
                 Log.info("[follow] \(later ? "not yet" : "not") following \(what): \(reason)")
             }
@@ -4403,6 +4402,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         self?.followOnATile(opened, as: target, answered: status != nil,
                                             reason: reason)
                     }
+                }
+            }
+        }
+    }
+
+    /// The picture is back: what opened meanwhile, where it is by now.
+    private func followMissed() {
+        guard let agent else { return }
+        for opened in missedOpens.takeAll() {
+            agent.windowStatus(id: opened.id) { [weak self, weak agent] status in
+                DispatchQueue.main.async {
+                    guard let self, let agent, self.agent === agent else { return }
+                    guard let status, status.isAlive, status.isVisible, !status.isMinimized else {
+                        Log.info("[follow] not following \(Follow.describe(opened)): it went "
+                                 + "while the stream was away")
+                        return
+                    }
+                    self.follow(status.frame.map(opened.moved(to:)) ?? opened, agent: agent)
                 }
             }
         }
@@ -4680,7 +4697,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         closeAddPicker()
         let windows = appWindows
         appWindows.removeAll()
-        missedOpens.removeAll()
         windows.forEach {
             $0.onClose = nil
             $0.close()
@@ -4745,6 +4761,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         canvasesTried = []
         canvasesHad = []
         hostNotes = HostNotes()
+        missedOpens.removeAll()
         clipboard?.stop()
         clipboard = nil
         stayAwake.release()
@@ -5158,8 +5175,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputBlockedNow = reason == nil ? nil : note
         inputBlockedShort = Self.inputBlockedShort(reason, app: app)
         appWindows.forEach { $0.setInputBlocked(inputBlockedShort) }
+        let window = reason == nil && !inputBlockedShown ? nil : frontAppWindow
+        // The note held before stayed up in a window left for another. In the
+        // one told now, the new note takes its place at once: with none for a
+        // moment, a quiet one counted as shown.
+        appWindows.filter { $0 !== window }.forEach { $0.withdrawHeld() }
         if reason == nil && !inputBlockedShown { return }
-        let window = frontAppWindow
         // Held while it lasts: in full screen the subtitle is out of sight,
         // and the note is all there is to say why clicks go nowhere.
         window?.tell(note, for: reason == nil ? 8 : nil, spoken: false)
@@ -5183,7 +5204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputBlockedNow = nil
         inputBlockedShown = false
         inputBlockedShort = nil
-        appWindows.forEach { $0.setInputBlocked(nil) }
+        appWindows.forEach { $0.setInputBlocked(nil); $0.withdrawHeld() }
     }
 
     static func inputBlockedNote(_ reason: String?, app: String?) -> String? {

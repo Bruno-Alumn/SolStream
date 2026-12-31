@@ -758,10 +758,6 @@ final class AppWindow: NSObject, NSWindowDelegate {
                     }
                     guard self.ownedWindow(id: opened.id) == nil else { return }
                     let frame = status.frame ?? Follow.frame(of: opened)
-                    let fresh = OpenedWindow(
-                        id: opened.id, parent: opened.parent, pid: opened.pid, owned: opened.owned,
-                        x: Int(frame.minX), y: Int(frame.minY), width: Int(frame.width),
-                        height: Int(frame.height), title: opened.title, popup: opened.popup)
                     guard Follow.onCaptureDisplay(frame,
                                                   display: AppDelegate.displayRect(self.display)) else {
                         Log.info("[follow] not showing \(Follow.describe(opened)): it left the "
@@ -770,7 +766,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                     }
                     Log.info("[follow] showing \(Follow.describe(opened)) now its window is "
                              + "back from the Dock")
-                    self.mirror(fresh)
+                    self.mirror(opened.moved(to: frame))
                 }
             }
         }
@@ -2206,7 +2202,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     /// Nothing dropped was a file.
     static let onlyFilesText = "Only files can be sent, and apps and some documents are really "
-        + "folders. Control-click it, choose Compress, then drop the .zip."
+        + "folders. Control-click the folder, choose Compress, then drop the .zip."
 
     static func waitingToSendText(_ name: String) -> String {
         "The connection to the PC dropped. \(shortName(name)) is sent again once it's back "
@@ -2386,6 +2382,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
             showNote()
         }
     }
+
+    /// Take back what `tell` holds: no longer true.
+    func withdrawHeld() { holdNote(nil, as: .told) }
 
     /// Something that can wait, shown for `seconds` once no other note is up,
     /// and out of the way of any that comes: the input blocked or a PC left
@@ -2852,9 +2851,6 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// nothing to say why.
     func setInputBlocked(_ short: String?) {
         inputBlocked = short?.isEmpty == false ? short : nil
-        // The held note was about what the PC said before; it stayed up in a
-        // window left behind for another before the PC could be used again.
-        holdNote(nil, as: .told)
         applySubtitle()
     }
 

@@ -553,11 +553,16 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// The PC answered without a list, or without all of it: an empty one read
     /// as a PC with nothing on it. Not over an open's progress or failure. The
     /// connection's news takes its place.
-    func listFailed(_ message: String) {
+    /// - Parameter toOpen: a launcher was clicked since, and waits on the list:
+    ///   what became of that is newer than any failure on show.
+    /// - Returns: whether it was said.
+    @discardableResult
+    func listFailed(_ message: String, toOpen: Bool = false) -> Bool {
         isIncomplete = true
-        guard !isBusy, !showsFailure else { return }
+        guard !isBusy, !showsFailure || toOpen else { return false }
         showFailure(message, isConnection: true)
         failureIsList = true
+        return true
     }
 
     private lazy var statusVoice = MainActor.assumeIsolated { DS.Announcer() }

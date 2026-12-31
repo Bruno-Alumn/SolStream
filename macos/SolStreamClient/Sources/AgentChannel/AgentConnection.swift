@@ -175,6 +175,14 @@ public struct OpenedWindow: Sendable, Equatable {
         self.title = title
         self.popup = popup
     }
+
+    /// The same window, found at `frame` since.
+    public func moved(to frame: CGRect) -> OpenedWindow {
+        OpenedWindow(id: id, parent: parent, pid: pid, owned: owned,
+                     x: Int(frame.minX), y: Int(frame.minY),
+                     width: Int(frame.width), height: Int(frame.height),
+                     title: title, popup: popup)
+    }
 }
 
 extension RemoteWindow {

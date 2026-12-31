@@ -48,6 +48,22 @@ final class InputBlockedTests: XCTestCase {
         }
     }
 
+    /// A quiet note waits under the held one, and is not taken as shown while
+    /// one held note replaces another.
+    @MainActor
+    func testAQuietNoteIsNotShownInBetween() {
+        _ = NSApplication.shared
+        let app = AppDelegate(), window = AppWindow.unshown()
+        app.appWindows = [window]
+        defer { app.appWindows = []; window.close() }
+        app.inputBlocked("elevated", app: "Task Manager")
+        var shown = false
+        window.tellQuietly("An update is ready.") { shown = true }
+        app.inputBlocked("secureDesktop", app: nil)
+        XCTAssertFalse(shown)
+        XCTAssertEqual(window.shownNote, AppDelegate.inputBlockedNote("secureDesktop", app: nil))
+    }
+
     /// Nothing said of what is in front after a reconnect is nothing in front.
     @MainActor
     func testWhatWasInFrontIsForgottenOnAReconnect() {

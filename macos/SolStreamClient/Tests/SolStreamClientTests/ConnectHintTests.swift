@@ -25,7 +25,7 @@ final class ConnectHintTests: XCTestCase {
     /// VoiceOver is told that the PC answers, which only the row shows.
     func testAnAnswerIsSpoken() {
         XCTAssertTrue(ConnectHint.spoken(ConnectHint.paired).hasPrefix("Paired and answering."))
-        for hint in [ConnectHint.asleep, ConnectHint.notAnswering, ConnectHint.keptOffNetwork] {
+        for hint in [ConnectHint.asleep, ConnectHint.notAnswering] {
             XCTAssertFalse(hint.contains("Not answering"), "said twice on screen: \(hint)")
             XCTAssertTrue(ConnectHint.spoken(hint).hasPrefix("Not answering."))
         }

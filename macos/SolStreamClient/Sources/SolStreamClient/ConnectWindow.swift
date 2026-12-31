@@ -1445,7 +1445,7 @@ enum ConnectHint {
     static func spoken(_ hint: String) -> String {
         switch hint {
         case paired: return "Paired and answering. " + hint
-        case asleep, notAnswering, keptOffNetwork: return "Not answering. " + hint
+        case asleep, notAnswering: return "Not answering. " + hint
         default: return hint
         }
     }
@@ -1473,7 +1473,7 @@ enum ConnectHint {
         + "from here."
     static let stillNotAnswering = "Still not answering. If the PC is awake, sign in to Windows; "
         + "if not, Wake-on-LAN may be off, or it's on another network."
-    // These three stand under a PC marked "Not answering"; `spoken` says so.
+    // These two stand under a PC marked "Not answering"; `spoken` says so.
     static let asleep = "The PC may be asleep, or nobody is signed in to Windows."
     static let notAnswering = "Check SolStream is open on the PC, and that no "
         + "firewall on this Mac or the PC is blocking it."

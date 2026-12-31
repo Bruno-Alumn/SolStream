@@ -180,7 +180,8 @@ final class AppListAnswersTests: XCTestCase {
         }
         waitUntil("listed") { self.rows(in: list) == 2 }
         lock.withLock { answers = false }
-        list.showWaiting("Connecting to open Paint…")
+        // Over an older failure too: the launcher is the newer.
+        list.showFailure("Couldn't open Notepad.")
         app.pendingOpen = AppLink(host: "::1", name: "Paint", path: #"C:\Paint.lnk"#)
         agent.onDisplays?([])
         waitUntil("it is said") { list.failureShown == .list }

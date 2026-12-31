@@ -24,6 +24,10 @@ enum Follow {
         mutating func closed(_ id: UInt64) { windows.removeAll { $0.id == id } }
         mutating func removeAll() { windows.removeAll() }
 
+        /// The connection came back: the PC reports what the streamed windows
+        /// own afresh, but not a window this Mac's click opened.
+        mutating func reconnected() { windows.removeAll(where: \.owned) }
+
         mutating func takeAll() -> [OpenedWindow] {
             defer { windows.removeAll() }
             return windows

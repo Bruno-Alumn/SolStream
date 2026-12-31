@@ -37,6 +37,12 @@ final class FollowTests: XCTestCase {
         XCTAssertEqual(taken.map(\.id), [902, 900])
         XCTAssertEqual(taken.last?.title, "Save changes?")
         XCTAssertTrue(missed.takeAll().isEmpty, "followed twice")
+
+        // After a reconnect the PC names again only what a streamed window owns.
+        missed.add(opened(id: 903))
+        missed.add(opened(id: 904, owned: false))
+        missed.reconnected()
+        XCTAssertEqual(missed.takeAll().map(\.id), [904])
     }
 
     /// In the app: refused while nothing streams, and kept.
