@@ -56,6 +56,14 @@ final class FollowTests: XCTestCase {
         defer { app.appWindows = []; window.close() }
         app.follow(opened(id: 900, parent: 1), agent: agent)
         XCTAssertEqual(app.missedOpens.windows.map(\.id), [900])
+        // The PC cannot be asked where it is: kept for the next picture.
+        app.agent = agent
+        app.followMissed()
+        let end = Date().addingTimeInterval(5)
+        while app.missedOpens.windows.isEmpty, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(app.missedOpens.windows.map(\.id), [900], "lost with the connection")
         app.appWindows = []
         app.follow(opened(id: 901, parent: 1), agent: agent)
         XCTAssertEqual(app.missedOpens.windows.map(\.id), [900], "kept for a stream that is over")

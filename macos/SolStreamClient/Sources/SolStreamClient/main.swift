@@ -953,8 +953,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Told that its list did not come, whoever clicked a launcher is not
     /// waiting on it: the app opened by itself at some later refresh.
-    private func listFailed(_ message: String, on picker: AppPicker?) {
-        guard picker?.listFailed(message, toOpen: pendingOpen != nil) == true else { return }
+    func listFailed(_ message: String, on picker: AppPicker?) {
+        let said = picker?.listFailed(message, toOpen: pendingOpen != nil) == true
+        if let link = pendingOpen, picker?.isOpening == true {
+            // As when the list comes with another app opening; see `openPending`.
+            Log.info("[app] not opening \"\(link.name)\": something else is opening already")
+            NSSound.beep()
+        } else if !said {
+            return
+        }
         pendingOpen = nil
         launchWake?.stop()
     }
@@ -4408,13 +4415,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The picture is back: what opened meanwhile, where it is by now.
-    private func followMissed() {
+    func followMissed() {
         guard let agent else { return }
         for opened in missedOpens.takeAll() {
             agent.windowStatus(id: opened.id) { [weak self, weak agent] status in
                 DispatchQueue.main.async {
                     guard let self, let agent, self.agent === agent else { return }
-                    guard let status, status.isAlive, status.isVisible, !status.isMinimized else {
+                    // No answer is a connection gone, not a window: asked
+                    // about again with the next picture.
+                    guard let status else { return self.missedOpens.add(opened) }
+                    guard status.isAlive, status.isVisible, !status.isMinimized else {
                         Log.info("[follow] not following \(Follow.describe(opened)): it went "
                                  + "while the stream was away")
                         return

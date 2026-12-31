@@ -190,6 +190,17 @@ final class AppListAnswersTests: XCTestCase {
         XCTAssertNil(app.pendingOpen)
     }
 
+    /// Clicked while another app opens, a launcher whose list did not come is
+    /// let go as it is when the list does: not opened after that one fails.
+    func testALauncherDuringAnOpenIsNotKept() {
+        let list = AppPicker(host: "::1", onChoose: { _ in }, onCancel: {})
+        list.showBusy("Opening Notepad…")
+        app.pendingOpen = AppLink(host: "::1", name: "Paint", path: #"C:\Paint.lnk"#)
+        app.listFailed("No list.", on: list)
+        XCTAssertNil(app.pendingOpen)
+        XCTAssertEqual(list.statusText, "Opening Notepad…")
+    }
+
     /// The connection drops and comes back with the list still not all there:
     /// neither its news nor a further refusal leaves the PC called empty.
     func testAnIncompleteListStaysSoAcrossAReconnect() throws {
