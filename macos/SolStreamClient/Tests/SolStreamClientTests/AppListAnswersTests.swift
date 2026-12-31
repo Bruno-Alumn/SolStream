@@ -132,6 +132,45 @@ final class AppListAnswersTests: XCTestCase {
         XCTAssertEqual(spinners(in: list), 0)
     }
 
+    /// Said where the list would be, with a way to ask again that does not go
+    /// by the connect window; and the answer takes its place.
+    func testTryAgainAsksForTheListAgain() throws {
+        let gives = NSLock()
+        var answers = false
+        let list = try list { command in
+            gives.lock(); defer { gives.unlock() }
+            guard answers else { return Self.refused }
+            return command == "windows" ? Self.windows : command == "apps" ? Self.apps : Self.refused
+        }
+        waitUntil("it is said") { list.failureShown == .list }
+        XCTAssertTrue(words(in: list).contains("::1 didn't send its list of windows and apps."),
+                      "\(words(in: list))")
+        let again = try XCTUnwrap(button("Try Again", in: list))
+
+        again.performClick(nil)
+        XCTAssertNil(list.failureShown)
+        XCTAssertNil(button("Try Again", in: list), "asked already")
+        XCTAssertTrue(words(in: list).contains("Asking the PC what it can run…"))
+        waitUntil("no list again") { list.failureShown == .list }
+
+        gives.lock(); answers = true; gives.unlock()
+        try XCTUnwrap(button("Try Again", in: list)).performClick(nil)
+        waitUntil("both are listed") { self.rows(in: list) == 2 }
+        XCTAssertNil(list.failureShown)
+        XCTAssertNil(button("Try Again", in: list))
+        XCTAssertEqual(list.statusText, "1 window open · 1 app")
+    }
+
+    /// The button of that title on show, if there is one.
+    private func button(_ title: String, in list: AppPicker) -> NSButton? {
+        func find(_ view: NSView) -> NSButton? {
+            guard !view.isHidden else { return nil }
+            if let button = view as? NSButton, button.title == title { return button }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return list.window.contentView.flatMap(find)
+    }
+
     /// The only window open is the one being streamed, or there is none, and
     /// the apps are refused: said, and the card does not call the PC empty.
     func testNoAppsAndNoWindowsIsNotAnEmptyPC() throws {

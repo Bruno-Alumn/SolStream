@@ -954,7 +954,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Told that its list did not come, whoever clicked a launcher is not
     /// waiting on it: the app opened by itself at some later refresh.
     func listFailed(_ message: String, on picker: AppPicker?) {
-        let said = picker?.listFailed(message, toOpen: pendingOpen != nil) == true
+        let said = picker?.listFailed(message, wayOut: "Choose Back, then connect again.",
+                                      toOpen: pendingOpen != nil) == true
         if let link = pendingOpen, picker?.isOpening == true {
             // As when the list comes with another app opening; see `openPending`.
             Log.info("[app] not opening \"\(link.name)\": something else is opening already")
@@ -1372,7 +1373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             if shownWindows == nil || picker?.isIncomplete == true
                                 || self.pendingOpen != nil {
                                 self.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
-                                                + "and apps. Choose Back, then connect again.", on: picker)
+                                                + "and apps.", on: picker)
                             }
                             return
                         }
@@ -1380,8 +1381,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         picker?.present(windows: windows, apps: apps, complete: cachedApps != nil)
                         if cachedApps == nil {
                             Log.error("[app] \(host) gave no list of its apps")
-                            self.listFailed("\(self.pcLabel(host)) didn't send its list of apps. "
-                                            + "Choose Back, then connect again.", on: picker)
+                            self.listFailed("\(self.pcLabel(host)) didn't send its list of apps.",
+                                            on: picker)
                         }
                         self.pickerApps = apps
                         self.openPending(windows: windows, apps: apps, host: host, agent: agent)
@@ -1436,6 +1437,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.receiveFile(FileReceiver.Offer(id: id, name: name, size: size), from: agent)
         }
         refillPicker = { fill(false) }
+        picker.onAskAgain = { [weak self, weak agent, weak picker] in
+            guard let self, let agent, let picker else { return }
+            if agent.isSessionUp { return fill(true) }
+            // Its greeting fills the list, if there is to be one.
+            if agent.willReconnect {
+                picker.showWaiting("Reconnecting to \(self.pcLabel(host))…")
+            } else {
+                picker.showFailure(Self.openFailedOffline(host: self.pcLabel(host), reconnecting: false,
+                                                          lastFailure: agent.lastFailureMessage),
+                                   isConnection: true)
+            }
+        }
         if existing == nil {
             agent.connect()
         } else if agent.isSessionUp {
@@ -3901,7 +3914,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 // Over a list from before, nothing: that one stands.
                                 if shownWindows == nil || picker.isIncomplete {
                                     picker.listFailed("\(self.pcLabel(host)) didn't send its list of "
-                                        + "windows and apps. Choose Cancel, then Add App again.")
+                                        + "windows and apps.", wayOut: "Choose Cancel, then Add App again.")
                                 }
                                 return
                             }
@@ -3917,8 +3930,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         picker.present(windows: shown, apps: self.addPickerApps, complete: !incomplete)
                         if incomplete {
                             Log.error("[app] \(host) gave no list of its apps")
-                            picker.listFailed("\(self.pcLabel(host)) didn't send its list of apps. "
-                                              + "Choose Cancel, then Add App again.")
+                            picker.listFailed("\(self.pcLabel(host)) didn't send its list of apps.",
+                                              wayOut: "Choose Cancel, then Add App again.")
                         }
                     }
                 }
@@ -3926,6 +3939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         refillAddPicker = { [weak self] in fill(self?.addPickerApps.isEmpty == true) }
+        picker.onAskAgain = { fill(true) }
         // The stream asks for no lists of its own (see `presentApps`), so
         // this is the picker's until it is put away.
         agent.onWindowsChanged = { [weak agent] in

@@ -40,6 +40,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private let scrollView = NSScrollView()
     /// Said over the list when it has nothing in it: see `emptyText`.
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
+    /// Over a failure said in the empty card, as on the card over a stream.
+    private let failureDot = DS.Dot(state: .danger)
+    private lazy var askAgainButton = DS.Button(title: "Try Again", target: self,
+                                                action: #selector(askAgainTapped))
+    /// Ask the PC for its list again, after `listFailed`.
+    var onAskAgain: (() -> Void)?
     private let listSpinner = NSProgressIndicator()
     /// The first list is on its way and the footer has nothing to say. When it
     /// has -- a failure, "Opening…" -- that is said down there, beside the
@@ -216,8 +222,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         listSpinner.style = .spinning
         listSpinner.controlSize = .small
         listSpinner.isDisplayedWhenStopped = false
-        let middle = NSStackView(views: [listSpinner, emptyLabel])
+        let middle = NSStackView(views: [listSpinner, failureDot, emptyLabel, askAgainButton])
         middle.orientation = .vertical
+        middle.setCustomSpacing(DS.Space.x4, after: emptyLabel)
         middle.spacing = DS.Space.x3
         middle.translatesAutoresizingMaskIntoConstraints = false
         listCard.addSubview(middle)
@@ -509,7 +516,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     /// A failure is on the status line; see `present`.
-    private var showsFailure = false
+    private var showsFailure = false { didSet { if !showsFailure, oldValue { refreshEmpty() } } }
     /// The failure on the status line is the connection's, and goes when the
     /// connection comes back; one from an open stays until somebody acts.
     private var failureIsConnection = false
@@ -545,6 +552,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         setSpinning(false)
         statusLabel.stringValue = message
         statusLabel.textColor = DS.danger
+        failureInCard = nil
+        refreshEmpty()
         // Focus stays in the search field, so a failure was a red line only
         // the sighted saw: Open simply "did nothing".
         MainActor.assumeIsolated { _ = statusVoice.say(message, priority: .high) }
@@ -553,16 +562,34 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// The PC answered without a list, or without all of it: an empty one read
     /// as a PC with nothing on it. Not over an open's progress or failure. The
     /// connection's news takes its place.
-    /// - Parameter toOpen: a launcher was clicked since, and waits on the list:
-    ///   what became of that is newer than any failure on show.
+    /// - Parameters:
+    ///   - wayOut: what to do about it where Try Again is not on show.
+    ///   - toOpen: a launcher was clicked since, and waits on the list:
+    ///     what became of that is newer than any failure on show.
     /// - Returns: whether it was said.
     @discardableResult
-    func listFailed(_ message: String, toOpen: Bool = false) -> Bool {
+    func listFailed(_ message: String, wayOut: String, toOpen: Bool = false) -> Bool {
         isIncomplete = true
         guard !isBusy, !showsFailure || toOpen else { return false }
-        showFailure(message, isConnection: true)
+        showFailure(message + " " + wayOut, isConnection: true)
         failureIsList = true
+        failureInCard = message
+        refreshEmpty()
         return true
+    }
+
+    /// What the empty card says of `listFailed`, over its Try Again.
+    private var failureInCard: String?
+
+    @objc private func askAgainTapped() {
+        guard failureIsList, let onAskAgain else { return }
+        showsFailure = false
+        failureIsConnection = false
+        failureIsList = false
+        statusLabel.stringValue = ""
+        isAsking = true
+        window.makeFirstResponder(searchField)
+        onAskAgain()
     }
 
     private lazy var statusVoice = MainActor.assumeIsolated { DS.Announcer() }
@@ -721,9 +748,19 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// the PC's apps read as broken.
     private func refreshEmpty() {
         let typed = searchField.stringValue.trimmingCharacters(in: .whitespaces)
+        // A failure with no list to say it under is said where the list would
+        // be: small and red in the corner, under a large blank card, it was
+        // the last place looked at.
+        let failed = showsFailure && !isAsking && allRows.isEmpty
+        let canAskAgain = failed && failureIsList && onAskAgain != nil
+        statusLabel.isHidden = failed
+        failureDot.isHidden = !failed
+        askAgainButton.isHidden = !canAskAgain
         let empty = isAsking ? "Asking the PC what it can run…"
+            : failed ? (canAskAgain ? failureInCard : nil) ?? statusLabel.stringValue
             : Self.emptyText(query: typed, hasPresented: hasPresented, isIncomplete: isIncomplete)
         emptyLabel.stringValue = empty ?? ""
+        emptyLabel.textColor = failed ? DS.text : DS.textMuted
         emptyLabel.isHidden = !rows.isEmpty || empty == nil
         // Read out by VoiceOver on reaching the list, which is otherwise
         // simply empty.
