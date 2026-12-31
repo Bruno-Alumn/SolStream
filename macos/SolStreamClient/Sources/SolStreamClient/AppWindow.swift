@@ -2456,7 +2456,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private var noteState = TransferNoteState()
+    private(set) var noteState = TransferNoteState()
     /// The note over the picture now, for the tests.
     var shownNote: String? { noteState.shown }
     private var noteExpiry: DispatchWorkItem?
@@ -2838,6 +2838,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
         applySubtitle()
     }
 
+    /// The connection came back, and the PC says again what covers the window,
+    /// if anything does: nothing said is nothing in front.
+    func forgetOcclusion() {
+        wasOccluded = false
+        setOccludedBy(nil)
+    }
+
     /// The PC says its input is blocked -- a secure screen, the screen saver,
     /// an administrator's app in front -- or no longer is. Said in the
     /// subtitle for as long as it lasts, in every window: the note at the
@@ -2845,6 +2852,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// nothing to say why.
     func setInputBlocked(_ short: String?) {
         inputBlocked = short?.isEmpty == false ? short : nil
+        // The held note was about what the PC said before; it stayed up in a
+        // window left behind for another before the PC could be used again.
+        holdNote(nil, as: .told)
         applySubtitle()
     }
 

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import AgentChannel
 @testable import SolStreamClient
@@ -19,6 +20,39 @@ final class FollowTests: XCTestCase {
     private func decide(_ window: OpenedWindow, streamed: Set<UInt64> = [42],
                         mirrored: Set<UInt64> = []) -> Follow.Decision {
         Follow.decide(window, streamed: streamed, mirrored: mirrored, display: display)
+    }
+
+    // MARK: - While the stream is away
+
+    /// The PC tells of a window once: one it opened during a restart is kept
+    /// until the stream is back, unless it has closed by then.
+    func testWindowsOpenedMeanwhileAreKept() {
+        var missed = Follow.Missed()
+        missed.add(opened(id: 900))
+        missed.add(opened(id: 901))
+        missed.add(opened(id: 902))
+        missed.add(opened(id: 900, title: "Save changes?"))
+        missed.closed(901)
+        let taken = missed.takeAll()
+        XCTAssertEqual(taken.map(\.id), [902, 900])
+        XCTAssertEqual(taken.last?.title, "Save changes?")
+        XCTAssertTrue(missed.takeAll().isEmpty, "followed twice")
+    }
+
+    /// In the app: refused while nothing streams, and kept.
+    @MainActor
+    func testTheAppKeepsWhatItCouldNotFollow() {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        let agent = AgentConnection(host: "::1", port: 9)
+        let window = AppWindow.unshown(agent: agent)
+        app.appWindows = [window]
+        defer { app.appWindows = []; window.close() }
+        app.follow(opened(id: 900, parent: 1), agent: agent)
+        XCTAssertEqual(app.missedOpens.windows.map(\.id), [900])
+        app.appWindows = []
+        app.follow(opened(id: 901, parent: 1), agent: agent)
+        XCTAssertEqual(app.missedOpens.windows.map(\.id), [900], "kept for a stream that is over")
     }
 
     // MARK: - Owned or not

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import AgentChannel
 @testable import SolStreamClient
@@ -24,5 +25,38 @@ final class InputBlockedTests: XCTestCase {
     func testThePushIsUnderstoodAndSkippable() {
         XCTAssertTrue(AgentConnection.understoodPushes.split(separator: " ").contains("inputBlocked"))
         XCTAssertTrue(AgentConnection.skippablePushes.contains("inputBlocked"))
+    }
+
+    /// Held while it lasts in the window that said it, which need not be the
+    /// one in front when it is over, nor there to hear of it after a drop.
+    @MainActor
+    func testTheHeldNoteGoesFromEveryWindow() {
+        _ = NSApplication.shared
+        for reconnected in [false, true] {
+            let app = AppDelegate()
+            let first = AppWindow.unshown(), second = AppWindow.unshown()
+            defer { app.appWindows = []; first.close(); second.close() }
+            app.appWindows = [first]
+            app.inputBlocked("elevated", app: "Task Manager")
+            let held = AppDelegate.inputBlockedNote("elevated", app: "Task Manager")
+            first.tell(held ?? "", for: nil, spoken: false)
+            XCTAssertEqual(first.noteState.shown, held)
+            app.appWindows = [second, first]
+            if reconnected { app.inputBlockedReset() } else { app.inputBlocked(nil, app: nil) }
+            XCTAssertNotEqual(first.noteState.shown, held, "still said, reconnected: \(reconnected)")
+            XCTAssertFalse(app.inputBlockedShown)
+        }
+    }
+
+    /// Nothing said of what is in front after a reconnect is nothing in front.
+    @MainActor
+    func testWhatWasInFrontIsForgottenOnAReconnect() {
+        _ = NSApplication.shared
+        let window = AppWindow.unshown()
+        defer { window.close() }
+        window.setOccludedBy("Windows Security")
+        XCTAssertEqual(window.window?.subtitle, "⚠ Windows Security in front")
+        window.forgetOcclusion()
+        XCTAssertEqual(window.window?.subtitle, "")
     }
 }

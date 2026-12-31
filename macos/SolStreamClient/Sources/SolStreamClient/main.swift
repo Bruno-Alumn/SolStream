@@ -59,6 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var streamDisplay: RemoteDisplay?
     var streamHost: String?
     private(set) var recoveringMedia = false
+    /// Windows the PC opened meanwhile, followed once the stream is back.
+    private(set) var missedOpens = Follow.Missed()
     private var mediaRecoveryAttempts = 0
     /// When the stream was last restarted to recover it, newest last. The
     /// attempts above count from zero again at each first picture, so a PC
@@ -1417,8 +1419,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agent.onInputBlocked = { [weak self] reason, app in self?.inputBlocked(reason, app: app) }
         agent.onKeyboardElsewhere = { [weak self] in self?.keyboardElsewhere($0) }
         agent.onPushesReset = { [weak self] in
-            self?.inputBlockedReset()
-            self?.keyboardElsewhere(nil)
+            guard let self else { return }
+            self.inputBlockedReset()
+            self.keyboardElsewhere(nil)
+            self.appWindows.forEach { $0.forgetOcclusion() }
+            // Windows still open there are reported afresh.
+            self.missedOpens.removeAll()
         }
         agent.onFileOffer = { [weak self, weak agent] id, name, size in
             guard let self, let agent else { return }
@@ -2233,6 +2239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // reason to disconnect from the host.
         agent.onWindowClosed = { [weak self] id in
             guard let self else { return }
+            self.missedOpens.closed(id)
             if let appWindow = self.appWindows.first(where: { $0.remoteWindowID == id }) {
                 appWindow.hostWindowClosed(noticedBy: "pushed by the host")
             } else if let dialog = self.appWindows.lazy.compactMap({ $0.ownedWindow(id: id) }).first {
@@ -3254,6 +3261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.refreshHiddenRate()
             self.appWindows.forEach { $0.inputBecameLive() }
             Log.info("[app] stream restarted")
+            self.missedOpens.takeAll().forEach { self.follow($0, agent: agent) }
         }
     }
 
@@ -4339,7 +4347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// anything else -- a dialog elsewhere, a browser window a click opened --
     /// is added to the stream on a tile of its own. Every decision is logged,
     /// with the window's title, id and why.
-    private func follow(_ opened: OpenedWindow, agent: AgentConnection) {
+    func follow(_ opened: OpenedWindow, agent: AgentConnection) {
         let what = Follow.describe(opened)
         let gate = Self.addGate(streaming: session != nil && streamDisplay != nil
                                     && !appWindows.isEmpty,
@@ -4347,7 +4355,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 ended: streamEnded, pictureLive: pictureLive)
         guard case .open = gate, let display = streamDisplay else {
             if case .refuse(let reason) = gate {
-                Log.info("[follow] not following \(what): \(reason)")
+                // The PC tells of each window once. A dialog that opened while
+                // the stream was away left its app ignoring clicks, unseen.
+                let later = !appWindows.isEmpty && !connectionLostShown && !streamEnded
+                if later { missedOpens.add(opened) }
+                Log.info("[follow] \(later ? "not yet" : "not") following \(what): \(reason)")
             }
             return
         }
@@ -4668,6 +4680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         closeAddPicker()
         let windows = appWindows
         appWindows.removeAll()
+        missedOpens.removeAll()
         windows.forEach {
             $0.onClose = nil
             $0.close()
@@ -5168,6 +5181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard inputBlockedNow != nil else { return }
         Log.info("[input] reconnected; forgetting the block the PC reported before")
         inputBlockedNow = nil
+        inputBlockedShown = false
         inputBlockedShort = nil
         appWindows.forEach { $0.setInputBlocked(nil) }
     }

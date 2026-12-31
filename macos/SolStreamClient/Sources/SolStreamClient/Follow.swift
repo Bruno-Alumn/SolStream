@@ -11,6 +11,25 @@ import AgentChannel
 /// click into a streamed window, a sign-in page in the browser, say.
 enum Follow {
 
+    /// Windows the PC reported while no stream could take them, in order.
+    struct Missed {
+        private(set) var windows: [OpenedWindow] = []
+
+        /// The newest word of a window is the one kept.
+        mutating func add(_ window: OpenedWindow) {
+            closed(window.id)
+            windows.append(window)
+        }
+
+        mutating func closed(_ id: UInt64) { windows.removeAll { $0.id == id } }
+        mutating func removeAll() { windows.removeAll() }
+
+        mutating func takeAll() -> [OpenedWindow] {
+            defer { windows.removeAll() }
+            return windows
+        }
+    }
+
     enum Decision: Equatable {
         /// Left alone, for the reason given.
         case ignore(String)
