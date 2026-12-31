@@ -7595,6 +7595,17 @@ void TestReleaseDoubts() {
     stuck();
     typed_whole(2);
     comes_up();
+    // Taken up to its release and no further: down, with nobody holding it.
+    // Not one the Mac holds.
+    CHECK(doubts.Sending(chord, 2));
+    doubts.Sent(chord, 2, 1, kYes, kYes);
+    down = {VK_LCONTROL};
+    sends = 0;
+    comes_up();
+    sent(press, kYes, kYes);
+    CHECK(doubts.Sending(chord, 2));
+    doubts.Sent(chord, 2, 1, kYes, kYes);
+    CHECK(!doubts.Any());
 
     // Lifted for a character and put back, arriving or not: held as before,
     // and in doubt as before.

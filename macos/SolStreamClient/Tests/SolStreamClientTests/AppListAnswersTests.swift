@@ -259,6 +259,7 @@ final class AppListAnswersTests: XCTestCase {
             list.connectionIsBack()
             XCTAssertNil(list.failureShown)
             XCTAssertFalse(words(in: list).contains { $0.contains("no open windows") })
+            XCTAssertTrue(words(in: list).contains("Asking the PC what it can run…"), "a blank card")
         }
         agent.onDisplays?([])
         app.refillAddPicker?()

@@ -606,7 +606,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         failureIsConnection = false
         failureIsList = false
         setSpinning(false)
-        if hasPresented {
+        // A list that came without all of it, and empty, is no list.
+        if hasPresented, !(allRows.isEmpty && isIncomplete) {
             sayCounts()
         } else {
             statusLabel.stringValue = ""

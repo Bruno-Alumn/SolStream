@@ -118,7 +118,10 @@ public:
                 // As the Shift of a character typed whole. The key stays what
                 // it was: the Mac may be holding it.
                 key->pressed_again = key->was_pressed_again;
-                if (!refused && !dropped && !key->went_down) { Doubt(*key, inputs[i]); }
+                // Taken up to its release and no further, it is down.
+                if (FirstOfItsKey(inputs, i) < sent && !dropped && !key->went_down) {
+                    Doubt(*key, inputs[i]);
+                }
             } else if (up) {
                 key->pressed_again = false;
                 // Refused as well: InputInjector owes it, but to the next input
@@ -204,6 +207,16 @@ private:
             if (VirtualKeyOf(inputs[i], first_up) == key) { break; }
         }
         return true;
+    }
+
+    /// Where the key of an input first comes among them.
+    static UINT FirstOfItsKey(const INPUT* inputs, UINT index) {
+        bool up = false;
+        const int key = VirtualKeyOf(inputs[index], &up);
+        for (UINT i = 0; i < index; ++i) {
+            if (VirtualKeyOf(inputs[i], &up) == key) { return i; }
+        }
+        return index;
     }
 
     mutable std::mutex lock_;

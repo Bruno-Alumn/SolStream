@@ -247,6 +247,8 @@ final class OwnSizeTests: XCTestCase {
             XCTAssertTrue(visible.insetBy(dx: -1, dy: -1).contains(mac.frame), "\(mac.frame) in \(visible)")
         }
 
+        window.lastPlacement = AgentConnection.Placement(
+            frame: shown, minimumSize: .zero, maximumSize: .zero, isResizable: true, resizeBorder: 0, missed: 0)
         // One hung over the edge by hand stays there as it grows.
         mac.setContentSize(NSSize(width: 400, height: 300))
         mac.setFrameOrigin(NSPoint(x: visible.maxX - 100, y: visible.midY))
@@ -263,6 +265,66 @@ final class OwnSizeTests: XCTestCase {
                            scale: 1, room: CGRect(x: 0, y: 0, width: 3600, height: 2338))
         XCTAssertEqual(mac.contentView?.bounds.size, NSSize(width: 400, height: tall.height - 12))
         window.close()
+    }
+
+    /// And what is asked of the PC next is what it is shown at: asked at the
+    /// screen's own scale, the app and the window got narrower every time.
+    func testAnAppShownSmallerKeepsItsWidth() throws {
+        _ = NSApplication.shared
+        let store = try TemporaryPairings()
+        let settle = AppWindow.settleDelay
+        AppWindow.settleDelay = 1000
+        defer { AppWindow.settleDelay = settle; withExtendedLifetime(store) {} }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let scale = AppWindow.pixelsPerPoint(backing: screen.backingScaleFactor, isVirtual: true)
+        let least = min(2338, Int(screen.visibleFrame.height * scale * 1.2))
+        let gate = NSLock()
+        var answered = 0
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 10)) {
+                let command = request["cmd"] as? String ?? ""
+                guard command == "place" else {
+                    connection.send(#"{"type":"\#(command == "lock" ? "locked" : command)","ok":true,"on":true}"#)
+                    continue
+                }
+                let width = max(request["w"] as? Int ?? 0, 400), height = max(request["h"] as? Int ?? 0, least)
+                connection.send(#"{"type":"placed","ok":true,"x":0,"y":0,"w":\#(width),"h":\#(height),"minW":400,"minH":\#(least),"resizable":true}"#)
+                gate.withLock { answered += 1 }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.connect()
+        func spin(_ seconds: TimeInterval, until ready: () -> Bool = { false }) {
+            let end = Date().addingTimeInterval(seconds)
+            while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        spin(5) { agent.isConnected }
+        for neighbours in [[], [CGRect(x: 2600, y: 0, width: 800, height: 600)]] as [[CGRect]] {
+            let window = AppWindow.unshown(agent: agent, neighbours: neighbours)
+            let mac = try XCTUnwrap(window.window)
+            let view = try XCTUnwrap(mac.contentView)
+            func place(_ ask: () -> Void) {
+                let before = gate.withLock { answered }
+                ask()
+                spin(5) { gate.withLock { answered } > before }
+                spin(0.15)
+            }
+            place { window.placeAndLock() }
+            for width in [800, 700, 701, 713] as [CGFloat] {
+                mac.setContentSize(NSSize(width: width, height: view.bounds.height))
+                spin(0.5)
+                place { window.placeAgain() }
+                let first = view.bounds.size
+                XCTAssertEqual(first.width, width, accuracy: 1, "as wide as it was dragged")
+                for _ in 0..<3 { place { window.placeAgain() } }
+                XCTAssertEqual(view.bounds.size, first, "another size at every answer")
+            }
+            window.close()
+        }
     }
 
     /// VoiceOver is told what the picture is, and still reaches its card.

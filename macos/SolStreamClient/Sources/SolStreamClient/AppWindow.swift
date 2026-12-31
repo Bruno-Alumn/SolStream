@@ -407,7 +407,24 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let fills = neighbours().isEmpty || window.styleMask.contains(.fullScreen)
         let room = pictureRoom(in: room)
         if fills, let kept = keptScale?.held(full: full, size: size, room: room) { return kept }
-        return Self.fittedScale(full, size: size, room: room, fills: fills)
+        return leastScale(Self.fittedScale(full, size: size, room: room, fills: fills), in: window, room: room)
+    }
+
+    /// `scale`, or more pixels to a point where the application's smallest
+    /// size is more than the Mac's screen has room for: all of it is shown,
+    /// as of a window that can't be resized. By the size the PC reports, so
+    /// what is asked of it next is what it is shown at -- going by the answer
+    /// instead, each request was for a narrower window than the last. A window
+    /// the user made taller than the screen's room, behind the Dock, keeps its
+    /// size. `room` is the picture's on the PC.
+    private func leastScale(_ scale: CGFloat, in window: NSWindow, room: CGSize) -> CGFloat {
+        guard let placement = lastPlacement, placement.isResizable,
+              let most = contentRoom(of: window) else { return scale }
+        let size = window.contentView?.bounds.size ?? .zero
+        let least = CGSize(width: min(placement.minimumSize.width, room.width),
+                           height: min(placement.minimumSize.height - hiddenStrip, room.height))
+        return Self.wholeScale(scale, pixels: least, room: CGSize(width: max(most.width, size.width),
+                                                                  height: max(most.height, size.height)))
     }
 
     /// What of `room` is the picture's: with the application's title bar left
@@ -1769,17 +1786,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
               !fullScreenTransition else { return }
         let fixed = lastPlacement?.isResizable == false
         let current = window.contentView?.bounds.size ?? .zero
-        // An application that came back bigger than this window is not wanted
-        // that big by anybody: its smallest size, most often. All of it is
-        // shown on the screen, as of one that can't be resized. A window the
-        // user made taller than that, behind the Dock, keeps its size.
-        let wanted = Self.points(for: achieved.size, scale: scale)
-        let grew = wanted.width > current.width + 1 || wanted.height > current.height + 1
-        var whole = contentRoom(of: window)
-        if !fixed, let most = whole {
-            whole = CGSize(width: max(most.width, current.width), height: max(most.height, current.height))
-        }
-        let scale = fixed || grew ? Self.wholeScale(scale, pixels: achieved.size, room: whole) : scale
+        let scale = fixed ? Self.wholeScale(scale, pixels: achieved.size, room: contentRoom(of: window))
+            : leastScale(scale, in: window, room: pictureRoom(in: room))
         let target = Self.points(for: achieved.size, scale: scale)
         // A point of slack: rounding between points and pixels must not start a
         // resize war between this window and the host. Not for a window that is
@@ -1790,7 +1798,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // its edge.
         let full = (window.screen ?? NSScreen.main).map(pixelsPerPoint(on:)) ?? scale
         func fits(_ target: CGFloat, _ current: CGFloat) -> Bool {
-            ((scale < full ? -1 : -0.5)...1).contains(current - target)
+            ((scale != full ? -1 : -0.5)...1).contains(current - target)
         }
         guard !fits(target.width, current.width) || !fits(target.height, current.height) else {
             return
