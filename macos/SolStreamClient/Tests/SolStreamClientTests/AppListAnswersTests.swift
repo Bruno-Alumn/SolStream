@@ -142,11 +142,91 @@ final class AppListAnswersTests: XCTestCase {
                        ["windows", "apps", "windows", "apps"])
     }
 
+    /// Closed while the PC says which windows are open, a list does not go on
+    /// to have it read its Start Menu.
+    func testAListClosedMeanwhileDoesNotAskForTheApps() throws {
+        for adding in [false, true] {
+            let read = DispatchSemaphore(value: 0)
+            defer { read.signal() }
+            let lock = NSLock()
+            var asked: [String] = [], holds = !adding
+            _ = try list { command in
+                let held = lock.withLock { asked.append(command); return holds }
+                if command == "windows", held { read.wait(); read.signal(); return Self.windows }
+                return command == "windows" ? Self.windows : command == "apps" ? Self.apps : Self.refused
+            }
+            if adding {
+                waitUntil("the first list is there") { app.picker.map { rows(in: $0) == 2 } == true }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+                lock.withLock { asked = []; holds = true }
+                app.showAddPicker(host: "::1", agent: agent)
+            }
+            waitUntil("asked for its windows") { lock.withLock { asked.contains("windows") } }
+            let list = try XCTUnwrap(adding ? app.addPicker : app.picker)
+            if adding { list.onCloseButton?() } else { app.forgetPicker() }
+            read.signal()
+            var answered = false
+            agent.windows { _ in DispatchQueue.main.async { answered = true } }
+            waitUntil("answered") { answered }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            XCTAssertFalse(lock.withLock { asked }.contains("apps"), "adding: \(adding)")
+            agent.disconnect()
+            host.stop()
+            app = AppDelegate()
+            app.showList = { _, _ in }
+            app.isInUse = { _ in false }
+        }
+    }
+
+    /// Scrolled through, a long list does not have the PC send every icon
+    /// before it opens the app then chosen. Those in view come first, and the
+    /// rest of them once nothing is being opened.
+    func testAnAppDoesNotWaitBehindTheIcons() throws {
+        let many = (100..<300).map { #"{"name":"App \#($0)","path":"\#($0).lnk"}"# }.joined(separator: ",")
+        let lock = NSLock()
+        var asked: [String] = []
+        let failing = DispatchSemaphore(value: 0)
+        defer { failing.signal() }
+        let list = try list { command in
+            lock.withLock { asked.append(command) }
+            switch command {
+            case "icon": Thread.sleep(forTimeInterval: 0.02); return Self.refused
+            case "apps": return #"{"type":"apps","apps":[\#(many)]}"#
+            case "windows": return #"{"type":"windows","windows":[]}"#
+            case "launch": failing.wait(); return Self.refused
+            default: return Self.refused
+            }
+        }
+        func icons() -> Int { lock.withLock { asked.filter { $0 == "icon" }.count } }
+        waitUntil("listed") { rows(in: list) == 200 }
+        let table = try XCTUnwrap(table(in: list))
+        list.window.contentView?.layoutSubtreeIfNeeded()
+        waitUntil("the first icons are asked for") { icons() > 0 }
+        for row in stride(from: 0, to: 200, by: 4) {
+            table.scrollRowToVisible(row)
+            list.window.contentView?.layoutSubtreeIfNeeded()
+            table.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
+        let before = icons()
+        lock.withLock { asked = [] }
+        list.onChoose(.launch(RemoteApp(name: "App 299", path: "299.lnk")))
+        waitUntil("it is started") { lock.withLock { asked.contains("launch") } }
+        XCTAssertGreaterThan(before, 4)
+        XCTAssertLessThanOrEqual(icons(), 4)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let meanwhile = icons()
+        failing.signal()
+        waitUntil("it has failed") { !list.isOpening }
+        waitUntil("the icons go on") { icons() > meanwhile }
+    }
+
     /// Nothing open and no apps given, with the PC being asked again already:
     /// the list says it is asking, not nothing at all.
     func testAskedAgainAtOnceIsStillAsking() throws {
         let lock = NSLock()
         let first = DispatchSemaphore(value: 0), second = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<2 { first.signal(); second.signal() } }
         var asked = [String: Int]()
         let main = try list { command in
             let count = lock.withLock { asked[command, default: 0] += 1; return asked[command]! }

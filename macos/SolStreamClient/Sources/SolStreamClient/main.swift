@@ -1445,9 +1445,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.openPending(windows: windows, apps: apps, host: host, agent: agent)
                 }
             }
-            agent.windows { windows in
+            agent.windows { [weak self] windows in
                 guard windows != nil, reuse == nil else { return show(windows, reuse) }
-                agent.apps { show(windows, $0) }
+                DispatchQueue.main.async {
+                    guard let self, self.picker === picker else { return }
+                    guard agent.isSessionUp else { return show(windows, nil) }
+                    agent.apps { show(windows, $0) }
+                }
             }
         }
         // Each greeting is a connection to a PC that is awake: the time to
@@ -3962,19 +3966,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // and the windows again whenever the PC says one opened or closed.
         var hasWindows = false
         let fill = ListFill { [weak self, weak agent, weak picker] includeApps, answered in
-            guard let self, let agent else { return }
+            guard let self, let agent, let picker, self.addPicker === picker else { return }
             // Down, the PC is asked nothing: an empty answer comes back at
             // once, and the list said nothing was open there.
             guard agent.isSessionUp else {
                 _ = answered(false)
-                if let picker { self.sayOffline(on: picker, agent: agent) }
+                self.sayOffline(on: picker, agent: agent)
                 return
             }
             // Those it failed to give, or gave none of, are asked for again.
             let asksApps = includeApps || self.addPickerApps.isEmpty
             let show: ([RemoteWindow]?, [RemoteApp]?) -> Void = { [weak self] windows, apps in
                 DispatchQueue.main.async {
-                    guard let self, let picker, self.addPicker === picker else { return }
+                    guard let self, self.addPicker === picker else { return }
                     // Kept first: what is asked next goes by it.
                     if let apps, !apps.isEmpty { self.addPickerApps = apps }
                     let asksAgain = answered(apps?.isEmpty == false)
@@ -4005,9 +4009,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
             }
-            agent.windows { windows in
+            agent.windows { [weak self] windows in
                 guard windows != nil, asksApps else { return show(windows, nil) }
-                agent.apps { show(windows, $0) }
+                DispatchQueue.main.async {
+                    guard let self, self.addPicker === picker else { return }
+                    guard agent.isSessionUp else { return show(windows, nil) }
+                    agent.apps { show(windows, $0) }
+                }
             }
         }
         refillAddPicker = { fill(apps: false) }
@@ -4816,7 +4824,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Also what the picker was asked to open: leaving it, by Back or for
     /// another PC, is not wanting that any more.
-    private func forgetPicker() {
+    func forgetPicker() {
         movedPC?.stop()
         movedPC = nil
         streamPCSearch?.stop()

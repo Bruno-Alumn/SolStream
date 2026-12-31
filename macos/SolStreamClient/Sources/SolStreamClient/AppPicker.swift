@@ -77,6 +77,13 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private(set) var busyKey: String?
     private var iconCache: [String: CGImage] = [:]
     private var requestedIcons: Set<String> = []
+    /// Icons asked for and not answered yet, and how many may be: enough that
+    /// the PC always has the next one, over a slow connection too.
+    private var iconsOut = 0
+    private static let iconsAtOnce = 4
+    private var fetchesIcons = false
+    /// Put away for good, or for a stream.
+    private var isAway = false
     /// Set by the owner so rows can ask the host for their icon.
     weak var agent: AgentConnection?
     /// "Add to Dock" on a row's menu. Nil leaves the menu off.
@@ -91,7 +98,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// The window's own close button. Nil makes it the same as Back.
     var onCloseButton: (() -> Void)?
 
-    private let onChoose: (Choice) -> Void
+    /// Not private, nor is `AppDelegate.forgetPicker`, for the tests.
+    let onChoose: (Choice) -> Void
     private let onCancel: () -> Void
 
     /// Over a stream that is running: what is chosen is added beside it, and
@@ -343,6 +351,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     func close() {
+        isAway = true
         WindowPlace.remember(window, as: place)
         window.orderOut(nil)
     }
@@ -743,6 +752,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         busyKey = nil
         reloadRows(withKey: previous)
         refreshOpenButton()
+        fetchIconsSoon()
     }
 
     /// Whether choosing `row` opens it now.
@@ -1118,6 +1128,60 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             : "Quit \u{201C}\(name)\u{201D} on PC"
     }
 
+    /// Once the rows now being drawn are in the list.
+    private func fetchIconsSoon() {
+        guard !fetchesIcons else { return }
+        fetchesIcons = true
+        DispatchQueue.main.async { [weak self] in
+            self?.fetchesIcons = false
+            self?.fetchIcons()
+        }
+    }
+
+    /// Ask for the icons of the rows in the list, those in view first, a few
+    /// at a time. The PC answers one request after another: all asked for as
+    /// they were drawn, a scroll through a few hundred apps put that many
+    /// ahead of the app then chosen, which opened only after the last. None is
+    /// asked for while one opens, or once the list is put away.
+    private func fetchIcons() {
+        guard !isAway, !isBusy, let agent, agent.isSessionUp,
+              iconsOut < Self.iconsAtOnce else { return }
+        var drawn: [Int] = []
+        tableView.enumerateAvailableRowViews { _, row in drawn.append(row) }
+        let inView = tableView.rows(in: tableView.visibleRect)
+        drawn = drawn.filter { $0 >= 0 && $0 < rows.count }.sorted {
+            (inView.contains($0) ? 0 : 1, $0) < (inView.contains($1) ? 0 : 1, $1)
+        }
+        for row in drawn where iconsOut < Self.iconsAtOnce {
+            let key = rows[row].key
+            guard iconCache[key] == nil, requestedIcons.insert(key).inserted else { continue }
+            iconsOut += 1
+            let answered: (CGImage?) -> Void = { [weak self, weak agent] image in
+                DispatchQueue.main.async { self?.iconCame(image, for: key, from: agent) }
+            }
+            switch rows[row].choice {
+            case .running(let window): agent.icon(windowID: window.id, completion: answered)
+            case .launch(let app): agent.icon(path: app.path, completion: answered)
+            }
+        }
+    }
+
+    private func iconCame(_ image: CGImage?, for key: String, from agent: AgentConnection?) {
+        iconsOut -= 1
+        if let image {
+            iconCache[key] = image
+            // Only the rows currently showing this key need redrawing.
+            for (index, row) in rows.enumerated() where row.key == key {
+                tableView.reloadData(forRowIndexes: [index], columnIndexes: [0])
+            }
+        } else if agent?.isSessionUp != true {
+            // No icon is an answer; a connection that went is not, and the row
+            // asks again the next time it is drawn.
+            requestedIcons.remove(key)
+        }
+        fetchIcons()
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?,
                    row: Int) -> NSView? {
         let entry = rows[row]
@@ -1132,32 +1196,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if let cached = iconCache[entry.key] {
             monogram.setIcon(cached)
         } else if !requestedIcons.contains(entry.key) {
-            requestedIcons.insert(entry.key)
-            let key = entry.key
-            let connection = agent
-            let fetch: (@escaping (CGImage?) -> Void) -> Void
-            switch entry.choice {
-            case .running(let window):
-                fetch = { connection?.icon(windowID: window.id, completion: $0) }
-            case .launch(let app):
-                fetch = { connection?.icon(path: app.path, completion: $0) }
-            }
-            fetch { [weak self] image in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    guard let image else {
-                        // No icon is an answer; a connection that went is not,
-                        // and the row asks again the next time it is drawn.
-                        if connection?.isSessionUp != true { self.requestedIcons.remove(key) }
-                        return
-                    }
-                    self.iconCache[key] = image
-                    // Only the rows currently showing this key need redrawing.
-                    for (index, row) in self.rows.enumerated() where row.key == key {
-                        self.tableView.reloadData(forRowIndexes: [index], columnIndexes: [0])
-                    }
-                }
-            }
+            fetchIconsSoon()
         }
 
         let quitting = quittingKeys.contains(entry.key)

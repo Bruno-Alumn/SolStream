@@ -163,6 +163,33 @@ final class AppListMoveTests: XCTestCase {
                        "Waking TEST-PC to open Excel… This can take up to a minute.")
     }
 
+    /// Windows opened and closed as the PC moved: at its new address it is
+    /// asked for its Start Menu once, and the list there keeps what it says.
+    func testAMovedListAsksForTheAppsOnce() throws {
+        let seen = Observations()
+        try moveWhileProving(during: { [agent] in
+            agent?.onWindowsChanged?()
+            agent?.onWindowsChanged?()
+        }, after: { connection, channel in
+            while let record = connection.readRecord(timeout: 60),
+                  let plain = try? channel.openAsHost(record),
+                  let command = ScriptedHost.json(String(decoding: plain, as: UTF8.self))?["cmd"]
+                    as? String {
+                seen.append("asked", command)
+                connection.sendRecord(command == "windows" ? ScriptedHost.windows
+                    : command == "apps" ? #"{"type":"apps","apps":[{"name":"Paint","path":"p.lnk"}]}"#
+                    : command == "ping" ? #"{"type":"pong"}"# : #"{"type":"error","ok":false}"#,
+                                      sealedBy: channel)
+            }
+        })
+        waitUntil("the apps are known") { !app.pickerApps.isEmpty }
+        spin(0.5)
+        let asked = (seen.get("asked") as? [String] ?? []).filter { ["windows", "apps"].contains($0) }
+        XCTAssertEqual(Array(asked.prefix(2)), ["windows", "apps"])
+        XCTAssertEqual(asked.filter { $0 == "apps" }.count, 1, "\(asked)")
+        XCTAssertEqual(app.pickerApps.map(\.name), ["Paint"])
+    }
+
     /// Away from home nobody answers by name, and an address it is paired at does.
     func testThePCIsFoundAtAnotherAddressItIsPairedAt() throws {
         try loseStream()
