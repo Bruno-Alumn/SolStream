@@ -450,6 +450,50 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(handed, true)
     }
 
+    /// Refused, the PC is awake, whatever Wake was pressed for: the wake ends,
+    /// and Connect takes none along. With something else known to be wrong the
+    /// PC is not said to be waking either, but the wake goes on.
+    func testNothingElseWrongIsCalledWaking() throws {
+        for (host, answer, says) in [
+            ("192.168.1.20", ConnectWindow.Reach.refused, "SolStream not running"),
+            ("192.168.1.20", .unknownName, "Name not found"),
+            ("100.101.102.103", .silent, "Not answering"),
+        ] {
+            WakeOnLAN.setTargets([.init(mac: "0A:1B:C2:00:FF:09", broadcast: "192.168.1.255")],
+                                 for: host, in: defaults)
+            let now = Answer()
+            let connect = ConnectWindow(onConnect: { _ in }, readTailscale: { .missing },
+                                        ask: { _ in now.value }, defaults: defaults)
+            let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === connect })
+            addTeardownBlock { connect.close() }
+            connect.interfaceBroadcasts = { [in_addr_t(inet_addr("192.168.1.255"))] }
+            connect.sendWake = { _ in true }
+            var handed: Bool?
+            connect.onStillWaking = { handed = $1 }
+            try pick(host, in: window)
+            waitUntil { !connect.wakeButton.isHidden }
+            connect.wakeButton.performClick(nil)
+            XCTAssertNotNil(connect.wakeCall)
+            now.value = answer
+            try pick(host, in: window)
+            waitUntil { self.shown(in: window).contains(says) }
+            XCTAssertTrue(shown(in: window).contains(says))
+            XCTAssertFalse(shown(in: window).contains("Waking"), says)
+            connect.connectButton.performClick(nil)
+            XCTAssertEqual(handed, answer == .refused ? nil : false, says)
+        }
+    }
+
+    /// What the PC gives every probe, asked for off the main thread.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held = ConnectWindow.Reach.silent
+        var value: ConnectWindow.Reach {
+            get { lock.lock(); defer { lock.unlock() }; return held }
+            set { lock.lock(); held = newValue; lock.unlock() }
+        }
+    }
+
     /// Closed -- Connect pressed, say -- the window takes no more answers:
     /// one already on its way is dropped, and the address is not
     /// remembered by it.

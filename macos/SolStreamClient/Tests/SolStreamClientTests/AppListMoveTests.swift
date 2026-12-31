@@ -105,7 +105,7 @@ final class AppListMoveTests: XCTestCase {
         app.showPicker(host: Self.new, reusing: agent)
         let list = try XCTUnwrap(app.picker)
         weak var wake: WakeCall?
-        app.goOnWaking({ let made = WakeCall([]) { _ in true }; wake = made; return made }(),
+        app.goOnWaking({ let made = WakeCall([], send: { _ in true }); wake = made; return made }(),
                        mayBeWaking: true)
         XCTAssertEqual(list.statusText, "Waking TEST-PC… This can take up to a minute.")
         XCTAssertEqual(app.launchWake?.isRunning, true)
@@ -117,6 +117,50 @@ final class AppListMoveTests: XCTestCase {
         waitUntil("the wake is let go of") { wake == nil }
         XCTAssertEqual(app.launchWake?.isRunning, false)
         XCTAssertFalse(list.statusText.contains("Waking"))
+    }
+
+    /// The minute is up: a PC that refused is awake, and what the list says of
+    /// that stays. One not heard from hasn't woken.
+    func testAfterAMinuteThePCHasNotWokenUnlessItRefused() throws {
+        let sent = Date().addingTimeInterval(-LaunchWake.wait)
+        let call = { WakeCall([], again: [], clock: { sent }, send: { _ in true }) }
+        // Nothing listens there, so it refuses.
+        pair(at: Self.new)
+        agent = AgentConnection(host: Self.new, port: 9, token: Self.token)
+        app.showPicker(host: Self.new, reusing: agent)
+        let refused = try XCTUnwrap(app.picker)
+        app.goOnWaking(call(), mayBeWaking: true)
+        agent.connect()
+        waitUntil("refused") { refused.failureShown == .connection }
+        let said = refused.statusText
+        XCTAssertFalse(said.contains("woken"))
+        spin(LaunchWake.retryEvery + 1)
+        XCTAssertEqual(refused.statusText, said)
+        agent.disconnect()
+
+        app = AppDelegate()
+        app.showList = { _, _ in }
+        agent = AgentConnection(host: Self.new, port: 9, token: Self.token)
+        app.showPicker(host: Self.new, reusing: agent)
+        let silent = try XCTUnwrap(app.picker)
+        app.goOnWaking(call(), mayBeWaking: true)
+        waitUntil("says so") { silent.statusText == LaunchWake.notWoken("TEST-PC") }
+    }
+
+    /// A launcher clicked while the first try is still out leaves the wake be.
+    func testALauncherTakesOverAWakeFromTheConnectWindow() throws {
+        pair(at: Self.new)
+        agent = AgentConnection(host: Self.new, port: 9, token: Self.token)
+        app.showPicker(host: Self.new, reusing: agent)
+        let list = try XCTUnwrap(app.picker)
+        app.goOnWaking(WakeCall([], send: { _ in true }), mayBeWaking: true)
+        let wake = app.launchWake
+        app.reach(Self.new, toOpen: AppLink(host: Self.new, name: "Excel", path: "x"),
+                  agent: agent, picker: list)
+        XCTAssertTrue(app.launchWake === wake)
+        XCTAssertEqual(wake?.isRunning, true)
+        XCTAssertEqual(list.statusText,
+                       "Waking TEST-PC to open Excel… This can take up to a minute.")
     }
 
     /// Away from home nobody answers by name, and an address it is paired at does.

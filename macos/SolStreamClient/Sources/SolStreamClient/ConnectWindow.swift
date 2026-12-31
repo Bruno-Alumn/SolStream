@@ -59,7 +59,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     private(set) var wakeCall: WakeCall?
     /// Handed that wake when Connect is pressed before the PC has answered:
     /// whoever connects now is the one waiting for it. And whether the PC may
-    /// be waking, or is on a network this Mac isn't.
+    /// be waking, or something else is known to keep it from answering.
     var onStillWaking: ((_ wake: WakeCall, _ mayBeWaking: Bool) -> Void)?
     /// Sends a wake; a test's own.
     var sendWake: ([WakeOnLAN.Target]) -> Bool = WakeOnLAN.wake
@@ -496,6 +496,13 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         state.isPaired = AgentConnection.hasStoredToken(
             for: state.address, named: state.name.map { HostBrowser.baseName(of: $0) ?? $0 })
 
+        // One that refused is as awake as one that answered: the wake is over.
+        if state.isReachable == true || state.isRefused {
+            wokeAt = nil
+            wakeFailed = false
+            wakeElsewhere = false
+        }
+
         var dotState: DS.Dot.State = .idle
         var parts: [HostDropdown.Detail] = []
         // The row's title is the discovered name when there is one, or the
@@ -515,7 +522,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             }
             dotState = .live
         // Red and "Not answering" looked as if pressing Wake had done nothing.
-        case .some(false) where isWaking && !state.isRefused && state.addressProblem == nil:
+        case .some(false) where isWaking:
             parts.append(.words("Waking…"))
             dotState = .working
         case .some(false):
@@ -533,12 +540,6 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         hostDropdown.isDiscovering = browser.isRunning
 
         wakeButton.isHidden = !(state.isReachable == false && !state.isRefused && canWake)
-        if state.isReachable == true {
-            wokeAt = nil
-            wakeFailed = false
-            wakeElsewhere = false
-        }
-
         switch (state.isReachable, state.needsPairing) {
         case (.some(true), true):
             // What the person will actually be asked for: the token on
@@ -571,8 +572,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         // it is given, and every other reason the hint might give -- the PC
         // asleep, SolStream not running -- sends somebody to the wrong
         // machine to look.
-        let tailscaleOff = StreamSettings.isRemote(host: state.address)
-            && state.isReachable != true && !tailscale.isConnected
+        let tailscaleOff = self.tailscaleOff
         if tailscaleOff {
             // A MagicDNS name is certainly Tailscale's. A 100.64/10 address
             // only probably is: phone hotspots' carrier NAT and other VPNs
@@ -582,9 +582,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             hintLabel.stringValue = certain ? ConnectHint.tailscaleOff : ConnectHint.maybeTailscale
         }
         hintLabel.textColor = DS.textMuted
-        showsLocalNetworkLink = Self.offersLocalNetworkSettings(
-            denied: localNetworkDenied, discovered: discovered.count,
-            address: state.address, reachable: state.isReachable)
+        showsLocalNetworkLink = keptOff
         // The whole of it on hover, should a long PC name still push a hint
         // past its two lines.
         hintLabel.toolTip = hintLabel.stringValue
@@ -959,6 +957,10 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         state.address = paired.connectTarget
         state.name = paired.name
         state.isReachable = nil
+        // Whatever Wake was pressed for was the other one.
+        wokeAt = nil
+        wakeFailed = false
+        wakeElsewhere = false
         state.latency = nil
         refresh()
         scheduleProbe()
@@ -1134,7 +1136,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         let wake = wakeCall, mayBeWaking = isWaking
         close()
         onConnect(host)
-        if let wake, mayBeWaking || wakeElsewhere { onStillWaking?(wake, mayBeWaking) }
+        if let wake { onStillWaking?(wake, mayBeWaking) }
     }
 
     /// Whether to offer the Local Network settings: the search is denied,
@@ -1202,9 +1204,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         // asleep.
         // First for a name only this network knows, which a Mac kept off it
         // cannot look up either.
-        let keptOff = Self.offersLocalNetworkSettings(
-            denied: localNetworkDenied, discovered: discovered.count,
-            address: state.address, reachable: state.isReachable)
+        let keptOff = self.keptOff
         let isLocalName = state.address.lowercased().hasSuffix(".local")
             || !state.address.contains(".")
         if state.addressProblem == .unknownName, !(keptOff && isLocalName) {
@@ -1219,9 +1219,23 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         return canWake ? ConnectHint.asleep : ConnectHint.notAnswering
     }
 
-    /// Wake was pressed for the PC shown, and it may still be waking.
+    /// macOS keeps SolStream off the network the PC is on.
+    private var keptOff: Bool {
+        Self.offersLocalNetworkSettings(denied: localNetworkDenied, discovered: discovered.count,
+                                        address: state.address, reachable: state.isReachable)
+    }
+
+    /// A Tailscale address, which nothing can answer at with Tailscale off.
+    private var tailscaleOff: Bool {
+        StreamSettings.isRemote(host: state.address)
+            && state.isReachable != true && !tailscale.isConnected
+    }
+
+    /// Wake was pressed for the PC shown, and that it is still waking is the
+    /// likeliest reason it doesn't answer: nothing else is known to be wrong.
     private var isWaking: Bool {
-        wokeAt.map { Date().timeIntervalSince($0) < Self.wakeWait } ?? false
+        guard let wokeAt, Date().timeIntervalSince(wokeAt) < Self.wakeWait else { return false }
+        return state.addressProblem == nil && !keptOff && !tailscaleOff
     }
 
     /// How long a PC is given to wake before the hint says it has not.

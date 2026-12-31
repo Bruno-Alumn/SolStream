@@ -145,12 +145,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A pairing-token sheet is up, and over which window; see `promptForToken`.
     private var tokenPromptOpen = false
     private weak var tokenPromptParent: NSWindow?
-    /// The PC being woken for `pendingOpen`; see `LaunchWake`. Kept once it
-    /// has given up, so one launcher click wakes the PC once.
+    /// The PC being woken, for `pendingOpen` or since Wake was pressed in the
+    /// Connect window; see `LaunchWake`. Kept once it has given up, so one
+    /// launcher click wakes the PC once.
     private(set) var launchWake: LaunchWake?
-    /// A wake pressed in the Connect window for a PC on a network this Mac
-    /// isn't on, as far as it knows: sent again until it answers, or the
-    /// picker goes. One that may be waking is `launchWake`'s.
+    /// A wake pressed in the Connect window for a PC that something else may
+    /// keep from answering, as being on another network: sent again until it
+    /// answers, or the picker goes. One that may be waking is `launchWake`'s.
     private(set) var handedWake: WakeCall?
     /// The search for a launcher's PC at another address; see `MovedPC`.
     private var movedPC: MovedPC?
@@ -706,26 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // One still looking is left to: what it is to do when it ends --
             // ask for a token, say what failed -- would go with it.
             lookAgain(for: agent)
-            // `isConnected` is a socket, not an answer: one stuck waiting
-            // on a sleeping PC counts, and that is the case here.
-            if !agent.isConnected || agent.lastFailureMightBeAsleep, let host = pickerHost {
-                // A picker that has been failing to reach the PC since before
-                // this click: a new request, so a new wake, and a new try.
-                launchWake?.stop()
-                launchWake = nil
-                if let movedPC, movedPC.isRunning {
-                    // Not woken before it is known not to be elsewhere, awake.
-                    picker.showWaiting("Connecting to \(pcLabel(host)) to open \(link.name)…")
-                    agent.retryUnanswered()
-                    movedPC.onNotFound = { [weak self, weak agent, weak picker] in
-                        guard let self, let picker, self.picker === picker,
-                              agent?.isSessionUp != true else { return }
-                        _ = self.wakeForLauncher(host: host, agent: agent, picker: picker)
-                    }
-                } else if !wakeForLauncher(host: host, agent: agent, picker: picker) {
-                    agent.retryUnanswered()
-                }
-            }
+            if let host = pickerHost { reach(host, toOpen: link, agent: agent, picker: picker) }
             // Listed again only over a live connection. One still connecting
             // or reconnecting fills the list when it greets, and asking now
             // would answer with two empty lists -- shown as a PC with
@@ -908,6 +890,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A launcher was clicked under a picker for its PC: when the PC has yet to
+    /// answer, it is tried again, and woken. Not private, for the tests.
+    func reach(_ host: String, toOpen link: AppLink, agent: AgentConnection, picker: AppPicker) {
+        if launchWake?.isRunning == true, !agent.lastFailureMightBeAsleep,
+           picker.failureShown == nil {
+            // Woken from the Connect window, and the first try is still
+            // out: the wake goes on, for this app now.
+            picker.showWaiting(LaunchWake.waking(pcLabel(host), app: link.name))
+            // `isConnected` is a socket, not an answer: one stuck waiting on a
+            // sleeping PC counts, and that is the case here.
+        } else if !agent.isConnected || agent.lastFailureMightBeAsleep {
+            // A picker that has been failing to reach the PC since before
+            // this click: a new request, so a new wake, and a new try.
+            launchWake?.stop()
+            launchWake = nil
+            if let movedPC, movedPC.isRunning {
+                // Not woken before it is known not to be elsewhere, awake.
+                picker.showWaiting("Connecting to \(pcLabel(host)) to open \(link.name)…")
+                agent.retryUnanswered()
+                movedPC.onNotFound = { [weak self, weak agent, weak picker] in
+                    guard let self, let picker, self.picker === picker,
+                          agent?.isSessionUp != true else { return }
+                    _ = self.wakeForLauncher(host: host, agent: agent, picker: picker)
+                }
+            } else if !wakeForLauncher(host: host, agent: agent, picker: picker) {
+                agent.retryUnanswered()
+            }
+        }
+    }
+
     /// `lookForMovedPC` with a further try over `agent`, unless it is still
     /// looking or the PC has answered.
     private func lookAgain(for agent: AgentConnection?) {
@@ -981,7 +993,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launchWake = LaunchWake(call, retry: { [weak self, weak agent] in
             agent?.retryUnanswered()
             self?.lookAgain(for: agent)
-        }, notWoken: { [weak picker] in
+        }, notWoken: { [weak picker, weak agent] in
+            // Refused, say: it woke, and what is wrong is on show already.
+            if picker?.failureShown != nil, agent?.lastFailureMightBeAsleep != true { return }
             Log.error("[app] \(host) did not answer within a minute of the wake; "
                       + "trying every half minute")
             // Away from its network that has been said already, and "hasn't
