@@ -7461,10 +7461,20 @@ void TestReleaseDoubts() {
     }
     reaches = true;
 
-    // Refused, and so owed elsewhere: only what was sent is in doubt.
+    // Refused, of a key that never went down: nothing is in doubt.
     CHECK(doubts.Sending(&release, 1));
     doubts.Sent(&release, 1, 0, kNo, kNo);
     CHECK(!doubts.Any());
+    // Refused of one that did, as the session ends over a Windows prompt.
+    sent(press, kYes, kYes);
+    CHECK(doubts.Sending(&release, 1));
+    doubts.Sent(&release, 1, 0, kYes, kYes);
+    CHECK(doubts.Any());
+    down = {VK_LCONTROL};
+    drops = false;
+    sends = 0;
+    CHECK(look() == 1 && sends == 1 && down.empty() && !doubts.Any());
+    down = {VK_LCONTROL};
     // A key pressed and let go of over and over is one doubt, and one that
     // ends pressed is none.
     const INPUT chord[] = {press, release, press, release};
@@ -7566,6 +7576,110 @@ void TestReleaseDoubts() {
     CHECK(!doubts.Any());
     sent(release, kNo, kNo);
     comes_up();
+}
+
+/// Keys pressed and let go of at random, over windows that drop them, over a
+/// lock screen that refuses them, with sessions that end anywhere between. What
+/// the Mac let go of comes up once input reaches the PC, with no Mac there to
+/// send any more; what it holds stays down.
+void TestReleaseDoubtsAtRandom() {
+    using media::ReleaseDoubts;
+    enum Mode { kReaches, kAdmin, kLocked };
+    static constexpr WORD kScans[] = {0x1D, 0x2A, 0x1E};  // Ctrl, Shift, A
+    unsigned seed = 20261231;
+    const auto roll = [&seed](unsigned below) {
+        seed = seed * 1103515245u + 12345u;
+        return (seed >> 16) % below;
+    };
+    const auto input_of = [](int key, bool up) {
+        INPUT input{};
+        input.type = INPUT_KEYBOARD;
+        input.ki.wScan = kScans[key];
+        input.ki.dwFlags = KEYEVENTF_SCANCODE | (up ? KEYEVENTF_KEYUP : 0);
+        return input;
+    };
+    const auto key_of = [&](int vk) {
+        for (int key = 0; key < 3; ++key) {
+            bool up = false;
+            if (media::VirtualKeyOf(input_of(key, false), &up) == vk) { return key; }
+        }
+        return -1;
+    };
+    int stuck = 0;
+    int taken = 0;
+    for (int run = 0; run < 20000; ++run) {
+        ReleaseDoubts doubts;
+        Mode mode = kReaches;
+        bool down[3] = {};     // what Windows has
+        bool held[3] = {};     // InputInjector's keysDown_, and owedKeys_
+        bool owed[3] = {};
+        bool arrived[3] = {};  // held at the Mac, by a press sure to have arrived
+        const auto send = [&](int key, bool up) {
+            const INPUT input = input_of(key, up);
+            doubts.Sending(&input, 1);
+            const Mode before = mode;
+            // Now and then the window in front changes just then.
+            if (mode != kLocked && roll(10) == 0) { mode = mode == kAdmin ? kReaches : kAdmin; }
+            const UINT sent = before == kLocked ? 0 : 1;
+            const bool sure = before == mode;
+            if (sent && (sure ? mode == kReaches : roll(2) == 0)) { down[key] = !up; }
+            // The lock screen has no window in front to ask about.
+            const auto reach = [](Mode m) { return m == kAdmin ? Reach::kNo : Reach::kYes; };
+            doubts.Sent(&input, 1, sent, reach(before), reach(mode));
+            arrived[key] = !up && sent && sure && mode == kReaches;
+            return sent == 1;
+        };
+        const auto retry_owed = [&] {
+            for (int key = 0; key < 3; ++key) {
+                if (owed[key] && (!held[key] || send(key, true))) { held[key] = owed[key] = false; }
+            }
+        };
+        const auto look = [&] {
+            if (mode != kReaches) { return; }
+            doubts.Look([&](int vk) { const int key = key_of(vk); return key >= 0 && down[key]; },
+                        [&](const INPUT& input) {
+                            bool up = false;
+                            down[key_of(media::VirtualKeyOf(input, &up))] = false;
+                        },
+                        [] { return true; });
+        };
+        const int steps = 4 + (int) roll(20);
+        for (int step = 0; step < steps; ++step) {
+            const int key = (int) roll(3);
+            switch (roll(5)) {
+                case 0:
+                case 1: {
+                    retry_owed();
+                    const bool up = roll(2) == 0;
+                    if (send(key, up)) {
+                        held[key] = !up;
+                        owed[key] = false;
+                    } else if (up) {
+                        owed[key] = true;
+                    }
+                    break;
+                }
+                case 2:
+                    mode = (Mode) roll(3);
+                    break;
+                default:
+                    look();
+                    break;
+            }
+            for (int i = 0; i < 3; ++i) { taken += arrived[i] && !down[i]; }
+        }
+        // The Mac goes: ReleaseAll. Then the PC is reachable again.
+        for (int key = 0; key < 3; ++key) {
+            if (held[key]) { held[key] = !send(key, true); }
+        }
+        mode = kReaches;
+        look();
+        look();
+        for (const bool left : down) { stuck += left; }
+        CHECK(!doubts.Any());
+    }
+    CHECK(stuck == 0);
+    CHECK(taken == 0);
 }
 
 /// A window that takes the keyboard is said once it has kept it, taken back at
@@ -8041,6 +8155,7 @@ int wmain(int argc, wchar_t** argv) {
     TestLeftDown();
     TestClipboardLook();
     TestReleaseDoubts();
+    TestReleaseDoubtsAtRandom();
     TestResampler();
     TestAudioTree();
     TestDownmix();

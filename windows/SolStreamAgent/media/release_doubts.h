@@ -7,7 +7,10 @@
 // until somebody pressed them again. Nor can the host see it there and then:
 // GetAsyncKeyState says up for every key while such a window is in front.
 //
-// So what was let go of with such a window in front is looked at once input
+// A lock screen or a Windows prompt refuses the release outright. The Mac's next
+// input tries it again, but the session may have been the last for days.
+//
+// So what was let go of with either in front is looked at once input
 // reaches the PC again, and let go of again if it is down after all. Nothing
 // else is: a key that is down then is held by a hand at the PC. Nor is one whose
 // every press was over such a window too, which never went down.
@@ -118,8 +121,9 @@ public:
                 if (!refused && !dropped && !key->went_down) { Doubt(*key, inputs[i]); }
             } else if (up) {
                 key->pressed_again = false;
-                // Refused, it is owed elsewhere.
-                if (!refused && key->went_down) { Doubt(*key, inputs[i]); }
+                // Refused as well: InputInjector owes it, but to the next input
+                // of a Mac, and with the Mac gone Ctrl stayed down at the PC.
+                if (key->went_down) { Doubt(*key, inputs[i]); }
             } else if (refused) {
                 key->pressed_again = key->was_pressed_again;
             } else if (!dropped) {

@@ -732,8 +732,7 @@ void InputInjector::ReleaseAll() {
     // injector outlives the session, so Stop() and the next session's first
     // input retry it (RetryOwedReleases). Cleared regardless, nothing ever
     // tried again, and Ctrl and Shift stayed down at the PC's own keyboard.
-    // Until a Mac connects again it is still down: nothing retries between
-    // sessions.
+    // With no Mac to send any, the watcher does: see release_doubts.h.
     int held = 0;
     int owed = 0;
     for (int i = 0; i < keysDownCount_; ++i) {
