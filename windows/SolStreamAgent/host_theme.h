@@ -185,7 +185,7 @@ inline Palette LightPalette() {
     p.accentTintInk = Hex(0x0A2E91);
 
     p.live = Hex(0x16A34A);
-    p.danger = Hex(0xDC2626);
+    p.danger = Hex(0xD02020);
 
     p.dark = false;
     return p;

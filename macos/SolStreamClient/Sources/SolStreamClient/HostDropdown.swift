@@ -22,13 +22,22 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
         case words(String)
         case data(String)
 
+        /// One line, cut in its middle when it is too long: the address comes
+        /// first and the state last, and the state is what must stay. The cut
+        /// is the text's own, since an attributed string ignores the label's
+        /// and wraps.
         static func line(_ parts: [Detail], colour: NSColor) -> NSAttributedString {
-            DS.detail(parts.map {
+            let line = NSMutableAttributedString(attributedString: DS.detail(parts.map {
                 switch $0 {
                 case .words(let text): return (text, isData: false)
                 case .data(let text): return (text, isData: true)
                 }
-            }, colour: colour)
+            }, colour: colour))
+            let oneLine = NSMutableParagraphStyle()
+            oneLine.lineBreakMode = .byTruncatingMiddle
+            line.addAttribute(.paragraphStyle, value: oneLine,
+                              range: NSRange(location: 0, length: line.length))
+            return line
         }
     }
 
@@ -119,7 +128,7 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
         titleLabel.font = DS.body
         titleLabel.textColor = DS.text
         titleLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.lineBreakMode = .byTruncatingMiddle
         chevron.image = NSImage(systemSymbolName: "chevron.up.chevron.down",
                                 accessibilityDescription: nil)
         chevron.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
@@ -777,7 +786,7 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
             titleLabel.font = item.name == nil ? DS.mono : DS.body
             titleLabel.textColor = DS.text
             titleLabel.lineBreakMode = .byTruncatingTail
-            detailLabel.lineBreakMode = .byTruncatingTail
+            detailLabel.lineBreakMode = .byTruncatingMiddle
             bar.isHidden = true
 
             for child in [bar, dot, titleLabel, detailLabel] as [NSView] {
@@ -835,7 +844,8 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
             let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
             stroke = (isChecked && contrast) ? DS.accent : nil
             detailLabel.attributedStringValue = Detail.line(
-                detail, colour: isChecked ? DS.accentTintInk : DS.textMuted)
+                detail, colour: isChecked ? DS.accentTintInk
+                    : (isHighlighted ? DS.textSecondary : DS.textMuted))
             // Selected to VoiceOver is where the arrows are; the PC already
             // chosen is said as the row's value.
             setAccessibilitySelected(isHighlighted)
@@ -867,8 +877,7 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
         override func isAccessibilityElement() -> Bool { true }
         override func accessibilityRole() -> NSAccessibility.Role? { .button }
         override func accessibilityLabel() -> String? {
-            let more = detailLabel.stringValue
-            return more.isEmpty ? titleLabel.stringValue : titleLabel.stringValue + ", " + more
+            HostDropdown.spokenValue(title: titleLabel.stringValue, detail: detail)
         }
         override func accessibilityPerformPress() -> Bool {
             onClick?()

@@ -23,7 +23,7 @@ Every token is a role, with a dark and a light value. Drawing code never knows w
 | `edge` | `#3A3E48` | `#CFCBC2` | hovered borders, floating panels |
 | `text` | `#F2F2F4` | `#17181B` | primary text |
 | `textSecondary` | `#A9ADB8` | `#4A4E57` | supporting text |
-| `textMuted` | `#7C818D` | `#6A6F79` | labels, captions |
+| `textMuted` | `#7C818D` | `#6A6F79` | labels, captions, on `ground` and `surface` |
 | `textFaint` | `#5A5F6B` | `#9A9EA6` | placeholders, disabled |
 | `accent` | `#2A64F5` | `#1652F0` | primary button fill, live mark, focus ring, caret |
 | `accentHover` | `#336BF7` | `#2E66F5` | primary button hover |
@@ -33,9 +33,9 @@ Every token is a role, with a dark and a light value. Drawing code never knows w
 | `accentTint` | `#132242` | `#E4ECFF` | selected row, text selection, primary-tag ground |
 | `accentTintInk` | `#A8C8FF` | `#0A2E91` | text on `accentTint` |
 | `live` | `#4ADE80` | `#16A34A` | live / connected dot |
-| `danger` | `#FF6B6B` | `#DC2626` | failed dot, destructive text |
+| `danger` | `#FF6B6B` | `#D02020` | failed dot, destructive text |
 
-Contrast: `text` on `ground` and `surface` is ≥ 14:1 in both themes; `textSecondary` ≥ 7:1; `textMuted` ≥ 4.5:1; `onAccent` on `accent` ≥ 4.5:1 (5.0 dark, 6.0 light); `accentInk` on `ground` ≥ 4.5:1 (10.0 dark, 6.9 light). `textFaint` is for placeholders and disabled labels only, never for anything that must be read.
+Contrast: `text` on `ground` and `surface` is ≥ 14:1 in both themes; `textSecondary` ≥ 7:1; `textMuted` ≥ 4.5:1 on those two, and never on `raised` or `accentTint`, where it falls short (`textSecondary` and `accentTintInk` go there); `danger` ≥ 4.5:1 on all of them; `onAccent` on `accent` ≥ 4.5:1 (5.0 dark, 6.0 light); `accentInk` on `ground` ≥ 4.5:1 (10.0 dark, 6.9 light). `textFaint` is for placeholders and disabled labels only, never for anything that must be read.
 
 ## Type
 
@@ -74,7 +74,7 @@ Spacing scale: 4, 8, 12, 16, 20, 24, 32, 48. Window content inset: 24.
 - **Field** — `surface` fill, 1px `hairline` border; focused, the border becomes a 2px `accent` ring. Caret `accent`, selection `accentTint` / `text`.
 - **Row** — transparent at rest; hover `raised`; selected `accentTint` with `accentTintInk` subtitle and a 3px `accent` bar on the leading edge.
 - **Card** — `surface` fill, 1px `hairline` border, radius 12, inset 16.
-- **Chip** — `raised` fill, `textMuted` caption text, radius 6.
+- **Chip** — `raised` fill, `textSecondary` caption text, radius 6.
 - **Status dot** — 8px: `live` connected, `accent` (pulsing) working or waiting, `danger` failed, `textFaint` idle. Reduce Motion stops the pulse.
 - **Hairline** — 1px `hairline`, never a box.
 

@@ -68,7 +68,8 @@ public enum DS {
     public static let text = dynamic(dark: hex(0xF2F2F4), light: hex(0x17181B))
     /// Supporting text: the sentence under a title, a row's second line.
     public static let textSecondary = dynamic(dark: hex(0xA9ADB8), light: hex(0x4A4E57))
-    /// Labels and captions.
+    /// Labels and captions on `ground` and `surface`. On `raised` it is too
+    /// faint to read: `textSecondary` there.
     public static let textMuted = dynamic(dark: hex(0x7C818D), light: hex(0x6A6F79))
     /// Placeholders and disabled labels ONLY — never anything that must be read.
     public static let textFaint = dynamic(dark: hex(0x5A5F6B), light: hex(0x9A9EA6))
@@ -93,7 +94,7 @@ public enum DS {
     /// Live / connected. A dot, never a fill.
     public static let live = dynamic(dark: hex(0x4ADE80), light: hex(0x16A34A))
     /// Failed. A dot, or the words of a destructive action.
-    public static let danger = dynamic(dark: hex(0xFF6B6B), light: hex(0xDC2626))
+    public static let danger = dynamic(dark: hex(0xFF6B6B), light: hex(0xD02020))
 
     /// A dynamic colour pinned to one appearance, for the few surfaces that
     /// hold the dark theme whatever the system says (the card over video).
@@ -499,14 +500,14 @@ public enum DS {
         }
     }
 
-    /// A small tag: `raised`, caption text in `textMuted`, radius 6, 20 high.
+    /// A small tag: `raised`, caption text in `textSecondary`, radius 6, 20 high.
     /// Padded properly — a background drawn tight around the glyphs reads as a
     /// rendering mistake rather than a tag.
     public final class Chip: Box {
         public let label: NSTextField
 
         public init(_ text: String) {
-            label = DS.label(text, font: DS.caption, colour: DS.textMuted)
+            label = DS.label(text, font: DS.caption, colour: DS.textSecondary)
             super.init(fill: DS.raised, radius: Metric.chipRadius)
             label.translatesAutoresizingMaskIntoConstraints = false
             addSubview(label)

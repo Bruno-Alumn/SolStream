@@ -1171,6 +1171,8 @@ private final class PickerCell: NSTableCellView {
         secondLine = NSStackView(views: [dotView, subtitleLabel])
         super.init(frame: .zero)
         identifier = Self.reuseIdentifier
+        // Windows titles end with the app's name: the middle goes first.
+        titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -1236,8 +1238,10 @@ private final class PickerCell: NSTableCellView {
         self.hovered = hovered
         quitButton.isHidden = onQuit == nil || !(selected || hovered)
         quitButton.onSelectedRow = selected
-        subtitleLabel.textColor = selected ? DS.accentTintInk : DS.textMuted
-        actionLabel.textColor = selected ? DS.accentTintInk : DS.textMuted
+        // `textMuted` is too faint on the hovered row's ground.
+        let ink = selected ? DS.accentTintInk : (hovered ? DS.textSecondary : DS.textMuted)
+        subtitleLabel.textColor = ink
+        actionLabel.textColor = ink
         actionLabel.stringValue = selected ? "Open  ↩" : (hovered ? "Open" : "")
     }
 }

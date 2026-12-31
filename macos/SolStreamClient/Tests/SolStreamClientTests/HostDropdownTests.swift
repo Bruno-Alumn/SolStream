@@ -58,6 +58,27 @@ final class HostDropdownTests: XCTestCase {
                          charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
     }
 
+    /// A long address ran the closed control's second line on to a third that
+    /// was cut off, state and all. It stays one line, and what is shortened is
+    /// the address.
+    func testALongAddressKeepsItsStateOnOneLine() throws {
+        let (dropdown, window) = makeDropdown()
+        let parts: [HostDropdown.Detail] = [.data("living-room-gaming.tail1a2b3c4d.ts.net"),
+                                            .words("Not paired"), .data("<1 ms")]
+        dropdown.setSelection(address: "living-room-gaming.tail1a2b3c4d.ts.net",
+                              name: "LIVING-ROOM", detail: parts, dotState: .live)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let label = try XCTUnwrap(dropdown.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue.contains("Not paired") })
+        let oneLine = NSTextField(labelWithAttributedString: HostDropdown.Detail.line(
+            [.data("a"), .words("b")], colour: DS.textMuted))
+        XCTAssertLessThanOrEqual(label.frame.height, oneLine.fittingSize.height + 1)
+        let style = label.attributedStringValue.attribute(.paragraphStyle, at: 0,
+                                                          effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(style?.lineBreakMode, .byTruncatingMiddle)
+        XCTAssertLessThanOrEqual(label.frame.maxX, dropdown.bounds.maxX)
+    }
+
     /// A second click on the control closes its list. The list's own watch on
     /// clicks closed it first, and the click then opened it again.
     func testASecondClickClosesTheList() throws {
