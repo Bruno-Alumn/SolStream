@@ -457,6 +457,7 @@ final class ConnectWindowTests: XCTestCase {
         for (host, answer, says) in [
             ("192.168.1.20", ConnectWindow.Reach.refused, "SolStream not running"),
             ("192.168.1.20", .unknownName, "Name not found"),
+            ("192.168.1.20", .ipv6Only, "IPv6 only"),
             ("100.101.102.103", .silent, "Not answering"),
         ] {
             WakeOnLAN.setTargets([.init(mac: "0A:1B:C2:00:FF:09", broadcast: "192.168.1.255")],
@@ -482,6 +483,27 @@ final class ConnectWindowTests: XCTestCase {
             connect.connectButton.performClick(nil)
             XCTAssertEqual(handed, answer == .refused ? nil : false, says)
         }
+    }
+
+    /// The PC shown gives way to another that was found: the wake was the
+    /// first one's, and ends with it.
+    func testAnotherPCFoundIsNotTheOneWaking() throws {
+        defaults.set("192.168.1.20", forKey: "SolStream.lastHost")
+        WakeOnLAN.setTargets([.init(mac: "0A:1B:C2:00:FF:09", broadcast: "192.168.1.255")],
+                             for: "192.168.1.20", in: defaults)
+        let world = World(tailscale: .missing, answering: [])
+        let (connect, window) = try makeWindow(world)
+        connect.interfaceBroadcasts = { [in_addr_t(inet_addr("192.168.1.255"))] }
+        connect.sendWake = { _ in true }
+        connect.probeForTesting()
+        waitUntil(5) { !connect.wakeButton.isHidden }
+        connect.wakeButton.performClick(nil)
+        XCTAssertTrue(shown(in: window).contains("Waking…"))
+        connect.found([DiscoveredHost(name: "BETA", address: "192.168.1.21")])
+        XCTAssertTrue(shown(in: window).contains("BETA"))
+        XCTAssertNil(connect.wakeCall)
+        waitUntil { self.shown(in: window).contains("Not answering") }
+        XCTAssertFalse(shown(in: window).contains("Waking"))
     }
 
     /// What the PC gives every probe, asked for off the main thread.

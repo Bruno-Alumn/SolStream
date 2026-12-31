@@ -1257,7 +1257,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         // The window rechecks a silent PC every few seconds already; this
         // only brings the hint round when the wait is up -- on the window
         // still up, not one Connect has put away.
-        let woke = wokeAt
+        guard let woke = wokeAt else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.wakeWait + 0.5) { [weak self] in
             guard let self, self.window.isVisible, self.wokeAt == woke else { return }
             self.refresh()

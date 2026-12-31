@@ -64,21 +64,56 @@ final class AppListAnswersTests: XCTestCase {
     func testASlowPCIsNotAnEmptyOne() throws {
         let read = DispatchSemaphore(value: 0)
         defer { read.signal() }
-        let asked = expectation(description: "asked for its apps")
-        // Asked again when the news of the connection comes after the list is
-        // up. That took the whole test run down, and would wait here for good.
-        asked.assertForOverFulfill = false
+        let lock = NSLock()
+        var asked: [String] = []
         let list = try list { command in
-            if command == "apps" { asked.fulfill(); read.wait(); read.signal(); return Self.apps }
+            lock.withLock { asked.append(command) }
+            if command == "apps" { read.wait(); read.signal(); return Self.apps }
             return command == "windows" ? Self.windows : Self.refused
         }
-        wait(for: [asked], timeout: 20)
+        waitUntil("asked for its apps") { lock.withLock { asked.contains("apps") } }
+        // Windows come and go meanwhile, and the connection's news comes: all
+        // that is asked once more, for the windows alone.
+        for _ in 0..<5 { agent.onWindowsChanged?() }
+        agent.onDisplays?([])
         XCTAssertTrue(words(in: list).contains("Asking the PC what it can run…"))
         XCTAssertEqual(spinners(in: list), 1)
         read.signal()
         waitUntil("both are listed") { self.rows(in: list) == 2 }
         XCTAssertEqual(list.statusText, "1 window open · 1 app")
         XCTAssertEqual(spinners(in: list), 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(lock.withLock { asked }.filter { ["windows", "apps"].contains($0) }, ["windows", "apps", "windows"])
+    }
+
+    /// The same over a stream, and what was open last is what is listed.
+    func testAddAppAsksASlowPCOnce() throws {
+        let read = DispatchSemaphore(value: 0)
+        defer { read.signal() }
+        let lock = NSLock()
+        var asked: [String]?
+        _ = try list { command in
+            if command == "apps" {
+                if lock.withLock({ asked?.append(command) }) != nil { read.wait(); read.signal() }
+                return Self.apps
+            }
+            guard command == "windows" else { return Self.refused }
+            let first = lock.withLock { asked?.append(command); return asked?.count == 1 }
+            return first ? Self.windows : #"{"type":"windows","windows":[]}"#
+        }
+        waitUntil("the first list is there") { app.picker.map { rows(in: $0) > 0 } == true }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        lock.withLock { asked = [] }
+        app.showAddPicker(host: "::1", agent: agent)
+        let list = try XCTUnwrap(app.addPicker)
+        waitUntil("asked for its apps") { lock.withLock { asked?.contains("apps") } == true }
+        for _ in 0..<5 { agent.onWindowsChanged?() }
+        app.refillAddPicker?()
+        read.signal()
+        waitUntil("the app alone is listed") { list.statusText == "1 app" }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(lock.withLock { asked }, ["windows", "apps", "windows"])
+        XCTAssertEqual(rows(in: list), 1)
     }
 
     /// What is open is listed without the apps, and said to be without them;
