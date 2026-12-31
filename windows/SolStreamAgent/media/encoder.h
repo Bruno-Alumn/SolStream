@@ -25,6 +25,7 @@
 #include <windows.h>
 #include <d3d11.h>
 
+#include "encoder_order.h"
 #include "video_codec.h"
 
 #include <cstdint>
@@ -53,13 +54,13 @@ public:
     /// `device` must be the same D3D11 device the capture textures live on.
     ///
     /// Every encoder this PC has for the codec is tried until one opens, the
-    /// ones on `device`'s adapter first; see encoder_order.h. `softwareToo`
-    /// false leaves the software one out while there is hardware to try.
+    /// ones on `device`'s adapter first; see encoder_order.h, and
+    /// EncoderChoice there for `choice`.
     ///
     /// HEVC opens a hardware encoder or nothing: Windows has no software HEVC
     /// encoder to fall back to, unlike H.264's. See `HardwareSupports`.
     bool Open(ID3D11Device* device, UINT width, UINT height, UINT fps, UINT bitrateBps,
-              VideoCodec codec = VideoCodec::H264, bool softwareToo = true);
+              VideoCodec codec = VideoCodec::H264, EncoderChoice choice = EncoderChoice::Any);
     void Close();
 
     /// Whether this PC has a hardware encoder for `codec`. Asks the registry,

@@ -2482,8 +2482,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// - Parameter link: the app it is opened for; see `AppWindow.link`.
     @discardableResult
     func addAppWindow(target: RemoteWindow, tile: CGRect, link: AppLink? = nil,
-                              whenPlaced: Bool = false, quietly: Bool = false,
-                              beside: Bool = false) -> AppWindow? {
+                      whenPlaced: Bool = false, quietly: Bool = false,
+                      beside: Bool = false) -> AppWindow? {
         guard let session, let agent, let host = streamHost, let display = streamDisplay else {
             Log.error("[app] no stream to open \"\(target.title)\" on")
             return nil

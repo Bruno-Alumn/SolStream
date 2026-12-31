@@ -64,6 +64,7 @@
 #include "window_fit.h"
 #include "media/audio_reopen.h"
 #include "media/hardware_return.h"
+#include "media/pass_plan.h"
 #include "media/conversion_failures.h"
 #include "media/audio_source.h"
 #include "media/audio_downmix.h"
@@ -7976,7 +7977,6 @@ void TestFullScreen() {
     CHECK(!WaitingForMac(waiting, 3100));
 }
 
-/// Which encoder is tried first, and what is left when it will not open.
 /// Back to the hardware encoder once it has been away; see HardwareReturn.
 void TestHardwareReturn() {
     using media::HardwareReturn;
@@ -8003,6 +8003,92 @@ void TestHardwareReturn() {
     CHECK(way.Look(true, 10000));
 }
 
+/// What a session does as its passes end; see PassPlan.
+void TestPassPlan() {
+    using media::EncoderChoice;
+    using media::PassPlan;
+    using Step = PassPlan::Step;
+    const auto lost = [](double encodedMs, bool software) {
+        PassPlan::PassEnd end;
+        end.lost = encodedMs >= 0;
+        end.encodedMs = encodedMs;
+        end.software = software;
+        return end;
+    };
+    const auto returning = [&](double encodedMs) {
+        PassPlan::PassEnd end = lost(encodedMs, true);
+        end.lost = false;
+        end.returning = true;
+        return end;
+    };
+    // A driver reset: hardware is waited for twice, then anything will do.
+    const auto afterReset = [&](PassPlan& plan) {
+        CHECK(plan.Next(lost(30000, false)) == Step::Rebuild);
+        CHECK(plan.Choice() == EncoderChoice::WaitForHardware);
+        CHECK(plan.Next(lost(-1, false)) == Step::Rebuild);
+        CHECK(plan.Choice() == EncoderChoice::WaitForHardware);
+        CHECK(plan.Next(lost(-1, false)) == Step::Rebuild);
+        CHECK(plan.Choice() == EncoderChoice::Any && plan.Rebuilds() == 3);
+    };
+    {
+        PassPlan plan;
+        CHECK(plan.Choice() == EncoderChoice::Any);
+        afterReset(plan);
+        CHECK(plan.Next(lost(-1, false)) == Step::GiveUp);
+    }
+    {
+        // On software ten seconds later, hardware is tried, opens and fails:
+        // back to software, not the end of a stream that was running.
+        PassPlan plan;
+        afterReset(plan);
+        CHECK(plan.Next(returning(10000)) == Step::Again);
+        CHECK(plan.Choice() == EncoderChoice::Any);
+        CHECK(plan.Next(lost(3000, false)) == Step::BackToSoftware);
+        CHECK(plan.Choice() == EncoderChoice::SoftwareOnly);
+        // Tried again a minute later, it never opens at all; the same.
+        CHECK(plan.Next(returning(60000)) == Step::Again);
+        CHECK(plan.Choice() == EncoderChoice::Any);
+        CHECK(plan.Next(lost(-1, true)) == Step::BackToSoftware);
+        // The Mac asks for another window: still not hardware.
+        PassPlan::PassEnd end = lost(5000, true);
+        end.lost = false;
+        end.retarget = true;
+        CHECK(plan.Next(end) == Step::Again);
+        CHECK(plan.Choice() == EncoderChoice::SoftwareOnly);
+        // Software lost in its turn is counted, from the start.
+        CHECK(plan.Next(lost(5000, true)) == Step::Rebuild);
+        CHECK(plan.Rebuilds() == 1 && plan.Choice() == EncoderChoice::SoftwareOnly);
+        CHECK(plan.Next(lost(-1, true)) == Step::Rebuild);
+        CHECK(plan.Next(lost(-1, true)) == Step::Rebuild);
+        CHECK(plan.Next(lost(-1, true)) == Step::GiveUp);
+    }
+    {
+        // Hardware that holds for a minute is ordinary again.
+        PassPlan plan;
+        CHECK(plan.Next(returning(10000)) == Step::Again);
+        CHECK(plan.Next(lost(60000, false)) == Step::Rebuild);
+        CHECK(plan.Choice() == EncoderChoice::WaitForHardware && plan.Rebuilds() == 1);
+    }
+    {
+        // The display's capture closing says nothing of the encoder.
+        PassPlan plan;
+        CHECK(plan.Next(returning(10000)) == Step::Again);
+        PassPlan::PassEnd end = lost(2000, false);
+        end.display = true;
+        CHECK(plan.Next(end) == Step::Rebuild);
+        CHECK(plan.Choice() == EncoderChoice::WaitForHardware);
+    }
+    {
+        // The source closing ends it, and so does a first pass that never opens.
+        PassPlan plan;
+        PassPlan::PassEnd closed = lost(5000, false);
+        closed.lost = false;
+        CHECK(plan.Next(closed) == Step::End);
+        CHECK(PassPlan().Next(lost(-1, false)) == Step::End);
+    }
+}
+
+/// Which encoder is tried first, and what is left when it will not open.
 void TestEncoderOrder() {
     using media::EncoderCandidate;
     using media::EncoderOrder;
@@ -8037,8 +8123,12 @@ void TestEncoderOrder() {
 
     // A rebuild that waits for the hardware leaves software out -- unless
     // software is all there is.
-    CHECK((EncoderOrder({{true, true, nvidia}, software}, nvidia, false) == Order{0}));
-    CHECK((EncoderOrder({software, software}, nvidia, false) == Order{0, 1}));
+    CHECK((EncoderOrder({{true, true, nvidia}, software}, nvidia, media::EncoderChoice::WaitForHardware)
+           == Order{0}));
+    CHECK((EncoderOrder({software, software}, nvidia, media::EncoderChoice::WaitForHardware)
+           == Order{0, 1}));
+    CHECK((EncoderOrder({{true, true, nvidia}, software}, nvidia,
+                        media::EncoderChoice::SoftwareOnly) == Order{1}));
     CHECK(EncoderOrder({}, nvidia).empty());
 
     CHECK(EncoderVendor(L"VEN_10DE") == nvidia);
@@ -8300,6 +8390,7 @@ int wmain(int argc, wchar_t** argv) {
     TestSilentClient();
     TestLostModifiers();
     TestHardwareReturn();
+    TestPassPlan();
     TestEncoderOrder();
     TestMediaFoundationTrouble();
     TestFeedLedger();

@@ -684,7 +684,7 @@ void RemoveShortcutFile(const std::wstring& path) {
 
 void WriteShortcuts(const std::wstring& destination, const InstallOptions& options) {
     const std::wstring exe = InstalledExe(destination);
-    const std::wstring description = L"Stream one Windows application to your Mac";
+    const std::wstring description = L"Stream this PC's apps to your Mac";
 
     // COM has to be up for IShellLink, and this process may not have initialised
     // it: the install runs on its own in an elevated relaunch with no message

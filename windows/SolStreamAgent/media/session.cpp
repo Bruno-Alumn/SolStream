@@ -16,6 +16,7 @@
 #include "log.h"
 #include "media_foundation.h"
 #include "overflow_gate.h"
+#include "pass_plan.h"
 #include "receive_errors.h"
 #include "video_payload.h"
 #include "video_resend.h"
@@ -338,12 +339,8 @@ struct MediaSession::Impl {
     /// still there under its name: rebuilt the same way, and said as what it
     /// was. Set with `deviceLost`. Capture thread only.
     bool displayClosed = false;
-    /// This pass rebuilds after a loss and is not the last try, so an H.264
-    /// hardware encoder that is there but will not open is waited for rather
-    /// than swapped for the software one: after a driver reset it opens a
-    /// second or two later, and the session would keep the software one to its
-    /// end. Capture thread only.
-    bool waitForHardware = false;
+    /// Which encoders this pass may open; see PassPlan. Capture thread only.
+    EncoderChoice encoderChoice = EncoderChoice::Any;
     /// The pass ended to try the hardware encoder again; see HardwareReturn.
     /// Capture thread only.
     bool returningToHardware = false;
@@ -615,18 +612,13 @@ void MediaSession::Impl::CaptureLoop() {
     // builds a new capture and a new encoder on a new device. A few times, a
     // second apart -- a driver that keeps failing ends the session instead of
     // spinning on it.
-    int recoveries = 0;
-    bool recovering = false;
+    PassPlan plan;
     // What the last rebuild was for, kept across a pass that failed to open --
-    // which resets the flags -- so the give-up line names it.
+    // which resets the flags -- so the lines below name it.
     bool lastCauseEncoder = false;
     bool lastCauseDisplay = false;
     while (running.load()) {
-        // Until the last try: see `waitForHardware`. Not when the picture that
-        // was lost came from the software encoder: this PC's hardware one would
-        // not open to begin with, and waiting for it cost two failed rebuilds,
-        // over three seconds, each time. It is still tried first.
-        waitForHardware = recovering && recoveries < 3 && !softwareEncoder.load();
+        encoderChoice = plan.Choice();
         retargetWanted.store(false);
         deviceLost = false;
         encoderFailed = false;
@@ -634,54 +626,43 @@ void MediaSession::Impl::CaptureLoop() {
         returningToHardware = false;
         encodingSince = 0;
         RunCapture();
-        // A minute of pictures since the last rebuild starts the count again,
-        // so three resets far apart in a long session are three recoveries.
-        if (encodingSince != 0 && MillisBetween(encodingSince, Now()) >= 60000.0) {
-            recoveries = 0;
-        }
-        // A rebuild fails while the driver is still coming back -- no adapter
-        // yet, or only the basic display adapter -- and that is the same loss,
-        // not a reason to end the session.
-        const bool rebuildFailed = recovering && encodingSince == 0;
-        recovering = false;
-        // This pass's cause first, so the line below names the last one.
+        if (!running.load()) { break; }
         if (deviceLost || encoderFailed) {
             lastCauseEncoder = encoderFailed;
             lastCauseDisplay = displayClosed;
         }
-        if ((deviceLost || rebuildFailed) && running.load() && !retargetWanted.load()
-            && recoveries >= 3) {
+        PassPlan::PassEnd end;
+        end.lost = deviceLost;
+        end.display = displayClosed;
+        end.retarget = retargetWanted.load();
+        end.returning = returningToHardware;
+        end.encodedMs = encodingSince != 0 ? MillisBetween(encodingSince, Now()) : -1;
+        end.software = softwareEncoder.load();
+        const PassPlan::Step step = plan.Next(end);
+        if (step == PassPlan::Step::Again) { continue; }
+        if (step == PassPlan::Step::End) { break; }
+        if (step == PassPlan::Step::GiveUp) {
             // Said, not left as the session simply ending.
             Log("[media] giving up after 3 rebuilds in a minute (the last: %s); "
                 "ending the session",
                 lastCauseEncoder ? "the encoder failing"
                     : lastCauseDisplay ? "the display's capture closing"
                                        : "the graphics device being lost");
+            break;
         }
-        if ((deviceLost || rebuildFailed) && running.load() && !retargetWanted.load()
-            && recoveries < 3) {
-            recovering = true;
-            ++recoveries;
-            Log(encoderFailed || (rebuildFailed && lastCauseEncoder)
+        if (step == PassPlan::Step::BackToSoftware) {
+            Log("[media] the hardware encoder did not hold; going back to software");
+        } else {
+            Log(lastCauseEncoder
                     ? "[media] rebuilding the encoder after it failed (%d of 3)"
-                    : displayClosed || (rebuildFailed && lastCauseDisplay)
+                    : lastCauseDisplay
                         ? "[media] reopening the capture after the display's closed "
                           "(%d of 3)"
                         : "[media] reopening the capture after losing the graphics "
                           "device (%d of 3)",
-                recoveries);
-            Sleep(1000);
-            continue;
+                plan.Rebuilds());
         }
-        if (returningToHardware && running.load() && !retargetWanted.load()) {
-            // Not a loss, so not counted as one; but a pass that then does not
-            // open is one to rebuild after.
-            recovering = true;
-            continue;
-        }
-        if (!retargetWanted.load()) {
-            break;
-        }
+        Sleep(1000);
     }
     running.store(false);
     // Whatever happened, Start is not left waiting for its bounded timeout. The
@@ -794,7 +775,7 @@ void MediaSession::Impl::RunCapture() {
     }
     bool encoding = encoder->Open(capture->Device(), encodeWidth, encodeHeight,
                                   active.fps, active.bitrate, passCodec,
-                                  !waitForHardware);
+                                  encoderChoice);
     if (!encoding && passCodec == VideoCodec::Hevc) {
         // The registry said there was a hardware HEVC encoder and it would
         // not open at this size or rate. H.264 instead, if the Mac has not yet
@@ -813,7 +794,7 @@ void MediaSession::Impl::RunCapture() {
             passCodec = VideoCodec::H264;
             encoding = encoder->Open(capture->Device(), encodeWidth, encodeHeight,
                                      active.fps, active.bitrate, passCodec,
-                                     !waitForHardware);
+                                     encoderChoice);
         }
     }
     if (!encoding) {
@@ -926,6 +907,7 @@ void MediaSession::Impl::RunCapture() {
     // still screen -- every Submit refused until its leases are given up --
     // took nothing, and was rebuilt for it, three times, ending the session.
     int fedSincePicture = 0;
+    long long newFrameAt = Now();
     while (running.load() && !retargetWanted.load() && capture->Running()) {
         if (MillisBetween(deviceCheckedAt, Now()) >= 1000.0) {
             deviceCheckedAt = Now();
@@ -943,7 +925,12 @@ void MediaSession::Impl::RunCapture() {
                 encoderFailed = true;
                 break;
             }
-            if (g_hardwareReturn.Look(encoder->Software(), MillisBetween(encodingSince, Now()))) {
+            // Only while pictures are coming: a new capture of a source that
+            // gives none -- a locked PC, say -- never opens, and this one can
+            // go on sending its last.
+            if ((!encoder->Software() || MillisBetween(newFrameAt, Now()) < 1000.0)
+                && g_hardwareReturn.Look(encoder->Software(),
+                                         MillisBetween(encodingSince, Now()))) {
                 Log("[media] trying the hardware encoder again");
                 returningToHardware = true;
                 break;
@@ -1011,6 +998,7 @@ void MediaSession::Impl::RunCapture() {
             WaitOnTimer(frameTimer, until);
             continue;
         }
+        if (current.isNew) { newFrameAt = Now(); }
         lastSerial = current.serial;
         lastEncodedAt = Now();
         // Never more than a slot behind, so a long still spell does not leave

@@ -1142,7 +1142,7 @@ Screen Describe(const HostStatus& status) {
         screen.headline = L"Streaming didn't start.";
         screen.subtitle = L"SolStream couldn't start streaming on this PC.";
         screen.what = status.streaming_detail.empty()
-                          ? L"The streaming host stopped."
+                          ? L"SolStream stopped streaming."
                           : status.streaming_detail;
         // Said by the agent, which knows which of its reasons this is. This
         // line used to say SolStream restarted a crashed host, which was true

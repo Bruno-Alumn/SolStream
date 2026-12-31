@@ -5442,11 +5442,12 @@ void SettleMinimised() {
                                                screen.rcMonitor);
             WINDOWPLACEMENT now{};
             now.length = sizeof(now);
+            // Put away again meanwhile, it is not to be brought back up, and
+            // is looked at again when it next is.
+            const bool away = IsIconic(window) || !IsWindowVisible(window);
             // Maximised, its size does not show, and asking would flash it.
-            if (as_given && !IsZoomed(window) && GetWindowPlacement(window, &now)
-                && solstream::Rescaled(owed[i].placement.rcNormalPosition, now.rcNormalPosition)
-                // Put away again meanwhile, it is not to be brought back up.
-                && !IsIconic(window) && IsWindowVisible(window)) {
+            if (!away && as_given && !IsZoomed(window) && GetWindowPlacement(window, &now)
+                && solstream::Rescaled(owed[i].placement.rcNormalPosition, now.rcNormalPosition)) {
                 WINDOWPLACEMENT placement = owed[i].placement;
                 placement.showCmd = SW_SHOWNOACTIVATE;
                 solstream::RestorePlacement(
@@ -5465,6 +5466,9 @@ void SettleMinimised() {
                                                   g_restoring_windows.end(), id),
                                       g_restoring_windows.end());
             LeaveCriticalSection(&g_lock_cs);
+            if (away) {
+                continue;
+            }
         }
         owed.erase(owed.begin() + i);
     }

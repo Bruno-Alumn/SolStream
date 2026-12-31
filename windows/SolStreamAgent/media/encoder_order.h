@@ -21,6 +21,17 @@
 
 namespace solstream::media {
 
+/// Which of a PC's encoders may be opened.
+enum class EncoderChoice {
+    Any,
+    /// Software is left out while there is hardware to try: for a rebuild after
+    /// a driver reset, where hardware that will not open is usually hardware
+    /// that is not back yet.
+    WaitForHardware,
+    /// Hardware opened and failed when it was gone back to; see PassPlan.
+    SoftwareOnly,
+};
+
 struct EncoderCandidate {
     bool hardware = false;
     /// Windows listed it when asked for the encoders of the capture's adapter.
@@ -58,12 +69,10 @@ inline unsigned EncoderVendor(const std::wstring& attribute) {
 /// order given. `adapterVendor` is the vendor id of the capture's adapter, 0
 /// when unknown.
 ///
-/// `softwareToo` false leaves software out while there is hardware to try. It
-/// is for a rebuild after a driver reset, where hardware that will not open is
-/// usually hardware that is not back yet: falling to software then would keep
-/// the rest of the session there.
+/// `choice` can leave some of them out; see EncoderChoice.
 inline std::vector<size_t> EncoderOrder(const std::vector<EncoderCandidate>& candidates,
-                                        unsigned adapterVendor, bool softwareToo = true) {
+                                        unsigned adapterVendor,
+                                        EncoderChoice choice = EncoderChoice::Any) {
     bool anyHardware = false, anyListed = false;
     for (const EncoderCandidate& c : candidates) {
         anyHardware = anyHardware || c.hardware;
@@ -81,7 +90,10 @@ inline std::vector<size_t> EncoderOrder(const std::vector<EncoderCandidate>& can
     };
     std::vector<size_t> order;
     for (size_t i = 0; i < candidates.size(); ++i) {
-        if (candidates[i].hardware || softwareToo || !anyHardware) { order.push_back(i); }
+        const bool wanted = candidates[i].hardware
+            ? choice != EncoderChoice::SoftwareOnly
+            : choice != EncoderChoice::WaitForHardware || !anyHardware;
+        if (wanted) { order.push_back(i); }
     }
     std::stable_sort(order.begin(), order.end(),
                      [&](size_t a, size_t b) { return rank(a) < rank(b); });

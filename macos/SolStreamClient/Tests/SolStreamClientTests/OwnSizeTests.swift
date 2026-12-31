@@ -567,7 +567,7 @@ final class OpeningCardTests: XCTestCase {
         RunLoop.main.run(until: Date() + 0.2)
         XCTAssertTrue(view.isShowingBusyStatus)
 
-        // This PC never answers, which holds the picture back two seconds.
+        // No PC is there to answer, which settles it too.
         window.placeAndLock()
         let end = Date() + 10
         while view.isShowingBusyStatus, Date() < end { RunLoop.main.run(until: Date() + 0.02) }

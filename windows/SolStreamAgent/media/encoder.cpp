@@ -1127,7 +1127,7 @@ bool Encoder::HardwareSupports(VideoCodec codec) {
 }
 
 bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
-                   UINT bitrateBps, VideoCodec codec, bool softwareToo) {
+                   UINT bitrateBps, VideoCodec codec, EncoderChoice choice) {
     Impl& s = *impl_;
     Close();
     impl_->failed.store(false);
@@ -1238,15 +1238,16 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
     }
 
     bool opened = false;
-    for (size_t i : EncoderOrder(candidates, adapter.VendorId, softwareToo)) {
+    for (size_t i : EncoderOrder(candidates, adapter.VendorId, choice)) {
         const bool hardware = candidates[i].hardware;
         std::string name = ToUtf8(StringOf(encoders[i], MFT_FRIENDLY_NAME_Attribute));
         if (name.empty()) { name = "an unnamed encoder"; }
         if (!hardware) {
             Log("[media] %s; falling back to software, which will not keep up at a "
                 "high resolution",
-                hardwareCount == 0 ? "no hardware H.264 encoder"
-                                   : "no hardware H.264 encoder would open");
+                choice == EncoderChoice::SoftwareOnly ? "the hardware encoder failed again"
+                    : hardwareCount == 0 ? "no hardware H.264 encoder"
+                                         : "no hardware H.264 encoder would open");
         }
         opened = s.OpenTransform(encoders[i], hardware);
         if (opened) {
