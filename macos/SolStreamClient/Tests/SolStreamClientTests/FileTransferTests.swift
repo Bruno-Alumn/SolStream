@@ -323,15 +323,20 @@ final class FileTransferTests: XCTestCase {
     /// Made and then not to be written to: the empty file goes at once, also
     /// when the offer is handed on before the main queue hears of it.
     func testAPartFileThatCannotBeOpenedIsNotLeft() throws {
+        // Nobody may write to a file once it is made in there, its owner
+        // included.
+        let chmod = Process()
+        chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        chmod.arguments = ["+a", "everyone deny write,append,file_inherit,only_inherit", received.path]
+        try chmod.run()
+        chmod.waitUntilExit()
+        XCTAssertEqual(chmod.terminationStatus, 0)
         for handedOn in [false, true] {
             let receiver = FileReceiver(agent: AgentConnection(host: "192.0.2.5"))
             var reports: [String] = []
             receiver.onReport = { reports.append($0) }
-            // Nobody may write to a file made now, its owner included.
-            let mask = umask(0o777)
             receiver.receive(.init(id: Self.number, name: "a.txt", size: 1))
             FileReceiver.disk.sync {}
-            umask(mask)
             if handedOn {
                 receiver.replaced(by: FileReceiver(agent: AgentConnection(host: "192.0.2.9")))
             }

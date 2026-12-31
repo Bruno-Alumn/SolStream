@@ -577,6 +577,8 @@ final class ClipboardBridge {
         settleTimer?.invalidate()
         settleTimer = nil
         syncAgain = false
+        // Not said yet, it is asked again when sync is turned back on.
+        forgetFilesToTell()
     }
 
     /// Sync now rather than at the next tick: one of the stream's windows has
@@ -656,6 +658,8 @@ final class ClipboardBridge {
         // Local change wins when both moved: what was just copied on this
         // machine is the more recent intent.
         let changeCount = pasteboard.changeCount
+        if filesToTell.map({ $0.changeCount != changeCount }) == true { forgetFilesToTell() }
+        sayFilesCopied()
         if streamHasKeyboard, filesNoteAtBaseline == changeCount, changeCount == lastLocalChangeCount {
             filesNoteAtBaseline = nil
             tellFilesCopied(changeCount)
@@ -1165,6 +1169,12 @@ final class ClipboardBridge {
         held = nil
         looksBeforeSending = nil
         lastLocalChangeCount = pasteboard.changeCount
+        // Files dropped since have a note of their own, which this one was not
+        // to go over.
+        if let files = filesToTell {
+            toldFiles = files.changeCount
+            forgetFilesToTell()
+        }
         // A write of the Mac's copy that fails after this must not send it
         // over what was just put on the PC's clipboard.
         retriedChangeCount = pasteboard.changeCount
@@ -1215,21 +1225,64 @@ final class ClipboardBridge {
     static let foldersCopiedNote =
         "Copied folders don't paste on the PC. Compress one, then drag the .zip onto this window."
 
-    /// The note for the copy on `pasteboard`: the folders' only when every
-    /// item is known to be one.
-    static func filesCopiedNote(on pasteboard: NSPasteboard) -> String {
-        let urls = pasteboard.readObjects(forClasses: [NSURL.self],
-                                          options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        let allFolders = !urls.isEmpty && urls.allSatisfy {
-            (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-        }
-        return allFolders ? foldersCopiedNote : filesCopiedNote
+    /// Whether one of them is a folder. Replaced in the tests.
+    var isFolder: (URL) -> Bool = {
+        (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
     }
+    /// How long that is waited for. Not known by then, they are called files,
+    /// as they are when only some are folders. Replaced in the tests.
+    var folderPatience: TimeInterval = 0.5
+    /// Where it is asked: off the main thread, as this comes when the stream
+    /// takes the keyboard, and a disk that was asleep, or a server that had
+    /// gone, held up the picture and the first keys with it. One at a time,
+    /// for every bridge: a server that has gone holds one thread, not one for
+    /// each stream opened meanwhile.
+    private static let folders = DispatchQueue(label: "com.solstream.copied-files",
+                                               qos: .userInitiated)
+    /// The copy of files still to be said, its note once that is known, and
+    /// what ends the asking.
+    private var filesToTell: (changeCount: Int, note: String?,
+                              asking: AgentConnection.UploadCancellation)?
 
     private func tellFilesCopied(_ changeCount: Int) {
-        guard toldFiles != changeCount else { return }
-        toldFiles = changeCount
-        onFilesCopied?(Self.filesCopiedNote(on: pasteboard))
+        guard toldFiles != changeCount, filesToTell?.changeCount != changeCount else { return }
+        forgetFilesToTell()
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+                                          options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let asking = AgentConnection.UploadCancellation()
+        filesToTell = (changeCount, nil, asking)
+        // The first answer ends the asking; a second finds it ended.
+        let answered: (String) -> Void = { [weak self] note in
+            guard !asking.isCancelled else { return }
+            asking.cancel()
+            self?.filesToTell?.note = note
+            self?.sayFilesCopied()
+        }
+        Self.folders.async { [isFolder] in
+            let allFolders = !urls.isEmpty && urls.allSatisfy { !asking.isCancelled && isFolder($0) }
+            DispatchQueue.main.async {
+                answered(allFolders ? Self.foldersCopiedNote : Self.filesCopiedNote)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + folderPatience) {
+            answered(Self.filesCopiedNote)
+        }
+    }
+
+    /// Said, and counted as said, only with a stream window there to say it
+    /// in: left before the note was known, the stream says it once it has the
+    /// keyboard again.
+    private func sayFilesCopied() {
+        guard let files = filesToTell, let note = files.note, isRunning,
+              files.changeCount == pasteboard.changeCount, mayPush() else { return }
+        filesToTell = nil
+        toldFiles = files.changeCount
+        onFilesCopied?(note)
+    }
+
+    private func forgetFilesToTell() {
+        filesToTell?.asking.cancel()
+        filesToTell = nil
     }
 
     /// Text too long to carry whole was cut to fit, with the note to show:

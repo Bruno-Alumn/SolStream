@@ -2116,7 +2116,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let name: String
         let url: URL
         let size: Int64
-        let isElsewhere: Bool
+        var isElsewhere: Bool
 
         /// Nil for anything but a file. Through aliases and links, to what
         /// they point at, but under the name that was dropped: an alias of a
@@ -2152,7 +2152,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // because its server had gone.
         DispatchQueue.global(qos: .userInitiated).async {
             var files: [DroppedFile] = []
-            for url in urls where !isStopped() {
+            for url in urls {
+                guard !isStopped() else { break }
                 if let file = look(url) { files.append(file) }
             }
             DispatchQueue.main.async { tell(files) }
@@ -2227,6 +2228,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
                     }
                     // From the start again once the connection is back: the PC
                     // let go of the part it had when it went.
+                    // What was lost had been read: it is on this Mac now.
+                    elsewhere.remove(index)
                     self.say(Self.waitingToSendText(name))
                     TransferHold.shared.set(false, for: "sending")
                     self.waitForConnection(cancellation) { [weak self] back in

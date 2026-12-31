@@ -947,6 +947,7 @@ final class ClipboardBridgeTests: XCTestCase {
         streamHasKeyboard = true
         bridge.syncNow()
         bridge.syncNow()
+        waitUntil("said") { told > 0 }
         XCTAssertEqual(told, 1)
         // The PC's clipboard was asked for meanwhile; its answers free the
         // next tick, and say nothing new.
@@ -961,6 +962,7 @@ final class ClipboardBridgeTests: XCTestCase {
         copyFiles()
         bridge.syncNow()
         answerThePC()
+        waitUntil("the other is said") { told > 1 }
         XCTAssertEqual(told, 2, "another copy of files is another note")
         XCTAssertEqual(fake.writes, [])
         XCTAssertEqual(fake.imageWrites, [])
@@ -980,6 +982,7 @@ final class ClipboardBridgeTests: XCTestCase {
         bridge = makeBridge(settleTime: 0)
         var notes: [String] = []
         bridge.onFilesCopied = { notes.append($0) }
+        bridge.folderPatience = 3600
         bridge.start(resuming: false)
         bridge.syncNow()
         XCTAssertEqual(notes, [], "said before the stream had the keyboard")
@@ -990,9 +993,94 @@ final class ClipboardBridgeTests: XCTestCase {
             settle()
         }
         bridge.syncNow()
+        waitUntil("said") { !notes.isEmpty }
         // A folder alone is said as one: a drop refuses it unzipped.
         XCTAssertEqual(notes, [ClipboardBridge.foldersCopiedNote])
         XCTAssertEqual(fake.writes, [])
+    }
+
+    /// Whether they are folders is for their disk to say, and it may be asleep:
+    /// not waited for on the main thread, nor for long, and said once, with a
+    /// stream there to say it in.
+    func testADiskThatWaitsHoldsUpNoNoteAndNoStream() {
+        enum Meanwhile: CaseIterable { case nothing, copied, dropped, stopped, left, turnedOffAndOn }
+        for meanwhile in Meanwhile.allCases {
+            bridge.stop()
+            fake = FakeHost()
+            bridge = makeBridge(settleTime: 0)
+            var notes: [String] = []
+            bridge.onFilesCopied = { notes.append($0) }
+            let disk = DispatchSemaphore(value: 0)
+            let asks = expectation(description: "asks"), asked = expectation(description: "asked")
+            asks.assertForOverFulfill = false
+            asked.assertForOverFulfill = false
+            bridge.isFolder = { url in
+                asks.fulfill()
+                XCTAssertFalse(Thread.isMainThread)
+                XCTAssertEqual(url.lastPathComponent, "report")
+                _ = disk.wait(timeout: .now() + 10)
+                disk.signal()
+                asked.fulfill()
+                return true
+            }
+            bridge.folderPatience = meanwhile == .nothing ? 0.2 : 3600
+            streamHasKeyboard = true
+            bridge.start(resuming: false)
+            pasteboard.clearContents()
+            pasteboard.writeObjects([URL(fileURLWithPath: "/Volumes/Gone/report") as NSURL])
+            func sync() {
+                bridge.syncNow()
+                for _ in 0..<5 where !fake.pendingReads.isEmpty {
+                    fake.answerRead(sequence: 1, unchanged: true)
+                    settle()
+                }
+            }
+            func answer() {
+                disk.signal()
+                wait(for: [asked], timeout: 10)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            }
+            sync()
+            wait(for: [asks], timeout: 10)
+            switch meanwhile {
+            case .nothing:
+                waitUntil("said without it") { !notes.isEmpty }
+                answer(); sync()
+                XCTAssertEqual(notes, [ClipboardBridge.filesCopiedNote])
+            case .copied:
+                pasteboard.clearContents()
+                pasteboard.setString("words", forType: .string)
+                answer(); sync()
+                XCTAssertEqual(notes, [])
+            case .dropped:
+                bridge.adopt(remoteSequence: 9)
+                answer(); sync()
+                XCTAssertEqual(notes, [])
+            case .stopped:
+                bridge.stop()
+                answer()
+                XCTAssertEqual(notes, [])
+            case .left:
+                streamHasKeyboard = false
+                answer(); sync()
+                XCTAssertEqual(notes, [], "said with nowhere to say it")
+                streamHasKeyboard = true
+                sync(); sync()
+                XCTAssertEqual(notes, [ClipboardBridge.foldersCopiedNote])
+            case .turnedOffAndOn:
+                bridge.stop()
+                streamHasKeyboard = false
+                bridge.start(resuming: true)
+                answer(); sync()
+                XCTAssertEqual(notes, [])
+                streamHasKeyboard = true
+                sync()
+                waitUntil("said after all") { !notes.isEmpty }
+                sync()
+                XCTAssertEqual(notes, [ClipboardBridge.foldersCopiedNote])
+            }
+            disk.signal()
+        }
     }
 
     /// Copy a link, then open the stream or Switch App: a new bridge is built,

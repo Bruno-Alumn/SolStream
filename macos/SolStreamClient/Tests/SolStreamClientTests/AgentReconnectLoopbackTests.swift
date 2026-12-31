@@ -1384,6 +1384,57 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertFalse(TransferHold.shared.isHeld)
     }
 
+    /// A file kept in iCloud is downloaded to be sent, and sent again over a
+    /// new connection it is not said to be downloaded again.
+    @MainActor
+    func testAFileDownloadedOnceIsNotSaidToBeAgain() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("drop-\(UUID().uuidString).txt")
+        try Data("one".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let look = AppWindow.lookAtFile
+        defer { AppWindow.lookAtFile = look }
+        AppWindow.lookAtFile = {
+            var found = look($0)
+            found?.isElsewhere = true
+            return found
+        }
+        // The PC takes the file once the note was seen.
+        let seen = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { index, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 5)) {
+                switch request["cmd"] as? String {
+                case "upload":
+                    if index == 0 { return connection.close() }
+                    _ = seen.wait(timeout: .now() + 5)
+                    connection.send(#"{"type":"upload","ok":true,"done":true,"path":"a.txt"}"#)
+                case "clipboardFiles": connection.send(#"{"type":"clipboardFiles","ok":true,"seq":7}"#)
+                default: connection.send(#"{"type":"pong"}"#)
+                }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+        let window = AppWindow.unshown(agent: agent)
+        XCTAssertTrue(window.filesDropped([file]))
+        var notes: [String] = []
+        let name = file.lastPathComponent
+        let end = Date().addingTimeInterval(20)
+        while AppWindow.isSendingFiles, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            if let note = window.shownNote, note != notes.last { notes.append(note) }
+            if notes.last == AppWindow.sendingText(1, name: name, percent: 0) { seen.signal() }
+        }
+        let lost = try XCTUnwrap(notes.firstIndex(of: AppWindow.waitingToSendText(name)), "\(notes)")
+        XCTAssertFalse(notes[lost...].contains(AppWindow.downloadingText(name)), "\(notes)")
+        XCTAssertTrue(notes[lost...].contains(AppWindow.sendingText(1, name: name, percent: 0)), "\(notes)")
+        XCTAssertEqual(notes.last, AppWindow.sentText(received: 1, onClipboard: true))
+    }
+
     /// Stopped while the connection is away: over, and nothing sent later.
     @MainActor
     func testADropWaitingForTheConnectionCanBeStopped() throws {
