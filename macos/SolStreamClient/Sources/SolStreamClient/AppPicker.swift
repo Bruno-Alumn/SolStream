@@ -512,11 +512,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var failureIsConnection = false
 
     /// It is `listFailed`'s, and goes when a list comes.
-    private var failureIsList = false
+    /// The card does not call the PC empty meanwhile.
+    private var failureIsList = false { didSet { if failureIsList != oldValue { refreshEmpty() } } }
 
-    enum Failure { case connection, open }
+    enum Failure { case connection, open, list }
     var failureShown: Failure? {
-        showsFailure ? (failureIsConnection ? .connection : .open) : nil
+        showsFailure ? (failureIsList ? .list : failureIsConnection ? .connection : .open) : nil
     }
 
     /// Something said over the counts at once, not at the next refresh of
@@ -543,8 +544,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     /// The PC answered without a list, or without all of it: an empty one read
-    /// as a PC with nothing on it. Not over an open's progress or failure. It
-    /// gives way to the connection's news as the connection's own failure does.
+    /// as a PC with nothing on it. Not over an open's progress or failure. The
+    /// connection's news takes its place.
     func listFailed(_ message: String) {
         guard !isBusy, !showsFailure else { return }
         showFailure(message, isConnection: true)
@@ -708,7 +709,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private func refreshEmpty() {
         let typed = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         let empty = isAsking ? "Asking the PC what it can run…"
-            : Self.emptyText(query: typed, hasPresented: hasPresented)
+            : failureIsList ? nil : Self.emptyText(query: typed, hasPresented: hasPresented)
         emptyLabel.stringValue = empty ?? ""
         emptyLabel.isHidden = !rows.isEmpty || empty == nil
         // Read out by VoiceOver on reaching the list, which is otherwise

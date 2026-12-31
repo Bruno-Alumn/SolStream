@@ -253,6 +253,7 @@ final class AddAppTests: XCTestCase {
         for reconnecting in [true, false] {
             XCTAssertTrue(AppDelegate.maySayOffline(failure: nil, reconnecting: reconnecting))
             XCTAssertFalse(AppDelegate.maySayOffline(failure: .open, reconnecting: reconnecting))
+            XCTAssertTrue(AppDelegate.maySayOffline(failure: .list, reconnecting: reconnecting))
         }
         XCTAssertFalse(AppDelegate.maySayOffline(failure: .connection, reconnecting: true))
         XCTAssertTrue(AppDelegate.maySayOffline(failure: .connection, reconnecting: false))

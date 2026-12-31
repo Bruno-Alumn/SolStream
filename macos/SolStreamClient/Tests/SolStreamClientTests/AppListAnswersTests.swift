@@ -101,10 +101,7 @@ final class AppListAnswersTests: XCTestCase {
                 XCTAssertNotNil(list.failureShown)
             }
             lock.withLock { sends = true }
-            agent.onDisplays?([])
-            if adding {
-                list = try XCTUnwrap(app.picker)
-            }
+            if adding { app.refillAddPicker?() } else { agent.onDisplays?([]) }
             waitUntil("the apps are listed") { self.rows(in: list) == 2 }
             XCTAssertNil(list.failureShown)
             XCTAssertEqual(list.statusText, "1 window open · 1 app")
@@ -133,6 +130,62 @@ final class AppListAnswersTests: XCTestCase {
         XCTAssertTrue(list.statusText.contains("didn't send its list"), list.statusText)
         XCTAssertFalse(words(in: list).contains { $0.contains("no open windows") })
         XCTAssertEqual(spinners(in: list), 0)
+    }
+
+    /// The only window open is the one being streamed, or there is none, and
+    /// the apps are refused: said, and the card does not call the PC empty.
+    func testNoAppsAndNoWindowsIsNotAnEmptyPC() throws {
+        let none = #"{"type":"windows","windows":[]}"#
+        let main = try list { $0 == "windows" ? none : Self.refused }
+        app.showAddPicker(host: "::1", agent: agent)
+        for list in [main, try XCTUnwrap(app.addPicker)] {
+            waitUntil("it is said") { list.failureShown == .list }
+            XCTAssertTrue(list.statusText.contains("didn't send its list of apps"), list.statusText)
+            XCTAssertFalse(words(in: list).contains { $0.contains("no open windows") })
+        }
+    }
+
+    /// The last window open closes: its row goes, apps or no apps.
+    func testAClosedWindowLeavesAListWithoutApps() throws {
+        let lock = NSLock()
+        var open = true
+        let list = try list {
+            guard $0 == "windows" else { return Self.refused }
+            return lock.withLock { open } ? Self.windows : #"{"type":"windows","windows":[]}"#
+        }
+        waitUntil("listed") { self.rows(in: list) == 1 }
+        lock.withLock { open = false }
+        agent.onWindowsChanged?()
+        waitUntil("the row is gone") { self.rows(in: list) == 0 }
+    }
+
+    /// A window opening before the first answer sends a second request for the
+    /// windows ahead of the one for the apps.
+    func testAddAppSaysNoAppsCameWhenARefreshWentAhead() throws {
+        _ = try list { $0 == "windows" ? Self.windows : Self.refused }
+        app.showAddPicker(host: "::1", agent: agent)
+        agent.onWindowsChanged?()
+        let list = try XCTUnwrap(app.addPicker)
+        waitUntil("it is said") { list.failureShown == .list }
+        XCTAssertEqual(rows(in: list), 1)
+    }
+
+    /// An app waiting to open does not wait on for a list that did not come.
+    func testAWaitingLauncherIsToldNoListCame() throws {
+        let lock = NSLock()
+        var answers = true
+        let list = try list { command in
+            guard lock.withLock({ answers }) else { return Self.refused }
+            return command == "windows" ? Self.windows : command == "apps" ? Self.apps : Self.refused
+        }
+        waitUntil("listed") { self.rows(in: list) == 2 }
+        lock.withLock { answers = false }
+        list.showWaiting("Connecting to open Paint…")
+        app.pendingOpen = AppLink(host: "::1", name: "Paint", path: #"C:\Paint.lnk"#)
+        agent.onDisplays?([])
+        waitUntil("it is said") { list.failureShown == .list }
+        XCTAssertEqual(spinners(in: list), 0)
+        app.pendingOpen = nil
     }
 
     /// And one with nothing on it still says so.

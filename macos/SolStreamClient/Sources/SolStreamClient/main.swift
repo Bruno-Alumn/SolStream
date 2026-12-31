@@ -1348,10 +1348,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             }
                             return
                         }
-                        guard let windows, !windows.isEmpty || cachedApps != nil else {
-                            Log.error("[app] \(host) gave no list of its windows or apps")
-                            // Over a list from before, nothing: that one stands.
-                            if shownWindows == nil {
+                        guard let windows else {
+                            Log.error("[app] \(host) gave no list of its windows")
+                            // Over a list from before, nothing: that one
+                            // stands. But an app waiting to open would wait on.
+                            if shownWindows == nil || self.pendingOpen != nil {
                                 picker?.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
                                                    + "and apps. Choose Back, then connect again.")
                             }
@@ -3809,7 +3810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Asks the PC for its lists again, while Add App's picker is up.
-    private var refillAddPicker: (() -> Void)?
+    private(set) var refillAddPicker: (() -> Void)?
 
     /// Not `showPicker`, which takes the connection over for a picker a
     /// stream starts from: its callbacks would replace the stream's, and
@@ -3881,7 +3882,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 return
                             }
                             shownWindows = self.addable(windows)
-                        } else if apps?.isEmpty != false {
+                        } else if apps?.isEmpty != false, !(appsMissing && self.addPickerApps.isEmpty) {
                             return
                         }
                         // With no list on screen yet its own windows will do;
@@ -3941,6 +3942,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func maySayOffline(failure: AppPicker.Failure?, reconnecting: Bool) -> Bool {
         switch failure {
         case nil: return true
+        case .list: return true
         case .connection: return !reconnecting
         case .open: return false
         }
