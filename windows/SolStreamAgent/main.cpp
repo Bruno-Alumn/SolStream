@@ -2340,11 +2340,14 @@ struct FrameOwed {
 };
 std::vector<FrameOwed> g_frames_owed;
 /// Windows let go of minimised, and the place each was given; see
-/// SettleMinimised. Guarded by g_lock_cs.
+/// SettleMinimised. Not written down either: a host stopped before then leaves
+/// the window the size it comes up. Guarded by g_lock_cs.
 struct PlaceOwed {
     HWND window = nullptr;
     DWORD pid = 0;
     WINDOWPLACEMENT placement{};
+    /// The scaling of the monitor it belongs on, as it was then.
+    UINT dpi = 0;
 };
 std::vector<PlaceOwed> g_places_owed;
 /// Serialises writing down what is owed; see RecordOwedWindows.
@@ -4727,7 +4730,7 @@ bool WatchOwnSize(int i, HWND window, uint64_t generation, const RECT& now) {
     POINT smallest = ask ? ClientSizeLimits(window).minimum : POINT{0, 0};
     // In real pixels, as the sizes are, should Windows be scaling it.
     const UINT own_dpi = ask ? GetDpiForWindow(window) : 0;
-    if (own_dpi != 0 && dpi > own_dpi) {
+    if (own_dpi != 0 && dpi != 0 && dpi != own_dpi) {
         smallest = {MulDiv(smallest.x, dpi, own_dpi), MulDiv(smallest.y, dpi, own_dpi)};
     }
     EnterCriticalSection(&g_lock_cs);
@@ -4840,14 +4843,14 @@ DWORD WINAPI WatcherProc(LPVOID) {
             }
             const bool zoomed = IsZoomed(window) != FALSE;
             const RECT now = ClientAreaInScreen(window);
-            if (!zoomed && now.left == desired.left && now.top == desired.top
-                && now.right == desired.right && now.bottom == desired.bottom) {
-                // Put back, and stayed: it refuses nothing.
-                EnterCriticalSection(&g_lock_cs);
-                if (g_locks[i].generation == generation) {
-                    g_locks[i].own_size.refusals = 0;
-                }
-                LeaveCriticalSection(&g_lock_cs);
+            solstream::OwnSizeWatch gone;  // should the slot be another's by now
+            EnterCriticalSection(&g_lock_cs);
+            const bool in_place =
+                !zoomed && solstream::InPlace(g_locks[i].generation == generation
+                                                  ? g_locks[i].own_size : gone,
+                                              now, desired);
+            LeaveCriticalSection(&g_lock_cs);
+            if (in_place) {
                 continue;
             }
             if (!zoomed && WatchOwnSize(i, window, generation, now)) {
@@ -5278,10 +5281,14 @@ solstream::RestoreOutcome RestoreWindow(const WindowLock& saved) {
         const bool minimised = IsIconic(window) != FALSE;
         const WINDOWPLACEMENT placement =
             solstream::PlacementForRestore(saved.saved_placement, visible, minimised);
-        if (minimised) {
+        // Or it was before the session, and is put back to that straight from
+        // the capture display.
+        if (minimised || (visible && saved.saved_placement.showCmd == SW_SHOWMINIMIZED)) {
+            const UINT dpi = MonitorDpi(MonitorFromRect(&saved.saved_placement.rcNormalPosition,
+                                                        MONITOR_DEFAULTTONEAREST));
             EnterCriticalSection(&g_lock_cs);
             if (g_places_owed.size() < 32) {
-                g_places_owed.push_back({window, saved.pid, saved.saved_placement});
+                g_places_owed.push_back({window, saved.pid, saved.saved_placement, dpi});
             }
             LeaveCriticalSection(&g_lock_cs);
         }
@@ -5398,17 +5405,45 @@ void SettleMinimised() {
                         && pid == owed[i].pid;
         EnterCriticalSection(&g_lock_cs);
         // Streamed again: that tenancy gives it its place back.
-        const bool held = FindSlotLocked(window) >= 0;
+        bool held = FindSlotLocked(window) >= 0;
         LeaveCriticalSection(&g_lock_cs);
         if (there && !held) {
             if (IsIconic(window) || !IsWindowVisible(window)
                 || !AnswersWithin(window, kWatcherAnswerMs)) {
                 continue;
             }
+            // Marked as being restored, which a session that wants it waits
+            // for, rather than claimed half way through this.
+            const uint64_t id = IdFromWindow(window);
+            EnterCriticalSection(&g_lock_cs);
+            held = FindSlotLocked(window) >= 0;
+            const bool busy = solstream::RestoreInProgress(g_restoring_windows, id);
+            if (!held && !busy) {
+                g_restoring_windows.push_back(id);
+            }
+            LeaveCriticalSection(&g_lock_cs);
+            if (busy) {
+                continue;
+            }
+            if (held) {
+                owed.erase(owed.begin() + i);
+                continue;
+            }
+            const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO screen{};
+            screen.cbSize = sizeof(screen);
+            RECT bounds{};
+            // Another scaling than it was given its place for, and the size it
+            // has now is the right one. Full screen, it is the application's.
+            const bool as_given =
+                MonitorDpi(monitor) == owed[i].dpi && GetMonitorInfoW(monitor, &screen)
+                && GetWindowRect(window, &bounds)
+                && !solstream::LooksFullScreen(GetWindowLongPtrW(window, GWL_STYLE), bounds,
+                                               screen.rcMonitor);
             WINDOWPLACEMENT now{};
             now.length = sizeof(now);
             // Maximised, its size does not show, and asking would flash it.
-            if (!IsZoomed(window) && GetWindowPlacement(window, &now)
+            if (as_given && !IsZoomed(window) && GetWindowPlacement(window, &now)
                 && solstream::Rescaled(owed[i].placement.rcNormalPosition, now.rcNormalPosition)) {
                 WINDOWPLACEMENT placement = owed[i].placement;
                 placement.showCmd = SW_SHOWNOACTIVATE;
@@ -5421,8 +5456,13 @@ void SettleMinimised() {
                         return GetWindowPlacement(window, &got) != FALSE;
                     });
                 Log("[restore] window %llu was brought up at another size; put right",
-                    (unsigned long long) IdFromWindow(window));
+                    (unsigned long long) id);
             }
+            EnterCriticalSection(&g_lock_cs);
+            g_restoring_windows.erase(std::remove(g_restoring_windows.begin(),
+                                                  g_restoring_windows.end(), id),
+                                      g_restoring_windows.end());
+            LeaveCriticalSection(&g_lock_cs);
         }
         owed.erase(owed.begin() + i);
     }

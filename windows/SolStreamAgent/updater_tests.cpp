@@ -840,7 +840,8 @@ void TestRefusesHeldSize() {
     // Put back in between, or another size every time: not asked. The watcher
     // counts from nothing again when it finds the window where it belongs.
     for (int i = 0; i < 20; ++i) {
-        watch.refusals = 0;
+        CHECK(InPlace(watch, held, held));
+        CHECK(!InPlace(watch, grown, held));
         CHECK(!RefusesHeldSize(watch, grown, held, 192));
         CHECK(!RefusesHeldSize(watch, grown, held, 192));
     }

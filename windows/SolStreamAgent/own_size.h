@@ -81,6 +81,17 @@ inline OwnSize NextOwnSize(OwnSizeWatch& watch, const RECT& now, const RECT& hel
 constexpr int kRefusalsBeforeAsking = 3;
 constexpr int kRefusalsBetweenAsking = 40;
 
+/// Whether a window is just where it is `held`. One that was put back and
+/// stayed refuses nothing, so what was counted against it is forgotten.
+inline bool InPlace(OwnSizeWatch& watch, const RECT& now, const RECT& held) {
+    if (now.left != held.left || now.top != held.top || now.right != held.right
+        || now.bottom != held.bottom) {
+        return false;
+    }
+    watch.refusals = 0;
+    return true;
+}
+
 /// Whether to ask a window that can be resized for its smallest size now: it
 /// keeps coming back at one size, bigger than the one it is `held` to.
 inline bool RefusesHeldSize(OwnSizeWatch& watch, const RECT& now, const RECT& held,
