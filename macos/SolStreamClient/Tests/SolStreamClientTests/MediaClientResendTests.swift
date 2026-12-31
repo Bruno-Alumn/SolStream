@@ -7,102 +7,6 @@ import Darwin
 /// a stand-in for the host that loses a datagram and is asked for it.
 final class MediaClientResendTests: XCTestCase {
 
-    /// Sends what it is told, and keeps what the client says.
-    private final class Host {
-        let port: UInt16
-        let keys = MediaKeys(hostToClient: SymmetricKey(size: .bits256),
-                             clientToHost: SymmetricKey(size: .bits256),
-                             fixedHostToClient: Data([1, 2, 3, 4, 5, 6]),
-                             fixedClientToHost: Data([6, 5, 4, 3, 2, 1]),
-                             sessionId: 77, hostAuth: Data(), clientAuth: Data())
-        private let fd: Int32
-        private let out: SMTDirection
-        private let back: SMTDirection
-        private var window = SMTReplayWindow()
-        private var client = sockaddr_in()
-        private(set) var requests: [Data] = []
-        private(set) var keyframesAsked = 0
-
-        init() throws {
-            let fd = socket(AF_INET, SOCK_DGRAM, 0)
-            self.fd = fd
-            var address = sockaddr_in()
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_addr.s_addr = inet_addr("127.0.0.1")
-            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let bound = withUnsafeMutablePointer(to: &address) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(fd, $0, size) == 0 && getsockname(fd, $0, &size) == 0
-                }
-            }
-            try XCTSkipUnless(bound, "no socket on 127.0.0.1")
-            port = UInt16(bigEndian: address.sin_port)
-            var timeout = timeval(tv_sec: 0, tv_usec: 2000)
-            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-            out = SMTDirection(key: keys.hostToClient, fixed: keys.fixedHostToClient)
-            back = SMTDirection(key: keys.clientToHost, fixed: keys.fixedClientToHost)
-        }
-
-        deinit { close(fd) }
-
-        /// Take what the client sends until `done`, or for `seconds`.
-        func listen(_ seconds: Double, until done: () -> Bool) -> Bool {
-            let end = Date().addingTimeInterval(seconds)
-            var buffer = [UInt8](repeating: 0, count: 2048)
-            while !done() {
-                guard Date() < end else { return false }
-                var size = socklen_t(MemoryLayout<sockaddr_in>.size)
-                let n = withUnsafeMutablePointer(to: &client) { pointer in
-                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        recvfrom(fd, &buffer, buffer.count, 0, $0, &size)
-                    }
-                }
-                guard n > 0, let (plain, _) = SMTPacket.open(Data(buffer[0..<n]), direction: back,
-                                                             window: &window, sessionTag: 77)
-                else { continue }
-                switch plain[0] {
-                // Pings go unanswered. A round trip of nothing, which is what
-                // there is here, would have the client give up after 44 ms, and
-                // a busy machine can take that long to run this.
-                case SMT.typeFeedback: keyframesAsked += Int(plain[1] & 1)
-                case SMT.typeResend: requests.append(plain)
-                default: break
-                }
-            }
-            return true
-        }
-
-        /// `lost` ones take a packet counter and go nowhere.
-        func send(_ plaintext: Data, lost: Bool = false) {
-            guard let datagram = SMTPacket.seal(plaintext, direction: out, sessionTag: 77),
-                  !lost else { return }
-            datagram.withUnsafeBytes { raw in
-                withUnsafePointer(to: &client) { pointer in
-                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        _ = sendto(fd, raw.baseAddress, raw.count, 0, $0,
-                                   socklen_t(MemoryLayout<sockaddr_in>.size))
-                    }
-                }
-            }
-        }
-
-        func picture(_ frameId: UInt32, parts: Int, idr: Bool = false, losing: Int? = nil,
-                     only: Int? = nil) {
-            for part in 0..<parts where only == nil || part == only {
-                var flags: UInt8 = only == nil ? 0 : SMT.flagResent
-                if part == 0 { flags |= SMT.flagFrameStart }
-                if part == parts - 1 { flags |= SMT.flagFrameEnd }
-                if idr { flags |= SMT.flagIdr }
-                var packet = Data([SMT.typeVideo, flags, 0xF0, 0])
-                packet.append(SMTPacket.be(UInt64(frameId), 4))
-                packet.append(SMTPacket.be(UInt64(part * 1000), 3))
-                packet.append(Data(count: 5))
-                packet.append(Data(repeating: UInt8(frameId * 10) + UInt8(part), count: 1000))
-                send(packet, lost: part == losing)
-            }
-        }
-    }
-
     private final class Seen {
         private let lock = NSLock()
         private var pictures: [[UInt8]] = []
@@ -118,7 +22,7 @@ final class MediaClientResendTests: XCTestCase {
         var stats: MediaClient.Stats { lock.lock(); defer { lock.unlock() }; return last }
     }
 
-    private func open(_ host: Host, resendsVideo: Bool) -> (MediaClient, Seen) {
+    private func open(_ host: MediaLoopbackHost, resendsVideo: Bool) -> (MediaClient, Seen) {
         let client = MediaClient(keys: host.keys, host: "127.0.0.1", port: host.port,
                                  resendsVideo: resendsVideo)
         let seen = Seen()
@@ -130,7 +34,7 @@ final class MediaClientResendTests: XCTestCase {
 
     /// Said ten times a second, and once a time it is news.
     func testThePCLettingGoIsToldOnce() throws {
-        let host = try Host()
+        let host = try MediaLoopbackHost()
         let (client, _) = open(host, resendsVideo: false)
         defer { client.stop() }
         XCTAssertTrue(host.listen(5) { host.keyframesAsked == 1 })
@@ -154,7 +58,7 @@ final class MediaClientResendTests: XCTestCase {
     }
 
     func testTheClientAsksForWhatWasLostAndGoesOn() throws {
-        let host = try Host()
+        let host = try MediaLoopbackHost()
         let (client, seen) = open(host, resendsVideo: true)
         defer { client.stop() }
         XCTAssertTrue(host.listen(5) { host.keyframesAsked == 1 })
@@ -200,7 +104,7 @@ final class MediaClientResendTests: XCTestCase {
     /// A host that did not say it sends again is never sent the request, and
     /// is asked for a keyframe at once, as every released Mac asks.
     func testAnOlderHostIsAskedForAKeyframeInstead() throws {
-        let host = try Host()
+        let host = try MediaLoopbackHost()
         let (client, seen) = open(host, resendsVideo: false)
         defer { client.stop() }
         XCTAssertTrue(host.listen(5) { host.keyframesAsked == 1 })
