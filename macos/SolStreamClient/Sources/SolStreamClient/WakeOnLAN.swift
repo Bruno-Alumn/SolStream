@@ -120,11 +120,15 @@ enum WakeOnLAN {
         return theirs.contains { broadcasts.contains($0) }
     }
 
-    /// Where a magic packet goes: everywhere on this network, and the PC's own
-    /// network's broadcast when it is a different one this Mac can reach.
-    static func destinations(for targets: [Target]) -> [String] {
+    /// Where a magic packet goes: the network 255.255.255.255 leaves by, the
+    /// PC's own as it last said it, and every other this Mac is on, whose
+    /// broadcast addresses are `networks`. A Mac on Ethernet and Wi-Fi at
+    /// once, or with a VPN holding the default route, otherwise missed a PC
+    /// from before it said its network, or whose network was renumbered.
+    static func destinations(for targets: [Target], networks: [in_addr_t] = []) -> [String] {
         var all = ["255.255.255.255"]
-        for broadcast in targets.compactMap(\.broadcast) where !all.contains(broadcast) {
+        let mine = networks.map { String(cString: inet_ntoa(in_addr(s_addr: $0))) }
+        for broadcast in targets.compactMap(\.broadcast) + mine where !all.contains(broadcast) {
             all.append(broadcast)
         }
         return all
@@ -141,10 +145,11 @@ enum WakeOnLAN {
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var sent = false
+        let networks = HostBrowser.interfaceBroadcasts()
         for target in targets {
             guard let mac = bytes(of: target.mac) else { continue }
             let packet = magicPacket(for: mac)
-            for destination in destinations(for: [target]) {
+            for destination in destinations(for: [target], networks: networks) {
                 for port: UInt16 in [9, 7] {
                     var address = sockaddr_in()
                     address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -167,4 +172,33 @@ enum WakeOnLAN {
                  + "\(targets.count) adapter\(targets.count == 1 ? "" : "s")")
         return sent
     }
+}
+
+/// A wake sent, and sent again for half a minute unless this is let go of.
+///
+/// Nobody answers a magic packet, and Wi-Fi neither acknowledges a broadcast
+/// nor sends a lost one again: one packet lost was a minute of "Waking…" and
+/// then a PC said not to have woken. Nor does an adapter listen while its PC
+/// is still on its way to sleep. Main thread only.
+final class WakeCall {
+    /// Seconds after the first, at which it goes out again.
+    static let again: [TimeInterval] = [1, 3, 8, 15, 30]
+
+    /// Whether the first could be sent at all; when not, there are no more.
+    let wasSent: Bool
+    private var timers: [Timer] = []
+
+    init(_ targets: [WakeOnLAN.Target], again: [TimeInterval] = WakeCall.again,
+         send: @escaping ([WakeOnLAN.Target]) -> Bool = WakeOnLAN.wake) {
+        wasSent = send(targets)
+        guard wasSent else { return }
+        timers = again.map { wait in
+            let timer = Timer(timeInterval: wait, repeats: false) { _ in _ = send(targets) }
+            // Common modes: a menu held open does not hold it up.
+            RunLoop.main.add(timer, forMode: .common)
+            return timer
+        }
+    }
+
+    deinit { timers.forEach { $0.invalidate() } }
 }

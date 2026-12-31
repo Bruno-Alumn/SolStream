@@ -52,10 +52,13 @@ final class LaunchWake {
     private var timer: Timer?
     private var tick = 0
     private var saidSo = false
+    /// The wake itself, sent again until this is stopped.
+    private var call: WakeCall?
 
     /// Starts retrying at once; `retry` and `notWoken` run on the main thread.
     /// Runs until stopped: when the PC answers, or the picker goes.
-    init(retry: @escaping () -> Void, notWoken: @escaping () -> Void) {
+    init(_ call: WakeCall? = nil, retry: @escaping () -> Void, notWoken: @escaping () -> Void) {
+        self.call = call
         startedAt = Date()
         let timer = Timer(timeInterval: Self.retryEvery, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -79,6 +82,7 @@ final class LaunchWake {
     var isRunning: Bool { timer != nil }
 
     func stop() {
+        call = nil
         timer?.invalidate()
         timer = nil
     }

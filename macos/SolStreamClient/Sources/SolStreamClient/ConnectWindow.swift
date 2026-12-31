@@ -54,7 +54,11 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     let wakeButton: DS.Button
     /// When Wake was pressed for the PC shown, for what the hint says while
     /// it may still be waking.
-    private var wokeAt: Date?
+    private var wokeAt: Date? { didSet { if wokeAt == nil { wakeCall = nil } } }
+    /// That wake, sent again for as long as the PC may still be waking.
+    private(set) var wakeCall: WakeCall?
+    /// Sends a wake; a test's own.
+    var sendWake: ([WakeOnLAN.Target]) -> Bool = WakeOnLAN.wake
     /// The last Wake could not send its packet at all.
     private var wakeFailed = false
     /// The last wake went out to a network this Mac isn't on: it can't reach
@@ -455,6 +459,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         browser.stop()
         stopWatchingNetwork()
         stopProbing()
+        wakeCall = nil
     }
 
     /// Cancelling the probe does not stop one already connecting, and its
@@ -1212,12 +1217,14 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
     @objc private func wakeTapped() {
         let targets = WakeOnLAN.targets(for: state.address, in: defaults)
-        wakeFailed = !WakeOnLAN.wake(targets)
+        let call = WakeCall(targets, send: sendWake)
+        wakeFailed = !call.wasSent
         // Sent all the same -- it is a guess -- but said at once, rather than
         // after a minute's wait that could not end in the PC answering.
         wakeElsewhere = !wakeFailed
             && WakeOnLAN.reaches(targets, fromBroadcasts: interfaceBroadcasts()) == false
         wokeAt = wakeFailed || wakeElsewhere ? nil : Date()
+        if wokeAt != nil { wakeCall = call }
         refresh()
         // The window rechecks a silent PC every few seconds already; this
         // only brings the hint round when the wait is up -- on the window

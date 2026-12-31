@@ -27,6 +27,36 @@ final class WakeOnLANTests: XCTestCase {
                        WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:0A", broadcast: "192.168.1.255"),
                        WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:0B", broadcast: nil)]
         XCTAssertEqual(WakeOnLAN.destinations(for: targets), ["255.255.255.255", "192.168.1.255"])
+        // And to every other network this Mac is on, each once.
+        XCTAssertEqual(WakeOnLAN.destinations(for: targets, networks: [inet_addr("10.0.0.255"),
+                                                                       inet_addr("192.168.1.255")]),
+                       ["255.255.255.255", "192.168.1.255", "10.0.0.255"])
+        XCTAssertEqual(WakeOnLAN.destinations(for: [targets[2]], networks: [inet_addr("10.0.0.255")]),
+                       ["255.255.255.255", "10.0.0.255"], "a PC that never said its network")
+    }
+
+    /// One packet lost on Wi-Fi is no PC left asleep: it goes out again, until
+    /// the PC has answered.
+    func testAWakeIsSentAgainUntilItIsLetGoOf() {
+        let targets = [WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:09", broadcast: nil)]
+        var sent = 0
+        func pass(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+        var call: WakeCall? = WakeCall(targets, again: [0.05, 0.1]) { sent += $0.count; return true }
+        XCTAssertEqual(sent, 1, "the first at once")
+        XCTAssertEqual(call?.wasSent, true)
+        pass(0.4)
+        XCTAssertEqual(sent, 3)
+        call = WakeCall(targets, again: [0.2]) { sent += $0.count; return true }
+        call = nil
+        pass(0.5)
+        XCTAssertEqual(sent, 4, "went on after it was let go of")
+        // Nothing could be sent: said, and not tried behind anyone's back.
+        call = WakeCall(targets, again: [0.05]) { sent += $0.count; return false }
+        XCTAssertEqual(call?.wasSent, false)
+        pass(0.3)
+        XCTAssertEqual(sent, 5)
+        // No later than the minute a PC is given to wake.
+        XCTAssertLessThan(WakeCall.again.max() ?? .infinity, LaunchWake.wait)
     }
 
     func testWhatAPCSaidIsKeptForItAlone() throws {

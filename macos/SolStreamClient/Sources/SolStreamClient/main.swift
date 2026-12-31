@@ -934,7 +934,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               AppLink.sameHost(link.host, host), agent.lastFailureMightBeAsleep
         else { return false }
         let targets = WakeOnLAN.targets(for: host)
-        guard !targets.isEmpty, WakeOnLAN.wake(targets) else { return false }
+        guard !targets.isEmpty else { return false }
+        let call = WakeCall(targets)
+        guard call.wasSent else { return false }
         // By its name, as "Connecting to…" just said it; the log keeps the
         // address.
         let label = pcLabel(host)
@@ -952,7 +954,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.info("[app] \(host) is not answering; woke it to open \"\(link.name)\"")
             picker.showWaiting(LaunchWake.waking(label, app: link.name))
         }
-        launchWake = LaunchWake(retry: { [weak self, weak agent] in
+        launchWake = LaunchWake(call, retry: { [weak self, weak agent] in
             agent?.retryUnanswered()
             self?.lookAgain(for: agent)
         }, notWoken: { [weak picker] in

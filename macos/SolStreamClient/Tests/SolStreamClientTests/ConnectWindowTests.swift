@@ -375,6 +375,47 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertEqual(world.probes, 1)
     }
 
+    /// Wake sends its packet again until the PC answers, another PC is picked
+    /// or the window closes: none of those leaves it waking a PC nobody is
+    /// waiting for.
+    func testAWakeIsSentAgainOnlyWhileItIsWaitedFor() throws {
+        let network = in_addr_t(inet_addr("192.168.1.255"))
+        for ending in ["answers", "another PC", "closed"] {
+            let world = World(tailscale: .missing, answering: ["192.168.1.21"])
+            WakeOnLAN.setTargets([.init(mac: "0A:1B:C2:00:FF:09", broadcast: "192.168.1.255")],
+                                 for: "192.168.1.20", in: defaults)
+            let (connect, window) = try makeWindow(world)
+            connect.interfaceBroadcasts = { [network] }
+            var sent = 0
+            connect.sendWake = { _ in sent += 1; return true }
+            try pick("192.168.1.20", in: window)
+            waitUntil { !connect.wakeButton.isHidden }
+            XCTAssertFalse(connect.wakeButton.isHidden)
+            connect.wakeButton.performClick(nil)
+            XCTAssertEqual(sent, 1, ending)
+            XCTAssertNotNil(connect.wakeCall, ending)
+            switch ending {
+            case "answers":
+                world.answering.insert("192.168.1.20")
+                // Picked again, it is asked again, and keeps its wake till then.
+                try pick("192.168.1.20", in: window)
+                XCTAssertNotNil(connect.wakeCall)
+                waitUntil { connect.wakeCall == nil }
+            case "another PC": try pick("192.168.1.21", in: window)
+            default: connect.close()
+            }
+            XCTAssertNil(connect.wakeCall, ending)
+        }
+        // Sent to a network this Mac isn't on: said at once, so not repeated.
+        let (connect, window) = try makeWindow(World(tailscale: .missing, answering: []))
+        connect.interfaceBroadcasts = { [in_addr_t(inet_addr("10.0.0.255"))] }
+        connect.sendWake = { _ in true }
+        try pick("192.168.1.20", in: window)
+        waitUntil { !connect.wakeButton.isHidden }
+        connect.wakeButton.performClick(nil)
+        XCTAssertNil(connect.wakeCall)
+    }
+
     /// Closed -- Connect pressed, say -- the window takes no more answers:
     /// one already on its way is dropped, and the address is not
     /// remembered by it.

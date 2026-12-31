@@ -32,10 +32,17 @@ final class LaunchWakeTests: XCTestCase {
     }
 
     func testStopsWhenTold() {
-        let wake = LaunchWake(retry: {}, notWoken: {})
+        weak var call: WakeCall?
+        let wake: LaunchWake = {
+            let made = WakeCall([]) { _ in true }
+            call = made
+            return LaunchWake(made, retry: {}, notWoken: {})
+        }()
         XCTAssertTrue(wake.isRunning)
+        XCTAssertNotNil(call, "the wake is sent again meanwhile")
         wake.stop()
         XCTAssertFalse(wake.isRunning)
+        XCTAssertNil(call)
     }
 }
 
