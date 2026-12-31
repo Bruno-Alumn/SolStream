@@ -8091,6 +8091,21 @@ void TestPassPlan() {
         CHECK(plan.Choice() == EncoderChoice::SoftwareOnly);
     }
     {
+        // Hardware fails three times, software opens for want of it, and
+        // another window brings hardware back to fail once more.
+        PassPlan plan;
+        for (int i = 0; i < 3; ++i) { CHECK(plan.Next(lost(3000, false)) == Step::Rebuild); }
+        CHECK(plan.Choice() == EncoderChoice::Any);
+        PassPlan::PassEnd end = lost(5000, true);
+        end.lost = false;
+        end.retarget = true;
+        CHECK(plan.Next(end) == Step::Again && plan.Choice() == EncoderChoice::Any);
+        CHECK(plan.Next(lost(3000, false)) == Step::BackToSoftware);
+        CHECK(plan.Choice() == EncoderChoice::SoftwareOnly);
+        // Once: software lost as well is the end.
+        CHECK(plan.Next(lost(3000, true)) == Step::GiveUp);
+    }
+    {
         // Hardware is not back when it is tried, and the software encoder that
         // opened instead is lost: hardware is not to blame.
         PassPlan plan;

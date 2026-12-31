@@ -1254,6 +1254,9 @@ private final class PickerCell: NSTableCellView {
         labels.spacing = 2
 
         actionLabel.alignment = .right
+        // Read aloud, the sign for Return says nothing; the Open button does.
+        actionLabel.setAccessibilityElement(false)
+        actionLabel.cell?.setAccessibilityElement(false)
         actionLabel.setContentHuggingPriority(.required, for: .horizontal)
         actionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 

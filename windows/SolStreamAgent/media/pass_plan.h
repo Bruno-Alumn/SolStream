@@ -83,7 +83,17 @@ public:
             choice_ = EncoderChoice::SoftwareOnly;
             return Step::BackToSoftware;
         }
-        if (rebuilds_ >= kRebuilds) { return Step::GiveUp; }
+        if (rebuilds_ >= kRebuilds) {
+            // Hardware lost what software was carrying a moment ago, the Mac
+            // having asked for another window in between.
+            if (softwareHeld_ && !avoidHardware_ && !end.software && !end.display) {
+                avoidHardware_ = true;
+                again_ = true;
+                choice_ = EncoderChoice::SoftwareOnly;
+                return Step::BackToSoftware;
+            }
+            return Step::GiveUp;
+        }
         ++rebuilds_;
         again_ = true;
         // Hardware is waited for until the last try: it opens a second or two

@@ -2847,6 +2847,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// How often the Mac has woken.
+    private var wakes = 0
+
     /// After the Mac wakes: the stream again, from a fresh media session,
     /// when there is one on screen and the channel is up -- otherwise the
     /// channel's own reconnect brings it back.
@@ -2864,13 +2867,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// silent session whose end, after five seconds, is what connects again:
     /// the stream was back ten seconds later than with no restart at all.
     func restartStreamAfterWake() {
+        wakes += 1
         guard let woken = session, let agent else { return }
+        let wake = wakes
         let framesAtWake = woken.framesDecoded
         let notBefore = DispatchTime.now() + 2
         agent.askWhetherItAnswers { [weak self, weak woken, weak agent] answers in
             guard answers else { return }
             DispatchQueue.main.asyncAfter(deadline: max(notBefore, .now())) {
-                guard let self, let woken, self.session === woken,
+                // An answer from before the Mac slept again says nothing now.
+                guard let self, self.wakes == wake, let woken, self.session === woken,
                       woken.framesDecoded == framesAtWake,
                       !self.appWindows.isEmpty, !self.connectionLostShown,
                       let host = self.streamHost, let agent, self.agent === agent,
