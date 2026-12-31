@@ -40,10 +40,10 @@ final class InputBlockedTests: XCTestCase {
             app.inputBlocked("elevated", app: "Task Manager")
             let held = AppDelegate.inputBlockedNote("elevated", app: "Task Manager")
             first.tell(held ?? "", for: nil, spoken: false)
-            XCTAssertEqual(first.noteState.shown, held)
+            XCTAssertEqual(first.shownNote, held)
             app.appWindows = [second, first]
             if reconnected { app.inputBlockedReset() } else { app.inputBlocked(nil, app: nil) }
-            XCTAssertNotEqual(first.noteState.shown, held, "still said, reconnected: \(reconnected)")
+            XCTAssertNotEqual(first.shownNote, held, "still said, reconnected: \(reconnected)")
             XCTAssertFalse(app.inputBlockedShown)
         }
     }

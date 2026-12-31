@@ -220,8 +220,8 @@ final class DroppedFilesTests: XCTestCase {
             let end = Date().addingTimeInterval(seconds)
             while !ready(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         }
-        wait(5) { window.shownNote?.contains("not folders") == true }
-        XCTAssertTrue(window.shownNote?.contains("not folders") == true, window.shownNote ?? "none")
+        wait(5) { window.shownNote == AppWindow.onlyFilesText }
+        XCTAssertTrue(window.shownNote == AppWindow.onlyFilesText, window.shownNote ?? "none")
         wait(9) { window.shownNote == nil }
         XCTAssertNil(window.shownNote)
         XCTAssertFalse(AppWindow.isSendingFiles)

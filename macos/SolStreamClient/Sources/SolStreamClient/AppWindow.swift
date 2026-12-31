@@ -2456,7 +2456,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private(set) var noteState = TransferNoteState()
+    private var noteState = TransferNoteState()
     /// The note over the picture now, for the tests.
     var shownNote: String? { noteState.shown }
     private var noteExpiry: DispatchWorkItem?
