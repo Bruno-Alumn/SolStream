@@ -886,7 +886,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
             // The host does not always know what is on top — an unnamed window,
             // or one belonging to a process it cannot open — and "covered by
             // something" is still worth saying when the name is missing.
-            setOccludedBy(culprit ?? "Something")
+            // Unless the PC's own push has said it better already.
+            setOccludedBy(culprit ?? occludedBy ?? "Something")
         } else {
             Log.info("[window] the host window is clear again")
             setOccludedBy(nil)
@@ -2920,10 +2921,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let settled = DispatchWorkItem { [weak self] in
             self?.keyboardAskedFor = nil
             self?.applyKeyboardElsewhere()
+            self?.sayUnnotedWarning()
         }
         keyboardAskedFor = settled
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.keyboardSettles, execute: settled)
         applyKeyboardElsewhere()
+        sayUnnotedWarning()
         onKeyboardChange?()
     }
 
@@ -2969,14 +2972,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
                                          typingGoesTo: typingGoesTo,
                                          occludedBy: ownedWindows.isEmpty ? occludedBy : nil)
         applyTitleBar()
-        // Only a subtitle says these; the other warnings have a note, which
-        // is read out.
-        let unnoted = Self.unnotedWarning(warning, inputBlocked: inputBlocked,
-                                          typingGoesTo: offScreen.said == nil ? typingGoesTo : nil)
-        if unnoted != unnotedWarning, let unnoted, hasKeyboard {
-            Self.speak(unnoted, priority: .medium)
-        }
-        unnotedWarning = unnoted
+        sayUnnotedWarning()
     }
 
     /// The app's title on the PC, all of it: what menus and alerts call this
@@ -2986,7 +2982,17 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
     /// What the title bar warns of now, or empty.
     private var warning = ""
-    private var unnotedWarning: String?
+
+    /// Only the title bar says these; the other warnings have a note, which is
+    /// read out. Not before the PC has had the time to bring the app forward
+    /// for a window that has just taken the keyboard.
+    private func sayUnnotedWarning() {
+        let unnoted = Self.unnotedWarning(warning, inputBlocked: inputBlocked,
+                                          typingGoesTo: offScreen.said == nil ? typingGoesTo : nil)
+        let heard = hasKeyboard && keyboardAskedFor == nil && !isClosing
+        MainActor.assumeIsolated { warningVoice.take(unnoted, heard: heard) }
+    }
+    private lazy var warningVoice = MainActor.assumeIsolated { WarningVoice() }
 
     /// `warning` as VoiceOver says it, when nothing but the title bar tells of
     /// it: the app minimised or hidden on the PC, or another in front of it.
@@ -3221,6 +3227,28 @@ final class CaptureHint: DS.Box {
             context.duration = 0.2
             animator().alphaValue = alpha
         }, completionHandler: completion)
+    }
+}
+
+/// Has VoiceOver say a warning that only the title bar shows, once it has
+/// stood for a second: the PC tells of the keyboard and of what is in front one
+/// after the other, and in between a window on its way out is still named.
+@MainActor
+final class WarningVoice {
+    private let voice: DS.Announcer
+    private let settles: TimeInterval
+
+    init(settles: TimeInterval = 1, voice: DS.Announcer? = nil) {
+        self.settles = settles
+        self.voice = voice ?? DS.Announcer()
+    }
+
+    /// - Parameter heard: this window has the keyboard. Without it nothing is
+    ///   said, nor taken as said: it is news on coming back to the window.
+    func take(_ warning: String?, heard: Bool) {
+        guard let warning else { return voice.reset() }
+        guard heard else { return voice.hush() }
+        voice.sayWhenSettled(warning, after: settles)
     }
 }
 

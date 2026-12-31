@@ -400,10 +400,10 @@ final class AppPickerTests: XCTestCase {
         let picker = makePicker()
         let said = recorded(picker)
         try press(#selector(NSResponder.moveDown(_:)), in: picker)
-        XCTAssertEqual(said(), ["Chess"])
+        XCTAssertEqual(said(), ["Chess, Installed app"])
         try press(#selector(NSResponder.moveUp(_:)), in: picker)
         try press(#selector(NSResponder.moveUp(_:)), in: picker)
-        XCTAssertEqual(said(), ["Chess", "Calculator"], "nothing new at the top")
+        XCTAssertEqual(said(), ["Chess, Installed app", "Calculator, Installed app"], "nothing new at the top")
     }
 
     func testWhatASearchFindsIsSaidOnceItSettles() throws {
@@ -419,10 +419,33 @@ final class AppPickerTests: XCTestCase {
         XCTAssertEqual(said(), [])
         let end = Date().addingTimeInterval(10)
         while said().isEmpty, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        XCTAssertEqual(said(), ["Notepad"])
+        XCTAssertEqual(said(), ["Notepad, Installed app"])
         type("zzz")
         while said().count < 2, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         XCTAssertTrue(said().last?.contains("zzz") == true, "\(said())")
+    }
+
+    /// Typed before the list came, the app it finds is said when it has; and
+    /// again only when a refresh leaves Return opening another.
+    func testWhatWasTypedIsAnsweredByTheListThatComes() throws {
+        let picker = makePicker(filled: false)
+        let said = recorded(picker)
+        let field = try XCTUnwrap(editable(in: picker))
+        picker.window.makeFirstResponder(field)
+        func settle() { RunLoop.main.run(until: Date().addingTimeInterval(1.2)) }
+        field.stringValue = "ch"
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        settle()
+        XCTAssertEqual(said(), [])
+        func list(_ names: String...) {
+            picker.present(windows: [], apps: names.map { RemoteApp(name: $0, path: "C:\\\($0).lnk") })
+            settle()
+        }
+        list("Chess", "Chrome")
+        list("Chess", "Chrome", "Paint")
+        XCTAssertEqual(said(), ["Chess, Installed app"])
+        list("Chrome", "Paint")
+        XCTAssertEqual(said(), ["Chess, Installed app", "Chrome, Installed app"])
     }
 
     func testTheSameFailureAfterTryAgainIsSaidAgain() throws {

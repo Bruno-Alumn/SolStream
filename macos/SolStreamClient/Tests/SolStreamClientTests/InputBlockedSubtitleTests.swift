@@ -1,3 +1,4 @@
+import DesignSystem
 import XCTest
 @testable import AgentChannel
 @testable import SolStreamClient
@@ -111,5 +112,28 @@ final class InputBlockedSubtitleTests: XCTestCase {
         XCTAssertEqual(said(nil, .minimised, "Word", "Word"), "Minimized on the PC")
         XCTAssertNil(said(nil, nil, "Word", "Word"))
         XCTAssertNil(said("Locked", .minimised, nil, "Word"))
+    }
+
+    @MainActor
+    func testAWarningIsSaidOnceItStandsAndSomebodyHearsIt() {
+        var said: [String] = []
+        let voice = WarningVoice(settles: 0.1, voice: DS.Announcer { text, _ in said.append(text) })
+        func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.4)) }
+        voice.take("Firefox in front", heard: true)
+        voice.take(nil, heard: true)
+        settle()
+        XCTAssertEqual(said, [], "gone again at once")
+        voice.take("Firefox in front", heard: false)
+        settle()
+        XCTAssertEqual(said, [])
+        voice.take("Firefox in front", heard: true)
+        settle()
+        voice.take("Firefox in front", heard: true)
+        settle()
+        XCTAssertEqual(said, ["Firefox in front"])
+        voice.take(nil, heard: true)
+        voice.take("Firefox in front", heard: true)
+        settle()
+        XCTAssertEqual(said.count, 2, "news again")
     }
 }

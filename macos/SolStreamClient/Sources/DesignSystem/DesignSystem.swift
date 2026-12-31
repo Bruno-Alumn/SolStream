@@ -248,11 +248,12 @@ public enum DS {
         /// Say `text` once it has stayed the same for `delay`: a line that
         /// passes through two or three states in a second -- a window opening
         /// on a PC not yet asked -- says only where it settles.
-        public func sayWhenSettled(_ text: String, after delay: TimeInterval = 0.8,
+        public func sayWhenSettled(_ text: String, key: String? = nil,
+                                   after delay: TimeInterval = 0.8,
                                    priority: NSAccessibilityPriorityLevel = .medium) {
             pending?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated { _ = self?.say(text, priority: priority) }
+                MainActor.assumeIsolated { _ = self?.say(text, key: key, priority: priority) }
             }
             pending = work
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)

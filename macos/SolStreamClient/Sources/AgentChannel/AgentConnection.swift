@@ -1699,9 +1699,12 @@ public final class AgentConnection {
 
     /// Tells, on the queue it is given, whether this Mac has a network: now,
     /// and at every change. Returns how to stop. Replaceable for the tests.
-    var watchPath: (DispatchQueue, @escaping (Bool) -> Void) -> () -> Void = {
+    var watchPath: (DispatchQueue, @escaping (Bool) -> Void) -> () -> Void = watchPathOverride ?? {
         NetworkWatch.start($0, tell: $1)
     }
+    /// For the tests that time a backoff: this Mac's own network changing
+    /// under them, as a virtual machine starts, cuts it short.
+    static var watchPathOverride: ((DispatchQueue, @escaping (Bool) -> Void) -> () -> Void)?
 
     /// Come back after a socket we did not close.
     ///

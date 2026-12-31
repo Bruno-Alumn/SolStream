@@ -308,6 +308,7 @@ final class AppListAnswersTests: XCTestCase {
         let lock = NSLock()
         var asleep = false
         var asked: Date?
+        var pongs = 0
         host = ScriptedHost { _, connection in
             guard let channel = connection.greetAndAuthenticate(token: token)?.channel else { return }
             while let record = connection.readRecord(timeout: 30),
@@ -318,6 +319,7 @@ final class AppListAnswersTests: XCTestCase {
                     lock.withLock { asked = asked ?? Date() }
                 }
                 if lock.withLock({ asleep }) { continue }
+                if command == "ping" { lock.withLock { pongs += 1 } }
                 connection.sendRecord(command == "ping" ? #"{"type":"pong"}"#
                     : command == "displays" ? ScriptedHost.displays : Self.refused,
                                       sealedBy: channel)
@@ -340,8 +342,13 @@ final class AppListAnswersTests: XCTestCase {
             target: window, tile: CGRect(x: 0, y: 0, width: 800, height: 600), link: nil))
         if !answering { lock.withLock { asleep = true } }
         let woken = try XCTUnwrap(app.session)
+        let before = lock.withLock { pongs }
         app.restartStreamAfterWake()
-        try check(woken, { lock.withLock { asked } }, { lock.withLock { asleep = true } })
+        try check(woken, { lock.withLock { asked } }, {
+            waitUntil("the first wake is answered") { lock.withLock { pongs > before } }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            lock.withLock { asleep = true }
+        })
     }
 
     /// Two seconds on, for the network to be back.
@@ -368,7 +375,6 @@ final class AppListAnswersTests: XCTestCase {
     /// answer from before says nothing of it.
     func testAnAnswerFromBeforeASecondSleepRestartsNothing() throws {
         try afterAWake(answering: true) { woken, asked, fallSilent in
-            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
             fallSilent()
             app.restartStreamAfterWake()
             RunLoop.main.run(until: Date().addingTimeInterval(3))

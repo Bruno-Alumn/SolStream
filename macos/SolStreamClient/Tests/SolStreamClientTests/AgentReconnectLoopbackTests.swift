@@ -26,6 +26,12 @@ final class AgentReconnectLoopbackTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
+        // A network that is there and stays as it is: this Mac's own changes
+        // as a virtual machine starts, which cuts the timed backoffs short.
+        AgentConnection.watchPathOverride = { queue, told in
+            queue.async { told(true) }
+            return {}
+        }
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("solstream-reconnect-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -41,6 +47,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
     }
 
     override func tearDown() {
+        AgentConnection.watchPathOverride = nil
         AgentConnection.busyTimingOverride = nil
         AgentConnection.clientIDDefaultsOverride = nil
         TokenStore.directoryOverride = nil

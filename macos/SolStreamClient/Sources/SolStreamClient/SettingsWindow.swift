@@ -396,11 +396,6 @@ final class SettingsPane: NSView {
             }
         }
 
-        // One of the two buttons had the keyboard: greyed out or swapped for
-        // the other, it gives it up, and nothing had it from then on.
-        let responder = window?.firstResponder
-        if responder === checkButton || responder === installButton { updateHadKeyboard = true }
-
         let action: (title: String, style: DS.Button.Style, enabled: Bool)?
         switch updater.state {
         case .available:
@@ -423,6 +418,22 @@ final class SettingsPane: NSView {
         case .idle, .checking, .upToDate, .downloading, .installed, .failed:
             action = nil
         }
+        let canCheck: Bool
+        switch updater.state {
+        // Installed and waiting to restart: there is nothing left to check.
+        case .checking, .downloading, .installed: canCheck = false
+        default: canCheck = true
+        }
+        // The button with the keyboard is about to grey out or give way to the
+        // other. AppKit would hand the keyboard to the next control, a switch
+        // the next Space turned off: kept back until there is a button again.
+        let installStays = action?.enabled == true
+        let responder = window?.firstResponder
+        if (responder === installButton && !installStays)
+            || (responder === checkButton && (action != nil || !canCheck)) {
+            updateHadKeyboard = true
+            window?.makeFirstResponder(nil)
+        }
         if let action {
             installButton.title = action.title
             installButton.style = action.style
@@ -430,16 +441,10 @@ final class SettingsPane: NSView {
         }
         installButton.isHidden = action == nil
         checkButton.isHidden = action != nil
-        switch updater.state {
-        // Installed and waiting to restart: there is nothing left to check.
-        case .checking, .downloading, .installed: checkButton.isEnabled = false
-        default: checkButton.isEnabled = true
-        }
+        checkButton.isEnabled = canCheck
         let shown = action == nil ? checkButton : installButton
         if updateHadKeyboard, let window {
-            let now = window.firstResponder
-            let isFree = now == nil || now === window || now === checkButton || now === installButton
-            if !isFree {
+            if window.firstResponder !== window {
                 updateHadKeyboard = false  // taken elsewhere meanwhile
             } else if shown.isEnabled {
                 window.makeFirstResponder(shown)

@@ -455,6 +455,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             tableView.enclosingScrollView?.reflectScrolledClipView(clip)
             refreshHover()
         }
+        // What Return opens for what was typed may be another app now. Said
+        // only if it is, and by VoiceOver itself with the keyboard in the list.
+        if !isBusy, window.firstResponder !== tableView,
+           !searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty {
+            saySearchResult()
+        }
     }
 
     /// What there is, and nothing about what there is none of: the empty list
@@ -622,9 +628,19 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let typed = !searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
         MainActor.assumeIsolated {
             guard typed else { return rowVoice.reset() }
-            rowVoice.sayWhenSettled(rows.first?.title ?? emptyLabel.stringValue)
+            // The list itself is still to come, and says so when it has.
+            guard !isAsking, hasPresented else { return rowVoice.hush() }
+            let row = tableView.selectedRow
+            if rows.indices.contains(row) {
+                rowVoice.sayWhenSettled(Self.spoken(rows[row]), key: rows[row].key)
+            } else {
+                rowVoice.sayWhenSettled(emptyLabel.stringValue)
+            }
         }
     }
+
+    /// With what it is: an app and its open window may share a title.
+    private static func spoken(_ row: Row) -> String { "\(row.title), \(row.subtitle)" }
 
     /// The connection is back. Its failure no longer stands, nor does a wait
     /// for it: the list's own wait takes their place, or its counts. Red over
@@ -993,7 +1009,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let next = current < 0 ? 0 : min(max(current + delta, 0), rows.count - 1)
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
-        MainActor.assumeIsolated { _ = rowVoice.say(rows[next].title) }
+        MainActor.assumeIsolated { _ = rowVoice.say(Self.spoken(rows[next]), key: rows[next].key) }
     }
 
     /// Back to choosing a PC. Escape does this too -- from the list, and from
