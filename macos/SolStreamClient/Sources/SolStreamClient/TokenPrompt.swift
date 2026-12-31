@@ -265,6 +265,10 @@ enum TokenPrompt {
             // Hidden, but what VoiceOver names the sheet by, rather than nothing.
             window.title = Self.headingText(host: host, rejected: rejected)
             window.isExcludedFromWindowsMenu = true
+            // Or AppKit turns away a shutdown, a logout and ⌘Q for as long as
+            // it is up, and it can come up with nobody at the Mac: a PC whose
+            // token changed refuses the reconnect.
+            window.preventsApplicationTerminationWhenModal = false
             field.setAccessibilityLabel("Pairing token")
             if rejected, let sent = Self.lastSent, sent.host == host {
                 field.stringValue = sent.token

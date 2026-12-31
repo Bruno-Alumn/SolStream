@@ -1931,6 +1931,26 @@ final class AppWindow: NSObject, NSWindowDelegate {
         return alert
     }
 
+    /// What to ask before a quit: nil with no files on their way. One coming
+    /// from the PC is only kept whole, so a quit throws away what has come.
+    static func quitAlert(sending: Bool, receiving: Bool, pc: String) -> NSAlert? {
+        guard receiving else { return sending ? sendingAlert(verb: "Quit", pc: pc) : nil }
+        let name = pc.isEmpty ? "the PC" : pc
+        let alert = sendingAlert(verb: "Quit", pc: pc)
+        if sending {
+            alert.messageText = "Files are still on their way to and from \(name)"
+            alert.informativeText = "Quit now and the rest won't arrive. "
+                + "Files already sent or saved stay where they are."
+            alert.buttons.first?.title = "Keep Going"
+        } else {
+            alert.messageText = "Files are still arriving from \(name)"
+            alert.informativeText = "Quit now and the rest won't be saved. "
+                + "To get them later, send them again from the PC."
+            alert.buttons.first?.title = "Keep Receiving"
+        }
+        return alert
+    }
+
     /// The red button and ⌃⌘W; closing from the app itself does not ask.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard isSendingHere else { return true }

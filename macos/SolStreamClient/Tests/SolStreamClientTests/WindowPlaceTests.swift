@@ -336,6 +336,23 @@ final class SendingQuitTests: XCTestCase {
                        "Files are still being sent to the PC")
     }
 
+    /// A quit asks about files on their way in either direction.
+    func testAQuitAsksAboutFilesComingIn() throws {
+        XCTAssertNil(AppWindow.quitAlert(sending: false, receiving: false, pc: "STUDIO"))
+        for (sending, receiving, title, stay) in [
+            (true, false, "Files are still being sent to STUDIO", "Keep Sending"),
+            (false, true, "Files are still arriving from STUDIO", "Keep Receiving"),
+            (true, true, "Files are still on their way to and from STUDIO", "Keep Going"),
+        ] {
+            let alert = try XCTUnwrap(AppWindow.quitAlert(sending: sending, receiving: receiving,
+                                                          pc: "STUDIO"))
+            XCTAssertEqual(alert.messageText, title)
+            XCTAssertEqual(alert.buttons.map(\.title), [stay, "Quit"])
+            XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\r")
+            XCTAssertFalse(alert.window.preventsApplicationTerminationWhenModal)
+        }
+    }
+
     /// A shutdown says why it asks; ⌘Q from the Dock or AppleScript does not.
     func testAShutdownIsToldFromAQuit() {
         func quit() -> NSAppleEventDescriptor {

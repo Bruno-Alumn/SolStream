@@ -41,7 +41,8 @@ final class MutedFromTheStartTests: XCTestCase {
                 }
                 return samples.map { abs(Int($0)) }.max()!
             }
-            renderer.stop()   // the gain is this thread's from here
+            renderer.stop()
+            renderer.retryQueue.sync {}   // the gain is this thread's from here
             XCTAssertEqual(loudest(), 20_000)
             renderer.isMuted = true
             if rests {
@@ -54,6 +55,7 @@ final class MutedFromTheStartTests: XCTestCase {
                 renderer.state.withLock { $0 = (running: false, stopped: false) }
                 renderer.rebuild()
                 renderer.stop()
+                renderer.retryQueue.sync {}
             }
             XCTAssertEqual(loudest(), 0, rests ? "after a rest" : "built again")
         }

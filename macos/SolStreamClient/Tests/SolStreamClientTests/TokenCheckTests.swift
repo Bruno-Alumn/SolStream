@@ -54,6 +54,8 @@ final class TokenCheckTests: XCTestCase {
     func testTheSheetSaysItAndStays() throws {
         var answered: String?? = .none
         let sheet = TokenPrompt.Sheet(host: "PC", rejected: false) { answered = .some($0) }
+        XCTAssertFalse(sheet.window.preventsApplicationTerminationWhenModal,
+                       "a shutdown is turned away while the sheet is up")
         let before = sheet.window.frame.height
         sheet.typed = "0123456789abcdefO123"
         sheet.connect()

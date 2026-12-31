@@ -97,6 +97,26 @@ final class AudioStallTests: XCTestCase {
         XCTAssertEqual(renderer.audioUnit, unit)
     }
 
+    /// Closing a stream does not wait for a speaker that is slow to start, and
+    /// the output is stopped and let go of once it has.
+    func testStoppingDoesNotWaitForASlowDevice() throws {
+        weak var gone: AudioRenderer?
+        let slow = DispatchSemaphore(value: 0)
+        try autoreleasepool {
+            let renderer = try output()
+            gone = renderer
+            renderer.retryQueue.async { slow.wait() }
+            let start = Date()
+            renderer.stop()
+            XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+        }
+        XCTAssertNotNil(gone, "let go of with its unit still to be stopped")
+        slow.signal()
+        let end = Date().addingTimeInterval(5)
+        while gone != nil, Date() < end { usleep(10_000) }
+        XCTAssertNil(gone)
+    }
+
     /// The sound that waited as the output died is minutes old once there is
     /// one again. It was played first.
     func testWhatWaitedAsTheOutputDiedIsNotPlayedByTheNext() throws {

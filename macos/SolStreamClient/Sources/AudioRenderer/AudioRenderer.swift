@@ -36,7 +36,7 @@ public final class AudioRenderer {
     /// the receive thread, which carries the picture too, and a start can take
     /// a long while when the sound server is unwell. Every change to
     /// `audioUnit` after `init` happens on this queue.
-    private let retryQueue = DispatchQueue(label: "com.solstream.audio.retry")
+    let retryQueue = DispatchQueue(label: "com.solstream.audio.retry")
 
     // Audio format: 16-bit signed PCM, 48kHz, stereo
     private let sampleRate: Double = 48000
@@ -199,7 +199,13 @@ public final class AudioRenderer {
     static let silence: Int16 = 8
 
     deinit {
-        stop()
+        // `stop` holds on to this until the unit has stopped, so only one
+        // never stopped has anything left to wait for here.
+        restTimer?.cancel()
+        if !state.withLock({ $0.stopped }) {
+            if DispatchQueue.getSpecific(key: Self.onRetryQueue) != true { retryQueue.sync {} }
+            if let audioUnit { AudioOutputUnitStop(audioUnit) }
+        }
         if let audioUnit {
             AudioUnitUninitialize(audioUnit)
             // Uninitialize releases the unit's resources but not the instance
@@ -381,21 +387,15 @@ public final class AudioRenderer {
     /// predates Opus, or chosen as Lossless -- never builds a decoder.
     private lazy var opus = OpusDecoder(sampleRate: sampleRate, channels: Int(channelCount))
 
-    /// Stop audio playback.
+    /// Stop audio playback. Not waited for: a headset or an AirPlay speaker
+    /// can take its time to start, the stop comes after that, and this is
+    /// called on the main thread as a stream closes.
     public func stop() {
         state.withLock { $0 = (running: false, stopped: true) }
         restTimer?.cancel()
-        let stopUnit = { [self] in
-            if let audioUnit {
-                AudioOutputUnitStop(audioUnit)
-            }
-        }
         // After any retry under way, which is what may be changing the unit.
-        // Already there when the last reference goes in the queue's own work.
-        if DispatchQueue.getSpecific(key: Self.onRetryQueue) == true {
-            stopUnit()
-        } else {
-            retryQueue.sync(execute: stopUnit)
+        retryQueue.async { [self] in
+            if let audioUnit { AudioOutputUnitStop(audioUnit) }
         }
     }
 

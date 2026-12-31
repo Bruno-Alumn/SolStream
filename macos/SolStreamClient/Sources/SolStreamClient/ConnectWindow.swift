@@ -454,6 +454,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// refreshing a window that is gone -- and could probe the PC again
     /// just as the picker connects to it.
     private func stopProbing() {
+        connectWaits = nil
         probe?.cancel()
         probeGeneration += 1
     }
@@ -578,7 +579,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                 hintVoice.hush()
             }
         }
-        connectButton.isEnabled = !state.address.isEmpty
+        connectButton.isEnabled = !state.address.isEmpty && connectWaits != state.address
 
         // "Paired" for the guide is about this Mac, not the host on show: a
         // Mac paired with one PC knows how this works.
@@ -732,6 +733,8 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                         }
                     }
                 }
+                let waits = self.connectWaits == address
+                self.connectWaits = nil
                 let address = local ?? address
                 self.answeredAt = Date()
                 if reachable { self.answered = address }
@@ -740,6 +743,10 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
                 self.state.addressProblem =
                     answer == .unknownName || answer == .ipv6Only ? answer : nil
                 self.state.latency = reachable ? elapsed : nil
+                if waits, self.state.addressProblem == nil {
+                    self.connectTapped()
+                    return
+                }
                 if !reachable, self.preferDiscoveredHost() { return }
                 if !reachable, self.preferAnotherRoute() { return }
                 // Remember it here rather than on Connect. Typing an address and
@@ -1065,6 +1072,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             if state.isReachable != true { scheduleProbe() }
             return
         }
+        connectWaits = nil
         state.address = typed
         state.name = discovered.first { $0.connectTarget == typed }?.name
         state.isReachable = nil
@@ -1078,6 +1086,10 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         scheduleProbe()
     }
 
+    /// The bare name Connect was pressed for before it was known in which
+    /// form it is found; the answer goes on with it.
+    private var connectWaits: String?
+
     @objc private func connectTapped() {
         let host = state.address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else {
@@ -1085,6 +1097,13 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             hintLabel.toolTip = hintLabel.stringValue
             hintLabel.textColor = DS.danger
             MainActor.assumeIsolated { hintVoice.reset(); _ = hintVoice.say(ConnectHint.enterAddress, priority: .high) }
+            return
+        }
+        // "studio-pc" may only be found as "studio-pc.local", which the probe
+        // under way is finding out.
+        if Self.isBareName(host), state.isReachable == nil, state.addressProblem == nil {
+            connectWaits = state.address
+            refresh()
             return
         }
         // Not a name that was found to lead nowhere: a typo would push a good

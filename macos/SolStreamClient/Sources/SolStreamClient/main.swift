@@ -464,8 +464,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.appsOnScreen(windowLinks: appWindows.map(\.link), streamLink: streamLink)
     }
 
+    /// Whether files are coming from the PC now. Not while the connection is
+    /// away: they wait for it up to 25 minutes, and may never come.
+    private var isReceivingNow: Bool {
+        fileReceiver.map { $0.hasFilesToCome && $0.agent.isSessionUp } ?? false
+    }
+
     /// ⌘Q in the middle of sending files dropped the rest of them without a
-    /// word. Asked about, but never in the way of the Mac shutting down,
+    /// word, and one of a file coming in deleted what had come. Asked about, but never in the way of the Mac shutting down,
     /// restarting or logging out, nor of an update that has already started
     /// the new copy.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -473,7 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || Self.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent) {
             return .terminateNow
         }
-        guard !quitAgreed, appWindows.contains(where: { $0.isSendingHere }) else {
+        guard !quitAgreed, appWindows.contains(where: { $0.isSendingHere }) || isReceivingNow else {
             return .terminateNow
         }
         // Not over a question already up, this one or another: the block below
@@ -491,7 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.perform { [weak self] in
             guard let self else { return }
             defer { self.quitAsked = false }
-            guard self.mayDropSends("Quit") else { return }
+            guard self.mayDropTransfers() else { return }
             self.quitAgreed = true
             sender.terminate(nil)
         }
@@ -508,6 +514,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let event, event.eventClass == AEEventClass(kCoreEventClass),
               event.eventID == AEEventID(kAEQuitApplication) else { return false }
         return event.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
+    }
+
+    /// Whether to quit with files on their way, as the person says.
+    private func mayDropTransfers() -> Bool {
+        guard let alert = AppWindow.quitAlert(
+            sending: appWindows.contains { $0.isSendingHere }, receiving: isReceivingNow,
+            pc: pcLabel(streamHost ?? pickerHost ?? "")) else { return true }
+        guard !askingAboutSends else { return false }
+        askingAboutSends = true
+        defer { askingAboutSends = false }
+        let goes = alert.runModal() == .alertSecondButtonReturn
+        Log.info("[transfer] Quit with files on their way: \(goes ? "goes on" : "called off")")
+        return goes
     }
 
     private var askingAboutSends = false
@@ -649,6 +668,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // back: opened from there, as any launcher is.
             guard !appWindows.isEmpty else { return open(link: link, moved: moved) }
             pendingOpen = link
+            // On a connection that has ended for good the picker could only
+            // show its old failure, and the launcher had to be clicked twice.
+            retryAsked = agent?.willReconnect == false
             closeForSwitch()
             return
         }

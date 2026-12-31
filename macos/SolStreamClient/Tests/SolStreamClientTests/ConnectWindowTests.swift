@@ -542,6 +542,39 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertTrue(shown(in: window).contains("Not paired"))
     }
 
+    /// Connect pressed before the PC has answered waits for the form of the
+    /// name that works, and not at all for one that leads nowhere.
+    func testConnectWaitsToLearnHowABareNameIsFound() throws {
+        for found in [true, false] {
+            var connected: [String] = []
+            let connect = ConnectWindow(onConnect: { connected.append($0) }, readTailscale: { .missing },
+                                        ask: {
+                                            Thread.sleep(forTimeInterval: 0.2)
+                                            return found && $0 == "studio-pc.local" ? .open : .unknownName
+                                        }, defaults: defaults)
+            addTeardownBlock { connect.close() }
+            let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === connect })
+            try pick("studio-pc", in: window)
+            let button = try XCTUnwrap(self.button("Connect", in: window))
+            button.performClick(nil)
+            XCTAssertEqual(connected, [])
+            XCTAssertFalse(button.isEnabled)
+            waitUntil { found ? !connected.isEmpty : button.isEnabled }
+            XCTAssertEqual(connected, found ? ["studio-pc.local"] : [])
+            if !found { XCTAssertTrue(shown(in: window).contains("Name not found")) }
+        }
+    }
+
+    private func button(_ title: String, in window: NSWindow) -> DS.Button? {
+        var match: DS.Button?
+        func walk(_ view: NSView) {
+            if let button = view as? DS.Button, button.title == title { match = button }
+            view.subviews.forEach(walk)
+        }
+        window.contentView.map(walk)
+        return match
+    }
+
     /// Paired under the bare name, it is still paired under the other.
     func testABareNamesPairingIsKept() throws {
         TokenStore.set("00112233445566778899aabbccddeeff", for: "studio-pc")
