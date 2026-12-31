@@ -411,12 +411,30 @@ final class FileTransferTests: XCTestCase {
         XCTAssertEqual(reports, stopped)
         XCTAssertFalse(away.canStop)
         XCTAssertEqual(try files(), [])
+        // Nor does the wait go on without them: it held up the next file, and
+        // could give up on it with the patience these had used.
+        away.receive(film)
+        XCTAssertTrue(TransferHold.shared.isHeld, "the next file waits for nothing")
+        // Quitting does not leave a stopped one's part to a disk that is busy.
+        waitUntil("it waits too") { !TransferHold.shared.isHeld }
+        XCTAssertEqual(try files().count, 1)
+        FileReceiver.disk.suspend()
+        away.stop()
+        XCTAssertEqual(try files().count, 1)
+        away.removeParts()
+        XCTAssertEqual(try files(), [])
+        FileReceiver.disk.resume()
 
         reports = []
         let before = receiver(over: agent), after = receiver(over: agent)
         before.receive(film)
         waitUntil("it is on its way") { offered.offsets == [0, 1000] }
-        before.replaced(by: after)
+        // By way of one that is gone by now.
+        autoreleasepool {
+            let between = receiver(over: agent)
+            before.replaced(by: between)
+            between.replaced(by: after)
+        }
         XCTAssertFalse(after.hasFilesToCome)
         XCTAssertTrue(after.canStop)
         after.stop()
@@ -443,6 +461,52 @@ final class FileTransferTests: XCTestCase {
         waitUntil("it is saved") { !reports.isEmpty }
         XCTAssertTrue(reports[0].hasPrefix("film.mov arrived"), reports[0])
         XCTAssertEqual(try files(), ["film.mov"])
+    }
+
+    /// The progress names the key only while the key would stop that file: not
+    /// once files are being sent, which it stops first, and again after. Said
+    /// anew each time, as a file that waits has no next percent to say it with.
+    func testTheProgressNamesTheKeyWhileItIsItsOwn() throws {
+        let dropped = folder.appendingPathComponent("a.txt")
+        try Data("one".utf8).write(to: dropped)
+        let look = AppWindow.lookAtFile, disk = DispatchSemaphore(value: 0)
+        let asked = expectation(description: "asked"), looked = expectation(description: "looked")
+        AppWindow.lookAtFile = {
+            asked.fulfill()
+            _ = disk.wait(timeout: .now() + 20)
+            defer { looked.fulfill() }
+            return look($0)
+        }
+        defer { AppWindow.lookAtFile = look }
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        app.showsWindows = false
+        app.agent = AgentConnection(host: "192.0.2.5")
+        app.streamHost = "192.0.2.5"
+        app.session = AppWindow.unshownSession()
+        app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                          width: 3600, height: 2338, isPrimary: true, isCaptured: true)
+        let window = try XCTUnwrap(app.addAppWindow(
+            target: RemoteWindow(id: 1, pid: 1, title: "A", className: "A", x: 0, y: 0, width: 800,
+                                 height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+            tile: CGRect(x: 0, y: 0, width: 800, height: 600)))
+        app.receiveFile(.init(id: Self.number, name: "film.mov", size: 3000),
+                        from: try XCTUnwrap(app.agent))
+        let waiting = FileReceiver.waitingText(name: "film.mov")
+        let withKey = AppDelegate.receivingNote(waiting, stops: true)
+        waitUntil("it waits for the connection") { window.shownNote == withKey }
+
+        XCTAssertTrue(window.filesDropped([dropped]))
+        XCTAssertEqual(window.shownNote, waiting, "the key would stop the files being sent")
+        wait(for: [asked], timeout: 10)
+        app.stopSendingFiles()
+        XCTAssertEqual(window.shownNote, withKey)
+        app.stopSendingFiles()
+        XCTAssertEqual(window.shownNote, FileReceiver.stoppedText(["film.mov"]))
+        waitUntil("the drop has ended") { !AppWindow.isSendingFiles }
+        disk.signal()
+        wait(for: [looked], timeout: 10)
+        window.close()
     }
 
     /// Quitting sees to a part file there is, and not to one still to be made:

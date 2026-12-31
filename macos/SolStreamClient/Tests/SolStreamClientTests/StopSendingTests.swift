@@ -34,10 +34,12 @@ final class StopSendingTests: XCTestCase {
         XCTAssertEqual(AppDelegate.stopFilesTitle(sending: false, receiving: false), "Stop Sending Files")
         XCTAssertEqual(AppDelegate.stopFilesTitle(sending: true, receiving: true), "Stop Sending Files")
         XCTAssertEqual(AppDelegate.stopFilesTitle(sending: false, receiving: true), "Stop Receiving Files")
-        XCTAssertEqual(AppDelegate.receivingNote("Receiving a.mov from the PC… 4%", sending: false),
+        XCTAssertEqual(AppDelegate.receivingNote("Receiving a.mov from the PC… 4%", stops: true),
                        "Receiving a.mov from the PC… 4% · ⌃⌘. stops")
-        XCTAssertEqual(AppDelegate.receivingNote("Receiving a.mov from the PC… 4%", sending: true),
+        XCTAssertEqual(AppDelegate.receivingNote("Receiving a.mov from the PC… 4%", stops: false),
                        "Receiving a.mov from the PC… 4%")
+        XCTAssertEqual(AppDelegate.receivingNote(FileReceiver.waitingText(name: "a.mov"), stops: true),
+                       "The connection to the PC dropped. a.mov goes on once it's back · ⌃⌘. stops")
         XCTAssertEqual(FileReceiver.stoppedText(["film.mov"]),
                        "Stopped receiving film.mov. To get it after all, send it again from the PC.")
         XCTAssertEqual(FileReceiver.stoppedText(["a", "b"]),

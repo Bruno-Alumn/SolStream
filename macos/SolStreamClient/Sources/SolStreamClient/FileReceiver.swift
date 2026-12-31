@@ -44,11 +44,13 @@ final class FileReceiver {
     /// have all come: it is only being saved then.
     private var fetching: (offer: Offer, part: URL,
                            stop: AgentConnection.UploadCancellation)?
-    /// The receiver this one replaced, whose last file may still be coming,
-    /// or be on its way here.
-    private weak var before: FileReceiver?
+    /// The receivers before this one, whose last files may still be coming, or
+    /// be on their way here. Each lives as long as its download.
+    private let before = NSHashTable<FileReceiver>.weakObjects()
     /// Waiting for the connection to come back, with the rest still queued.
     private var paused = false
+    /// The next look at whether it is back.
+    private var wait: DispatchWorkItem?
     /// Replaced by a new connection's receiver: nothing more is fetched here.
     private var abandoned = false
     /// The receiver that took this one's queue over, for a file that was
@@ -152,7 +154,7 @@ final class FileReceiver {
     func replaced(by receiver: FileReceiver) {
         guard !abandoned else { return }
         abandoned = true
-        receiver.before = self
+        for earlier in before.allObjects + [self] { receiver.before.add(earlier) }
         var waiting = queue
         queue.removeAll()
         // One still being opened is as good as queued.
@@ -180,20 +182,21 @@ final class FileReceiver {
 
     /// Whether anything is still to come that `stop` would stop.
     var canStop: Bool {
-        fetching != nil || opening != nil || !queue.isEmpty || before?.canStop == true
+        fetching != nil || opening != nil || !queue.isEmpty
+            || before.allObjects.contains { $0.canStop }
     }
 
     /// Stop the file coming from the PC and those waiting after it: nothing of
     /// them is kept, and the PC lets go of them. Files already saved stay. At
     /// once, not when the PC next answers, which it may be slow to do.
     func stop() {
-        let stopped = letGoOfAll()
+        let stopped = letGoOfAll().sorted { $0.id < $1.id }
         guard !stopped.isEmpty else { return }
         onReport?(Self.stoppedText(stopped.map { Self.safeName($0.name) }))
     }
 
     private func letGoOfAll() -> [Offer] {
-        var stopped = before?.letGoOfAll() ?? []
+        var stopped = before.allObjects.flatMap { $0.letGoOfAll() }
         if let fetching {
             // The download lets go of the offer itself, once what it last
             // asked for has come: that goes to a file nobody sees any more.
@@ -201,16 +204,20 @@ final class FileReceiver {
             self.fetching = nil
             current = nil
             currentParts = []
-            Self.disk.async { try? FileManager.default.removeItem(at: fetching.part) }
+            Self.remove(fetching.part)
             stopped.append(fetching.offer)
         }
         var waiting = queue
         queue.removeAll()
         if let opening {
             waiting.insert(opening.offer, at: 0)
-            // One made already is deleted by `next`.
-            stopOpening()
+            if let made = stopOpening() { Self.remove(made) }
         }
+        // Nothing waits for the connection any more. Left to run, the wait
+        // held up the next file, or gave up on it with these ones' patience.
+        wait?.cancel()
+        wait = nil
+        paused = false
         for offer in waiting {
             agent.cancelDownload(id: offer.id)
             Self.removePart(of: offer)
@@ -224,9 +231,10 @@ final class FileReceiver {
     func removeParts() {
         abandoned = true
         let parts = currentParts + [stopOpening()].compactMap { $0 }
-        for part in queue.compactMap(\.part) + parts {
+        for part in queue.compactMap(\.part) + parts + Self.going {
             try? FileManager.default.removeItem(at: part)
         }
+        before.allObjects.forEach { $0.removeParts() }
     }
 
     /// The file being opened is not this receiver's to fetch any more: see
@@ -345,6 +353,8 @@ final class FileReceiver {
             DispatchQueue.main.async {
                 // Still this receiver's, replaced or not, until it ends.
                 guard self.current == name, !stop.isCancelled else { return }
+                // All of it is here: only to be saved now.
+                if received >= offer.size { self.fetching = nil }
                 let percent = Self.percent(received: received, of: offer.size)
                 guard percent != self.lastPercent else { return }
                 self.lastPercent = percent
@@ -447,14 +457,22 @@ final class FileReceiver {
                   + "them again.")
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.waitForConnection(since: since)
-        }
+        let look = DispatchWorkItem { [weak self] in self?.waitForConnection(since: since) }
+        wait = look
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: look)
+    }
+
+    /// Part files on their way out: main thread only. Quitting does not leave
+    /// them to a disk that has not got to them yet.
+    private static var going: Set<URL> = []
+
+    private static func remove(_ part: URL) {
+        going.insert(part)
+        onDisk({ try? FileManager.default.removeItem(at: part) }) { _ in going.remove(part) }
     }
 
     private static func removePart(of offer: Offer) {
-        guard let part = offer.part else { return }
-        disk.async { try? FileManager.default.removeItem(at: part) }
+        if let part = offer.part { remove(part) }
     }
 
     private static func bytes(in part: URL?) -> Int64 {

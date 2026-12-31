@@ -2696,6 +2696,7 @@ public final class AgentConnection {
             return true
         }
         func next() {
+            guard !isStopped() else { return }
             send(["cmd": "download", "id": id, "offset": received]) { result in
                 guard !isStopped() else { return }
                 guard case .success(let message) = result else {
@@ -2727,8 +2728,7 @@ public final class AgentConnection {
                         }
                         received += Int64(chunk.count)
                         progress?(received)
-                        guard received < size else { return finish(.done) }
-                        if !isStopped() { next() }
+                        if received < size { next() } else { finish(.done) }
                     }
                 }
             }

@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The stream window showing files from the PC coming in, until the last
     /// report.
     private weak var receivingWindow: AppWindow?
+    /// How far the file from the PC has come, as last said there.
+    private var receivingProgress: String?
     var session: StreamSession?
     var appWindows: [AppWindow] = []
     private(set) var picker: AppPicker?
@@ -2544,6 +2546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.neighboursChanged(except: target.id)
         }
         appWindow.onFirstPlaced = { [weak self] in self?.bringBackNext() }
+        appWindow.onSendingChange = { [weak self] in self?.showReceiving() }
         appWindow.onScreenChange = { [weak self] in self?.screensChanged() }
         appWindow.onShownChange = { [weak self] in
             self?.refreshHiddenRate()
@@ -4921,10 +4924,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         receiving && !sending ? "Stop Receiving Files" : "Stop Sending Files"
     }
 
-    /// The progress of a file from the PC, with the key that stops it -- which
-    /// while files are being sent is theirs, and said beside them.
-    static func receivingNote(_ progress: String, sending: Bool) -> String {
-        sending ? progress : progress + " · ⌃⌘. stops"
+    /// The progress of a file from the PC, with the key that stops it, when
+    /// `stops`: while files are being sent the key is theirs, and one that has
+    /// all come is only being saved.
+    static func receivingNote(_ progress: String, stops: Bool) -> String {
+        guard stops else { return progress }
+        return (progress.hasSuffix(".") ? String(progress.dropLast()) : progress) + " · ⌃⌘. stops"
+    }
+
+    /// Say it, or say it anew: files began to be sent, or no longer are.
+    private func showReceiving() {
+        guard let receivingProgress else { return }
+        // One window for a download's progress, so none is left holding a
+        // percent when the keyboard moves to another.
+        let window = receivingWindow ?? frontAppWindow
+        receivingWindow = window
+        let stops = fileReceiver?.canStop == true && !appWindows.contains { $0.isSendingHere }
+        window?.holdNote(Self.receivingNote(receivingProgress, stops: stops), as: .receiving)
     }
 
     @objc func toggleMuteFromMenu() {
@@ -5214,7 +5230,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// A file sent from the PC: saved in Downloads › SolStream, and said in the
     /// stream window in front -- or, with none, by bouncing the Dock icon.
-    private func receiveFile(_ offer: FileReceiver.Offer, from agent: AgentConnection) {
+    /// Not private, for the tests.
+    func receiveFile(_ offer: FileReceiver.Offer, from agent: AgentConnection) {
         fileReceiver(for: agent).receive(offer)
     }
 
@@ -5250,19 +5267,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.picker?.tell(text)
                 }
                 self?.receivingWindow = nil
+                self?.receivingProgress = nil
                 if !NSApp.isActive {
                     NSApp.requestUserAttention(.informationalRequest)
                 }
             }
             // Held in the window in front, until the report replaces it.
             receiver.onProgress = { [weak self] text in
-                guard let self else { return }
-                // One window for a download's progress, so none is left
-                // holding a percent when the keyboard moves to another.
-                let window = self.receivingWindow ?? self.frontAppWindow
-                self.receivingWindow = window
-                let sending = self.appWindows.contains { $0.isSendingHere }
-                window?.holdNote(Self.receivingNote(text, sending: sending), as: .receiving)
+                self?.receivingProgress = text
+                self?.showReceiving()
             }
             // The old connection's queue: taken over, or said to be lost.
             fileReceiver?.replaced(by: receiver)

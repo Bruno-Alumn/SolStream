@@ -145,7 +145,11 @@ final class AppWindow: NSObject, NSWindowDelegate {
         didSet { if !isSendingFiles { TransferHold.shared.set(false, for: "sending") } }
     }
     /// Stops this window's files on their way to the PC when it closes.
-    private var sendingFiles: AgentConnection.UploadCancellation?
+    private var sendingFiles: AgentConnection.UploadCancellation? {
+        didSet { onSendingChange?() }
+    }
+    /// `isSendingHere` may have changed.
+    var onSendingChange: (() -> Void)?
     /// Told the host clipboard's new sequence once dropped files are on it,
     /// so the clipboard sync does not put an older Mac copy over them.
     var onHostClipboardSet: ((Int) -> Void)?
@@ -1973,7 +1977,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         // are a picture of what lies over it there.
         closeOwned()
         endWayOut()
-        sendingFiles?.cancel()
+        stopSendingFiles()
         lifeTimer?.invalidate()
         lifeTimer = nil
         // RunLoop.main keeps a repeating timer until it is invalidated.
@@ -2465,6 +2469,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// taken off the PC, those across stay, the rest stay on the Mac.
     func stopSendingFiles() {
         sendingFiles?.cancel()
+        onSendingChange?()
     }
 
     private func showComposition(_ text: String?) {
