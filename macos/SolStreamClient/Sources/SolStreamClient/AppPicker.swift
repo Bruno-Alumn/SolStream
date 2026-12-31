@@ -354,7 +354,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     // MARK: - Contents
 
-    func present(windows: [RemoteWindow], apps: [RemoteApp]) {
+    /// - Parameter complete: false when the PC gave no list of its apps;
+    ///   `listFailed` then says so.
+    func present(windows: [RemoteWindow], apps: [RemoteApp], complete: Bool = true) {
         // This is now a refresh as well as a first fill: the host says whenever a
         // window opens or closes anywhere on the PC. Two things follow.
         //
@@ -392,6 +394,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // A row gone is a quit done; its marker goes with it.
         quittingKeys.formIntersection(built.map(\.key))
         hasPresented = true
+        isIncomplete = !complete
         isAsking = false
         if !isBusy { setSpinning(false) }
         // Here is the list that had not come.
@@ -512,8 +515,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var failureIsConnection = false
 
     /// It is `listFailed`'s, and goes when a list comes.
-    /// The card does not call the PC empty meanwhile.
-    private var failureIsList = false { didSet { if failureIsList != oldValue { refreshEmpty() } } }
+    private var failureIsList = false
+
+    /// The PC has yet to give all of its list. Outlasts what is said of it,
+    /// which the connection's news takes the place of: the card must not call
+    /// the PC empty then either.
+    private(set) var isIncomplete = false { didSet { if isIncomplete != oldValue { refreshEmpty() } } }
 
     enum Failure { case connection, open, list }
     var failureShown: Failure? {
@@ -547,6 +554,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// as a PC with nothing on it. Not over an open's progress or failure. The
     /// connection's news takes its place.
     func listFailed(_ message: String) {
+        isIncomplete = true
         guard !isBusy, !showsFailure else { return }
         showFailure(message, isConnection: true)
         failureIsList = true
@@ -709,7 +717,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private func refreshEmpty() {
         let typed = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         let empty = isAsking ? "Asking the PC what it can run…"
-            : failureIsList ? nil : Self.emptyText(query: typed, hasPresented: hasPresented)
+            : Self.emptyText(query: typed, hasPresented: hasPresented, isIncomplete: isIncomplete)
         emptyLabel.stringValue = empty ?? ""
         emptyLabel.isHidden = !rows.isEmpty || empty == nil
         // Read out by VoiceOver on reaching the list, which is otherwise
@@ -720,8 +728,11 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     /// What the list says when it shows nothing: why, and the way out.
-    static func emptyText(query: String, hasPresented: Bool) -> String? {
+    static func emptyText(query: String, hasPresented: Bool, isIncomplete: Bool = false) -> String? {
         guard hasPresented else { return nil }
+        if isIncomplete {
+            return query.isEmpty ? nil : "Nothing listed matches \u{201C}\(query)\u{201D}."
+        }
         if !query.isEmpty {
             return "Nothing on the PC matches \u{201C}\(query)\u{201D}."
         }

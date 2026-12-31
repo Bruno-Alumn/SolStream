@@ -7,6 +7,9 @@ final class AppPickerEmptyTests: XCTestCase {
     func testASearchThatMatchesNothingSaysSo() {
         XCTAssertEqual(AppPicker.emptyText(query: "zzz", hasPresented: true),
                        "Nothing on the PC matches \u{201C}zzz\u{201D}.")
+        XCTAssertEqual(AppPicker.emptyText(query: "zzz", hasPresented: true, isIncomplete: true),
+                       "Nothing listed matches \u{201C}zzz\u{201D}.")
+        XCTAssertNil(AppPicker.emptyText(query: "", hasPresented: true, isIncomplete: true))
     }
 
     func testAnEmptyPCSaysSo() {

@@ -185,7 +185,33 @@ final class AppListAnswersTests: XCTestCase {
         agent.onDisplays?([])
         waitUntil("it is said") { list.failureShown == .list }
         XCTAssertEqual(spinners(in: list), 0)
-        app.pendingOpen = nil
+        // Told so, it is not opened by surprise at the next window.
+        XCTAssertNil(app.pendingOpen)
+    }
+
+    /// The connection drops and comes back with the list still not all there:
+    /// neither its news nor a further refusal leaves the PC called empty.
+    func testAnIncompleteListStaysSoAcrossAReconnect() throws {
+        let lock = NSLock()
+        var refusesWindows = false
+        let main = try list {
+            $0 == "windows" && !lock.withLock { refusesWindows }
+                ? #"{"type":"windows","windows":[]}"# : Self.refused
+        }
+        app.showAddPicker(host: "::1", agent: agent)
+        let adding = try XCTUnwrap(app.addPicker)
+        for list in [main, adding] { waitUntil("it is said") { list.failureShown == .list } }
+        lock.withLock { refusesWindows = true }
+        for list in [main, adding] {
+            list.showWaiting("Reconnecting…")
+            XCTAssertFalse(words(in: list).contains { $0.contains("no open windows") })
+            list.connectionIsBack()
+            XCTAssertNil(list.failureShown)
+            XCTAssertFalse(words(in: list).contains { $0.contains("no open windows") })
+        }
+        agent.onDisplays?([])
+        app.refillAddPicker?()
+        for list in [main, adding] { waitUntil("it is said again") { list.failureShown == .list } }
     }
 
     /// And one with nothing on it still says so.

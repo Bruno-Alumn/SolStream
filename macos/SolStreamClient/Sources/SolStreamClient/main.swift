@@ -949,6 +949,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return link.choice(windows: windows, apps: apps)
     }
 
+    /// Told that its list did not come, whoever clicked a launcher is not
+    /// waiting on it: the app opened by itself at some later refresh.
+    private func stopWaitingToOpen() {
+        pendingOpen = nil
+        launchWake?.stop()
+    }
+
     /// The application `pendingOpen` asks for, now that the picker has lists
     /// to find it in.
     private func openPending(windows: [RemoteWindow], apps: [RemoteApp], host: String,
@@ -1352,18 +1359,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             Log.error("[app] \(host) gave no list of its windows")
                             // Over a list from before, nothing: that one
                             // stands. But an app waiting to open would wait on.
-                            if shownWindows == nil || self.pendingOpen != nil {
+                            if shownWindows == nil || picker?.isIncomplete == true
+                                || self.pendingOpen != nil {
                                 picker?.listFailed("\(self.pcLabel(host)) didn't send its list of windows "
                                                    + "and apps. Choose Back, then connect again.")
+                                self.stopWaitingToOpen()
                             }
                             return
                         }
                         shownWindows = windows
-                        picker?.present(windows: windows, apps: apps)
+                        picker?.present(windows: windows, apps: apps, complete: cachedApps != nil)
                         if cachedApps == nil {
                             Log.error("[app] \(host) gave no list of its apps")
                             picker?.listFailed("\(self.pcLabel(host)) didn't send its list of apps. "
                                                + "Choose Back, then connect again.")
+                            self.stopWaitingToOpen()
                         }
                         self.pickerApps = apps
                         self.openPending(windows: windows, apps: apps, host: host, agent: agent)
@@ -3875,7 +3885,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             guard let windows else {
                                 Log.error("[app] \(host) gave no list of its windows")
                                 // Over a list from before, nothing: that one stands.
-                                if shownWindows == nil {
+                                if shownWindows == nil || picker.isIncomplete {
                                     picker.listFailed("\(self.pcLabel(host)) didn't send its list of "
                                         + "windows and apps. Choose Cancel, then Add App again.")
                                 }
@@ -3889,8 +3899,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         // none at all put the selection on the first app.
                         guard let shown = shownWindows ?? windows.map(self.addable) else { return }
                         shownWindows = shown
-                        picker.present(windows: shown, apps: self.addPickerApps)
-                        if appsMissing, self.addPickerApps.isEmpty {
+                        let incomplete = appsMissing && self.addPickerApps.isEmpty
+                        picker.present(windows: shown, apps: self.addPickerApps, complete: !incomplete)
+                        if incomplete {
                             Log.error("[app] \(host) gave no list of its apps")
                             picker.listFailed("\(self.pcLabel(host)) didn't send its list of apps. "
                                               + "Choose Cancel, then Add App again.")
