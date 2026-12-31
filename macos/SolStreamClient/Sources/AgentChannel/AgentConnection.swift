@@ -1321,6 +1321,21 @@ public final class AgentConnection {
         }
     }
 
+    /// Ask the host something now, and say whether it answered. After the Mac
+    /// has slept, a connection that looks up may reach nobody.
+    /// - Parameter completion: on main. False as soon as the connection goes.
+    public func askWhetherItAnswers(completion: @escaping (Bool) -> Void) {
+        queue.async { [weak self] in
+            guard let self, self.sessionUp else {
+                return DispatchQueue.main.async { completion(false) }
+            }
+            self.enqueue(["cmd": "ping"]) { reply in
+                let answered = (try? reply.get()) != nil
+                DispatchQueue.main.async { completion(answered) }
+            }
+        }
+    }
+
     /// Give up a socket the host has not answered on for `seconds`, and knock
     /// at once. For the caller that knows the stream is as silent: the two
     /// together are a network that went away, and this socket is then the

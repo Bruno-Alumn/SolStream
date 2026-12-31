@@ -297,6 +297,64 @@ final class AppListAnswersTests: XCTestCase {
         app.agent?.disconnect()
     }
 
+    /// A stream on screen from a PC that, once the Mac is said to have woken,
+    /// answers or does not.
+    /// - Returns: how often it was asked for a stream in the seconds after.
+    private func streamsAskedForAfterAWake(answering: Bool) throws -> Int {
+        let token = "00112233445566778899aabbccddeeff"
+        let lock = NSLock()
+        var asleep = false
+        var asked = 0
+        host = ScriptedHost { _, connection in
+            guard let channel = connection.greetAndAuthenticate(token: token)?.channel else { return }
+            while let record = connection.readRecord(timeout: 30),
+                  let plain = try? channel.openAsHost(record),
+                  let request = ScriptedHost.json(String(decoding: plain, as: UTF8.self)),
+                  let command = request["cmd"] as? String {
+                if command == "media", request["op"] as? String == "open" {
+                    lock.withLock { asked += 1 }
+                }
+                if !answering, lock.withLock({ asleep }) { continue }
+                connection.sendRecord(command == "ping" ? #"{"type":"pong"}"#
+                    : command == "displays" ? ScriptedHost.displays : Self.refused,
+                                      sealedBy: channel)
+            }
+        }
+        agent = AgentConnection(host: "::1", port: try host.start(), token: token)
+        agent.connect()
+        waitUntil("connected") { agent.isSessionUp && !agent.displays.isEmpty }
+        app.showsWindows = false
+        app.agent = agent
+        app.streamHost = "::1"
+        app.session = AppWindow.unshownSession()
+        app.streamDisplay = try XCTUnwrap(agent.displays.first)
+        app.mediaRequest = AgentConnection.MediaRequest()
+        app.streamConfig = StreamConfig(audio: false)
+        let window = RemoteWindow(id: 1, pid: 1, title: "Notepad", className: "Notepad", x: 0, y: 0,
+                                  width: 800, height: 600, isOccluded: false, occludedBy: nil,
+                                  captionInset: 0)
+        XCTAssertNotNil(app.addAppWindow(
+            target: window, tile: CGRect(x: 0, y: 0, width: 800, height: 600), link: nil))
+        lock.withLock { asleep = true }
+        let woken = app.session
+        app.restartStreamAfterWake()
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        XCTAssertTrue(app.session === woken, "the network is given two seconds")
+        RunLoop.main.run(until: Date().addingTimeInterval(2))
+        XCTAssertEqual(app.session === woken, !answering)
+        return lock.withLock { asked }
+    }
+
+    func testAWakeRestartsTheStreamOfAPCThatAnswers() throws {
+        XCTAssertEqual(try streamsAskedForAfterAWake(answering: true), 1)
+    }
+
+    /// The silent session is left to end by itself, which is what connects
+    /// again; stopped, nothing did until the request had timed out.
+    func testAWakeLeavesAStreamOnADeadConnectionAlone() throws {
+        XCTAssertEqual(try streamsAskedForAfterAWake(answering: false), 0)
+    }
+
     /// Clicked while another app opens, a launcher whose list did not come is
     /// let go as it is when the list does: not opened after that one fails.
     func testALauncherDuringAnOpenIsNotKept() {

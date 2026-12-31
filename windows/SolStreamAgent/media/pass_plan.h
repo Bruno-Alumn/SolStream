@@ -52,6 +52,7 @@ public:
             rebuilds_ = 0;
             onTrial_ = false;
         }
+        if (end.software && end.encodedMs >= 0) { softwareHeld_ = true; }
         // A rebuild fails while the driver is still coming back -- no adapter
         // yet, or only the basic display adapter -- and that is the same loss,
         // not a reason to end the session.
@@ -67,7 +68,6 @@ public:
             rebuilds_ = 0;
             again_ = true;
             onTrial_ = true;
-            softwareHeld_ = true;
             avoidHardware_ = false;
             choice_ = EncoderChoice::Any;
             return Step::Again;
@@ -94,7 +94,8 @@ public:
         // carried is given it for the last try, or hardware that opens and
         // fails each time would end it.
         const bool last = rebuilds_ >= kRebuilds;
-        choice_ = avoidHardware_ || (last && softwareHeld_) ? EncoderChoice::SoftwareOnly
+        if (last && softwareHeld_) { avoidHardware_ = true; }
+        choice_ = avoidHardware_ ? EncoderChoice::SoftwareOnly
                 : !last && !end.software ? EncoderChoice::WaitForHardware
                                                          : EncoderChoice::Any;
         return Step::Rebuild;
@@ -110,9 +111,9 @@ private:
     bool again_ = false;
     /// Hardware was gone back to and has not held for a minute yet.
     bool onTrial_ = false;
-    /// The session has run on the software encoder, and left it for hardware.
+    /// The session has run on the software encoder.
     bool softwareHeld_ = false;
-    /// It failed then: not until it is gone back to again.
+    /// It failed then, or for a third time: not until it is gone back to again.
     bool avoidHardware_ = false;
     EncoderChoice choice_ = EncoderChoice::Any;
 };

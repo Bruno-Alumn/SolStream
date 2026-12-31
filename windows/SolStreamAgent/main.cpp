@@ -100,6 +100,7 @@
 #include "window_restore.h"
 #include "crash_report.h"
 #include "updater.h"
+#include "input_desktop.h"
 #include "integrity.h"
 #include "util.h"
 #include "wire_fields.h"
@@ -313,6 +314,8 @@ std::string PeerOf(SOCKET client) {
 /// takeover by; set where the thread first has the socket. A thread's own, so
 /// the functions further down that refuse a proof need not be handed it.
 thread_local std::string t_peer = "an unknown address";
+/// The connection this thread serves.
+thread_local SOCKET t_client = INVALID_SOCKET;
 
 /// A line every connection writes, whoever makes it: twenty in any ten
 /// seconds, and the rest counted. Each one used to be written, and a loop of
@@ -1815,6 +1818,7 @@ bool ShellExecuteBounded(const std::wstring& path, DWORD wait_ms, ProcessHandle&
 }
 
 bool HeldWindow(HWND window, bool* any);
+bool SessionRetired(SOCKET client);
 
 /// The window an application on the list has open, one that isn't streamed
 /// yet if there is one; null when it has none, or that can't be said for sure.
@@ -1870,6 +1874,13 @@ uint64_t LaunchAndWaitForWindow(const std::wstring& path, DWORD timeout_ms,
     HWND launcher = nullptr;
     while (GetTickCount64() < deadline) {
         Sleep(250);
+        // The Mac lost its network and is back on a new connection, which
+        // waits for this one to let go: a slow start kept it out until the
+        // window came, and then had nobody to tell.
+        if (SessionRetired(t_client)) {
+            Log("[agent] the Mac connected again during a launch; no longer waiting for its window");
+            return 0;
+        }
         // The first new window may be a splash screen or an updater's, closed
         // again before it is answered with: its id then named a window that
         // was gone, and the Mac was told nothing had opened while the
@@ -7327,27 +7338,6 @@ bool HiddenByApplication(const CURSORINFO& info) {
     return GetSystemMetrics(SM_MOUSEPRESENT) != 0;
 }
 
-/// The input desktop's name -- "Default" for the user's own, "Winlogon" for
-/// UAC, Ctrl+Alt+Del and the lock screen, "Screen-saver" -- or empty when it
-/// cannot be opened, which only those secure ones do to us.
-std::wstring InputDesktopName() {
-    HDESK input = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-    if (!input) {
-        return {};
-    }
-    wchar_t name[64] = {};
-    const BOOL named = GetUserObjectInformationW(input, UOI_NAME, name, sizeof(name), nullptr);
-    CloseDesktop(input);
-    return named ? name : L"";
-}
-
-/// Whether the desktop taking input is the user's own, rather than the lock
-/// screen, Ctrl+Alt+Del or a UAC prompt -- which a process in the user's
-/// session cannot open, or finds under another name.
-bool OnUserDesktop() {
-    return _wcsicmp(InputDesktopName().c_str(), L"Default") == 0;
-}
-
 /// What InputBlockedReason says when it cannot tell: no window in front for
 /// a moment, a process gone. The last answer stands.
 constexpr const char* kBlockedUnknown = "?";
@@ -7360,7 +7350,7 @@ constexpr const char* kBlockedUnknown = "?";
 /// way, kBlockedUnknown when it cannot be told.
 std::string InputBlockedReason(std::string& app) {
     app.clear();
-    const std::wstring desktop = InputDesktopName();
+    const std::wstring desktop = solstream::InputDesktopName();
     if (_wcsicmp(desktop.c_str(), L"Screen-saver") == 0) {
         return "screenSaver";
     }
@@ -7463,7 +7453,7 @@ DWORD WINAPI CursorWatcherProc(LPVOID parameter) {
         // opens a desktop handle; and asked of the reading now, not the last
         // report, or a lock screen that reads as hidden would alternate.
         const bool would_hide = read && HiddenByApplication(info);
-        const bool elsewhere = (!read || would_hide) && !OnUserDesktop();
+        const bool elsewhere = (!read || would_hide) && !solstream::OnUserDesktop();
         if (!read && !elsewhere) {
             // A failed read on the user's own desktop says nothing about the
             // application, so the last state stands and nothing is sent.
@@ -8143,6 +8133,7 @@ void ServeAndRetire(SOCKET client) {
     t_peer = PeerOf(client);
     // Loopback needs no token, so it is authorised from the start.
     StartCursorWatcher(client, !g_require_auth);
+    t_client = client;
     ServeClient(client);
     // Nothing more goes out on it from here. Between the channel's keys going
     // and the watchers letting go of the socket -- up to two seconds -- a push

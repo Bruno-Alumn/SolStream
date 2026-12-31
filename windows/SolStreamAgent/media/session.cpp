@@ -10,6 +10,7 @@
 #include "hardware_return.h"
 #include "host_stat.h"
 #include "input.h"
+#include "../input_desktop.h"
 #include "silent_client.h"
 #include "smt.h"
 #include "audio.h"
@@ -926,9 +927,11 @@ void MediaSession::Impl::RunCapture() {
                 break;
             }
             // Only while pictures are coming: a new capture of a source that
-            // gives none -- a locked PC, say -- never opens, and this one can
-            // go on sending its last.
-            if ((!encoder->Software() || MillisBetween(newFrameAt, Now()) < 1000.0)
+            // gives none never opens, and this one can go on sending its last.
+            // The desktop is asked too: a PC locked a moment ago still has a
+            // new frame to its name.
+            if ((!encoder->Software()
+                 || (MillisBetween(newFrameAt, Now()) < 1000.0 && OnUserDesktop()))
                 && g_hardwareReturn.Look(encoder->Software(),
                                          MillisBetween(encodingSince, Now()))) {
                 Log("[media] trying the hardware encoder again");

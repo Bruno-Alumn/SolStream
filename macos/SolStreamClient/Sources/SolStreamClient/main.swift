@@ -2858,17 +2858,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// by itself, or one a recovery started meanwhile, is left alone.
     /// A picture means one DECODED, as for the watchdog and the pill: after a
     /// wake, packets can come back to a decoder that shows nothing.
-    private func restartStreamAfterWake() {
-        guard let woken = session else { return }
+    ///
+    /// And only once the PC has answered. On a connection that died in the
+    /// night the restart was a request nobody heard, and it took away the
+    /// silent session whose end, after five seconds, is what connects again:
+    /// the stream was back ten seconds later than with no restart at all.
+    func restartStreamAfterWake() {
+        guard let woken = session, let agent else { return }
         let framesAtWake = woken.framesDecoded
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak woken] in
-            guard let self, let woken, self.session === woken,
-                  woken.framesDecoded == framesAtWake,
-                  !self.appWindows.isEmpty, !self.connectionLostShown,
-                  let host = self.streamHost, let agent = self.agent, agent.isConnected
-            else { return }
-            Log.info("[app] no picture since the Mac woke; restarting the stream from \(host)")
-            self.recoverMedia(host: host, agent: agent)
+        let notBefore = DispatchTime.now() + 2
+        agent.askWhetherItAnswers { [weak self, weak woken, weak agent] answers in
+            guard answers else { return }
+            DispatchQueue.main.asyncAfter(deadline: max(notBefore, .now())) {
+                guard let self, let woken, self.session === woken,
+                      woken.framesDecoded == framesAtWake,
+                      !self.appWindows.isEmpty, !self.connectionLostShown,
+                      let host = self.streamHost, let agent, self.agent === agent,
+                      agent.isConnected
+                else { return }
+                Log.info("[app] no picture since the Mac woke; restarting the stream from \(host)")
+                self.recoverMedia(host: host, agent: agent)
+            }
         }
     }
 
