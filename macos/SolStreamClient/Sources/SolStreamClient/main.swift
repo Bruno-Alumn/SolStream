@@ -43,7 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var connectWindow: ConnectWindow?
     var agent: AgentConnection?
     /// Files sent from the PC with Send to Mac; one per connection.
-    private var fileReceiver: FileReceiver?
+    /// Not private, for the tests.
+    var fileReceiver: FileReceiver?
     /// The stream window showing files from the PC coming in, until the last
     /// report.
     private weak var receivingWindow: AppWindow?
@@ -4710,7 +4711,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                          keyEquivalent: "")
         // A large send could be stopped only by closing its window: ⌃⌘.,
         // the Mac's own "stop" with SolStream's ⌃.
-        Self.reserve(hostMenu.addItem(withTitle: "Stop Sending Files",
+        // For files from the PC too, which only quitting stopped.
+        Self.reserve(hostMenu.addItem(withTitle: Self.stopFilesTitle(sending: true, receiving: false),
                                       action: #selector(stopSendingFiles), keyEquivalent: "."))
         hostMenu.addItem(.separator())
         // The stream's two quick switches, also in the quality pill's popover.
@@ -4905,8 +4907,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mode == .gaming ? "Gaming mouse" : "Desktop mouse"
     }
 
+    /// Files on their way to the PC first, then those coming from it.
     @objc func stopSendingFiles() {
-        appWindows.first { $0.isSendingHere }?.stopSendingFiles()
+        if let window = appWindows.first(where: { $0.isSendingHere }) {
+            window.stopSendingFiles()
+        } else {
+            fileReceiver?.stop()
+        }
+    }
+
+    /// The menu's words for what `stopSendingFiles` would stop now.
+    static func stopFilesTitle(sending: Bool, receiving: Bool) -> String {
+        receiving && !sending ? "Stop Receiving Files" : "Stop Sending Files"
+    }
+
+    /// The progress of a file from the PC, with the key that stops it -- which
+    /// while files are being sent is theirs, and said beside them.
+    static func receivingNote(_ progress: String, sending: Bool) -> String {
+        sending ? progress : progress + " · ⌃⌘. stops"
     }
 
     @objc func toggleMuteFromMenu() {
@@ -5243,7 +5261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // holding a percent when the keyboard moves to another.
                 let window = self.receivingWindow ?? self.frontAppWindow
                 self.receivingWindow = window
-                window?.holdNote(text, as: .receiving)
+                let sending = self.appWindows.contains { $0.isSendingHere }
+                window?.holdNote(Self.receivingNote(text, sending: sending), as: .receiving)
             }
             // The old connection's queue: taken over, or said to be lost.
             fileReceiver?.replaced(by: receiver)
@@ -5438,7 +5457,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(stopSendingFiles) {
-            return appWindows.contains { $0.isSendingHere }
+            let sending = appWindows.contains { $0.isSendingHere }
+            let receiving = fileReceiver?.canStop == true
+            menuItem.title = Self.stopFilesTitle(sending: sending, receiving: receiving)
+            return sending || receiving
         }
         if menuItem.action == #selector(cycleWindows(_:)) {
             let windows = cyclableWindows

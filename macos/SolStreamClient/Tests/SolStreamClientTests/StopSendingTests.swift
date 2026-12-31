@@ -28,6 +28,22 @@ final class StopSendingTests: XCTestCase {
                        + "on the PC. One item was left out too: only files can be sent, not folders.")
     }
 
+    /// The one key stops what is on its way: files being sent first, and those
+    /// from the PC say it is theirs only when it is.
+    func testTheMenuNamesWhatItStops() {
+        XCTAssertEqual(AppDelegate.stopFilesTitle(sending: false, receiving: false), "Stop Sending Files")
+        XCTAssertEqual(AppDelegate.stopFilesTitle(sending: true, receiving: true), "Stop Sending Files")
+        XCTAssertEqual(AppDelegate.stopFilesTitle(sending: false, receiving: true), "Stop Receiving Files")
+        XCTAssertEqual(AppDelegate.receivingNote("Receiving a.mov from the PC… 4%", sending: false),
+                       "Receiving a.mov from the PC… 4% · ⌃⌘. stops")
+        XCTAssertEqual(AppDelegate.receivingNote("Receiving a.mov from the PC… 4%", sending: true),
+                       "Receiving a.mov from the PC… 4%")
+        XCTAssertEqual(FileReceiver.stoppedText(["film.mov"]),
+                       "Stopped receiving film.mov. To get it after all, send it again from the PC.")
+        XCTAssertEqual(FileReceiver.stoppedText(["a", "b"]),
+                       "Stopped receiving 2 files. To get them after all, send them again from the PC.")
+    }
+
     /// ⌃⌘. is a key a stream keeps for the Mac, and the menu's action is the
     /// delegate's own.
     func testTheKeyStaysOnTheMac() {

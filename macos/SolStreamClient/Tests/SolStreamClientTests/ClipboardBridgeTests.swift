@@ -1011,16 +1011,14 @@ final class ClipboardBridgeTests: XCTestCase {
             var notes: [String] = []
             bridge.onFilesCopied = { notes.append($0) }
             let disk = DispatchSemaphore(value: 0)
-            let asks = expectation(description: "asks"), asked = expectation(description: "asked")
+            let asks = XCTestExpectation(description: "asks")
             asks.assertForOverFulfill = false
-            asked.assertForOverFulfill = false
             bridge.isFolder = { url in
                 asks.fulfill()
                 XCTAssertFalse(Thread.isMainThread)
                 XCTAssertEqual(url.lastPathComponent, "report")
                 _ = disk.wait(timeout: .now() + 10)
                 disk.signal()
-                asked.fulfill()
                 return true
             }
             bridge.folderPatience = meanwhile == .nothing ? 0.2 : 3600
@@ -1037,11 +1035,16 @@ final class ClipboardBridgeTests: XCTestCase {
             }
             func answer() {
                 disk.signal()
-                wait(for: [asked], timeout: 10)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                ClipboardBridge.folders.sync {}
+                // The answer is on the main queue by now, ahead of this.
+                let heard = expectation(description: "heard")
+                DispatchQueue.main.async { heard.fulfill() }
+                wait(for: [heard], timeout: 10)
             }
             sync()
-            wait(for: [asks], timeout: 10)
+            // Under load the note can come before the disk is even asked,
+            // which then it need not be.
+            if meanwhile != .nothing { wait(for: [asks], timeout: 10) }
             switch meanwhile {
             case .nothing:
                 waitUntil("said without it") { !notes.isEmpty }
@@ -1081,6 +1084,48 @@ final class ClipboardBridgeTests: XCTestCase {
             }
             disk.signal()
         }
+    }
+
+    /// Files copied before the stream, and others dropped on it before it had
+    /// the keyboard: "⌘V pastes", as the drop says, is what is true now, and
+    /// the word that copied files can't be pasted does not go over it.
+    func testADropBeforeTheKeyboardEndsTheNoteOnFilesCopiedEarlier() {
+        bridge.stop()
+        bridge.forgetHandledCopies()
+        pasteboard.clearContents()
+        pasteboard.writeObjects([URL(fileURLWithPath: "/tmp/report.pdf") as NSURL])
+        bridge = makeBridge(settleTime: 0)
+        var notes: [String] = []
+        bridge.onFilesCopied = { notes.append($0) }
+        bridge.isFolder = { _ in false }
+        streamHasKeyboard = false
+        func sync() {
+            bridge.syncNow()
+            for _ in 0..<5 where !fake.pendingReads.isEmpty {
+                fake.answerRead(sequence: 9, unchanged: true)
+                settle()
+            }
+            ClipboardBridge.folders.sync {}
+            let heard = expectation(description: "heard")
+            DispatchQueue.main.async { heard.fulfill() }
+            wait(for: [heard], timeout: 10)
+        }
+        bridge.start(resuming: false)
+        sync()
+        bridge.adopt(remoteSequence: 9)
+        streamHasKeyboard = true
+        sync(); sync()
+        XCTAssertEqual(notes, [], "said over the drop's own note")
+        // Nor after the sync was off for a moment.
+        bridge.stop()
+        bridge.start(resuming: true)
+        sync(); sync()
+        XCTAssertEqual(notes, [])
+        // The next copy of files is news again.
+        pasteboard.clearContents()
+        pasteboard.writeObjects([URL(fileURLWithPath: "/tmp/other.pdf") as NSURL])
+        sync(); sync()
+        XCTAssertEqual(notes, [ClipboardBridge.filesCopiedNote])
     }
 
     /// Copy a link, then open the stream or Switch App: a new bridge is built,

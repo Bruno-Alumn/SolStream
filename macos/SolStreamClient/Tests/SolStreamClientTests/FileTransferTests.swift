@@ -293,6 +293,158 @@ final class FileTransferTests: XCTestCase {
         XCTAssertEqual(lock.withLock { asked }, [Self.number, Self.number + 1])
     }
 
+    /// Stopped from the menu, a file on its way and the one after it are gone
+    /// at once, however long the PC takes over its next answer. The PC is told
+    /// to let go of both, nothing is left in Downloads, and a file sent later
+    /// comes as ever.
+    func testFilesFromThePCCanBeStopped() throws {
+        let offered = Offered(), lock = NSLock(), slow = DispatchSemaphore(value: 0)
+        var letGo: [UInt64] = []
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { request in
+                guard request["cmd"] as? String == "download" else { return #"{"ok":false}"# }
+                let id = (request["id"] as? NSNumber)?.uint64Value ?? 0
+                if request["cancel"] != nil { lock.withLock { letGo.append(id) } }
+                let answer = offered.answer(request)
+                if id == Self.number, request["offset"] as? Int == 1000 { slow.wait() }
+                return answer
+            }
+        }
+        let port = try host.start(); defer { host.stop() }
+        defer { slow.signal() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        let app = AppDelegate()
+        let receiver = FileReceiver(agent: agent)
+        app.fileReceiver = receiver
+        let item = NSMenuItem(title: "", action: #selector(AppDelegate.stopSendingFiles),
+                              keyEquivalent: "")
+        XCTAssertFalse(app.validateMenuItem(item), "nothing to stop yet")
+        var reports: [String] = [], progress: [String] = []
+        receiver.onReport = { reports.append($0) }
+        receiver.onProgress = { progress.append($0) }
+        func files() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: received.path)
+        }
+        let size = Int64(offered.body.count)
+        receiver.receive(.init(id: Self.number, name: "film.mov", size: size))
+        receiver.receive(.init(id: Self.number + 1, name: "b.mov", size: size))
+        waitUntil("the second part is asked for") { offered.offsets == [0, 1000] && progress.count > 1 }
+        XCTAssertEqual(try files().count, 1)
+        XCTAssertTrue(app.validateMenuItem(item))
+        XCTAssertEqual(item.title, "Stop Receiving Files")
+
+        app.stopSendingFiles()
+        XCTAssertEqual(reports, [FileReceiver.stoppedText(["film.mov", "b.mov"])],
+                       "it waited for the PC")
+        XCTAssertFalse(receiver.hasFilesToCome)
+        XCTAssertFalse(app.validateMenuItem(item))
+        XCTAssertFalse(TransferHold.shared.isHeld, "the Mac is kept awake for it")
+        FileReceiver.disk.sync {}
+        XCTAssertEqual(try files(), [])
+        app.stopSendingFiles()
+        XCTAssertEqual(reports.count, 1, "said again with nothing left to stop")
+
+        // One by the same name, while the PC still has the last answer to give.
+        let said = progress.count
+        receiver.receive(.init(id: Self.number + 2, name: "film.mov", size: size))
+        slow.signal()
+        waitUntil("the later one is saved") { reports.count == 2 }
+        XCTAssertTrue(reports.last?.hasPrefix("film.mov arrived") == true, "\(reports)")
+        XCTAssertEqual(try files(), ["film.mov"])
+        XCTAssertEqual(try Data(contentsOf: received.appendingPathComponent("film.mov")), offered.body)
+        XCTAssertEqual(offered.offsets, [0, 1000, 0, 1000, 2000], "more was asked of the one stopped")
+        XCTAssertEqual(lock.withLock { letGo.sorted() }, [Self.number, Self.number + 1])
+        XCTAssertEqual(progress.dropFirst(said).map { $0.contains(" 0%") }, [true, false, false, false])
+    }
+
+    /// Nor does a file have to be crossing to be stopped: one Downloads keeps
+    /// waiting, one waiting for the connection, and one the receiver before
+    /// is still fetching go too. One that has all come is saved.
+    func testAFileIsStoppedWhereverItIs() throws {
+        let offered = Offered(), slow = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { request in
+                guard request["cmd"] as? String == "download" else { return #"{"ok":false}"# }
+                let answer = offered.answer(request)
+                if request["offset"] as? Int == 1000 { slow.wait(); slow.signal() }
+                return answer
+            }
+        }
+        let port = try host.start(); defer { host.stop() }
+        defer { slow.signal() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        var reports: [String] = []
+        func receiver(over agent: AgentConnection) -> FileReceiver {
+            let receiver = FileReceiver(agent: agent)
+            receiver.onReport = { reports.append($0) }
+            return receiver
+        }
+        func files() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: received.path)
+        }
+        let film = FileReceiver.Offer(id: Self.number, name: "film.mov",
+                                      size: Int64(offered.body.count))
+        let stopped = [FileReceiver.stoppedText(["film.mov"])]
+
+        let opening = receiver(over: agent)
+        FileReceiver.disk.suspend()
+        opening.receive(film)
+        XCTAssertTrue(opening.canStop)
+        opening.stop()
+        XCTAssertFalse(opening.canStop)
+        FileReceiver.disk.resume()
+        FileReceiver.disk.sync {}
+        XCTAssertEqual(reports, stopped)
+        XCTAssertEqual(try files(), [])
+        XCTAssertEqual(offered.offsets, [])
+
+        reports = []
+        let away = receiver(over: AgentConnection(host: "192.0.2.5"))
+        let part = received.appendingPathComponent(".a.solstream-part")
+        try Data(count: 1000).write(to: part)
+        var waits = false
+        away.onProgress = { waits = waits || $0 == FileReceiver.waitingText(name: "film.mov") }
+        away.receive(.init(id: Self.number, name: "film.mov", size: film.size, part: part))
+        waitUntil("it waits for the connection") { waits }
+        away.stop()
+        FileReceiver.disk.sync {}
+        XCTAssertEqual(reports, stopped)
+        XCTAssertFalse(away.canStop)
+        XCTAssertEqual(try files(), [])
+
+        reports = []
+        let before = receiver(over: agent), after = receiver(over: agent)
+        before.receive(film)
+        waitUntil("it is on its way") { offered.offsets == [0, 1000] }
+        before.replaced(by: after)
+        XCTAssertFalse(after.hasFilesToCome)
+        XCTAssertTrue(after.canStop)
+        after.stop()
+        XCTAssertFalse(after.canStop)
+        FileReceiver.disk.sync {}
+        XCTAssertEqual(reports, stopped)
+        XCTAssertEqual(try files(), [])
+        slow.signal()
+
+        reports = []
+        let whole = receiver(over: agent)
+        // The disk opens the file, and then keeps the saving waiting.
+        let saves = DispatchSemaphore(value: 0)
+        defer { saves.signal() }
+        FileReceiver.disk.suspend()
+        whole.receive(film)
+        FileReceiver.disk.async { saves.wait() }
+        FileReceiver.disk.resume()
+        waitUntil("all of it has come") { !whole.canStop }
+        XCTAssertTrue(whole.hasFilesToCome)
+        whole.stop()
+        XCTAssertEqual(reports, [])
+        saves.signal()
+        waitUntil("it is saved") { !reports.isEmpty }
+        XCTAssertTrue(reports[0].hasPrefix("film.mov arrived"), reports[0])
+        XCTAssertEqual(try files(), ["film.mov"])
+    }
+
     /// Quitting sees to a part file there is, and not to one still to be made:
     /// asking for that one would wait for the disk, or macOS's question.
     func testAnOpeningCalledOffHasOnlyTheFileItMade() throws {

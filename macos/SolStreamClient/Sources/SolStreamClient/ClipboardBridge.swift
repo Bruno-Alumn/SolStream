@@ -1171,10 +1171,9 @@ final class ClipboardBridge {
         lastLocalChangeCount = pasteboard.changeCount
         // Files dropped since have a note of their own, which this one was not
         // to go over.
-        if let files = filesToTell {
-            toldFiles = files.changeCount
-            forgetFilesToTell()
-        }
+        if let files = filesToTell?.changeCount ?? filesNoteAtBaseline { toldFiles = files }
+        forgetFilesToTell()
+        filesNoteAtBaseline = nil
         // A write of the Mac's copy that fails after this must not send it
         // over what was just put on the PC's clipboard.
         retriedChangeCount = pasteboard.changeCount
@@ -1236,13 +1235,14 @@ final class ClipboardBridge {
     /// takes the keyboard, and a disk that was asleep, or a server that had
     /// gone, held up the picture and the first keys with it. One at a time,
     /// for every bridge: a server that has gone holds one thread, not one for
-    /// each stream opened meanwhile.
-    private static let folders = DispatchQueue(label: "com.solstream.copied-files",
+    /// each stream opened meanwhile. Not private, for the tests.
+    static let folders = DispatchQueue(label: "com.solstream.copied-files",
                                                qos: .userInitiated)
     /// The copy of files still to be said, its note once that is known, and
     /// what ends the asking.
     private var filesToTell: (changeCount: Int, note: String?,
-                              asking: AgentConnection.UploadCancellation)?
+                              asking: AgentConnection.UploadCancellation,
+                              patience: DispatchWorkItem)?
 
     private func tellFilesCopied(_ changeCount: Int) {
         guard toldFiles != changeCount, filesToTell?.changeCount != changeCount else { return }
@@ -1250,11 +1250,11 @@ final class ClipboardBridge {
         let urls = pasteboard.readObjects(forClasses: [NSURL.self],
                                           options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         let asking = AgentConnection.UploadCancellation()
-        filesToTell = (changeCount, nil, asking)
         // The first answer ends the asking; a second finds it ended.
         let answered: (String) -> Void = { [weak self] note in
             guard !asking.isCancelled else { return }
             asking.cancel()
+            self?.filesToTell?.patience.cancel()
             self?.filesToTell?.note = note
             self?.sayFilesCopied()
         }
@@ -1264,9 +1264,9 @@ final class ClipboardBridge {
                 answered(allFolders ? Self.foldersCopiedNote : Self.filesCopiedNote)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + folderPatience) {
-            answered(Self.filesCopiedNote)
-        }
+        let patience = DispatchWorkItem { answered(Self.filesCopiedNote) }
+        filesToTell = (changeCount, nil, asking, patience)
+        DispatchQueue.main.asyncAfter(deadline: .now() + folderPatience, execute: patience)
     }
 
     /// Said, and counted as said, only with a stream window there to say it
@@ -1282,6 +1282,7 @@ final class ClipboardBridge {
 
     private func forgetFilesToTell() {
         filesToTell?.asking.cancel()
+        filesToTell?.patience.cancel()
         filesToTell = nil
     }
 

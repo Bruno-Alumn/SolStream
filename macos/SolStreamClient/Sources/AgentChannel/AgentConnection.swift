@@ -2673,13 +2673,15 @@ public final class AgentConnection {
     /// and refuses all of one that has changed since it was offered. Answers on the main queue
     /// with whether every byte came, in order.
     ///
-    /// `completion` says how it ended: see `DownloadOutcome`.
+    /// `completion` says how it ended: see `DownloadOutcome`. Cancelled, it asks
+    /// for no more chunks and lets go of the offer.
     ///
     /// Written on a queue of its own, as a file sent is read on one: a disk
     /// that was asleep, or a server's, holds a write for seconds, and on
     /// `queue` that held every other request and the pings with it.
     public func download(id: UInt64, size: Int64, from start: Int64 = 0,
                          into handle: FileHandle,
+                         cancellation: UploadCancellation? = nil,
                          progress: ((Int64) -> Void)? = nil,
                          completion: @escaping (DownloadOutcome) -> Void) {
         let writer = FileWriter(handle)
@@ -2687,8 +2689,15 @@ public final class AgentConnection {
         func finish(_ outcome: DownloadOutcome) {
             DispatchQueue.main.async { completion(outcome) }
         }
+        func isStopped() -> Bool {
+            guard cancellation?.isCancelled == true else { return false }
+            self.cancelDownload(id: id)
+            finish(.stopped)
+            return true
+        }
         func next() {
             send(["cmd": "download", "id": id, "offset": received]) { result in
+                guard !isStopped() else { return }
                 guard case .success(let message) = result else {
                     // No answer: the connection went. The offer is still the
                     // host's, by number, so it is not let go of here.
@@ -2718,7 +2727,8 @@ public final class AgentConnection {
                         }
                         received += Int64(chunk.count)
                         progress?(received)
-                        if received < size { next() } else { finish(.done) }
+                        guard received < size else { return finish(.done) }
+                        if !isStopped() { next() }
                     }
                 }
             }
@@ -2756,6 +2766,8 @@ public final class AgentConnection {
         case refused(String?)
         /// It couldn't be written on this Mac. The offer is let go of.
         case unwritable
+        /// Cancelled here. The offer is let go of.
+        case stopped
         /// The connection went before it finished. The offer is kept: the
         /// host still has it, and a later connection can fetch it again.
         case lost
@@ -2814,7 +2826,7 @@ public final class AgentConnection {
         next()
     }
 
-    /// A way to stop an `upload` between chunks, from any thread.
+    /// A way to stop an `upload` or a `download` between chunks, from any thread.
     public final class UploadCancellation: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false

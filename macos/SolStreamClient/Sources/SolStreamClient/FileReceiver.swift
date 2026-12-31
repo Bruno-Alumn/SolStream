@@ -40,6 +40,13 @@ final class FileReceiver {
     /// The part file being opened for `current`. Nothing of it is asked for
     /// yet, so until it is open the file can still go with the queue.
     private var opening: Opening?
+    /// The file whose bytes are coming, and what stops them. Nil once they
+    /// have all come: it is only being saved then.
+    private var fetching: (offer: Offer, part: URL,
+                           stop: AgentConnection.UploadCancellation)?
+    /// The receiver this one replaced, whose last file may still be coming,
+    /// or be on its way here.
+    private weak var before: FileReceiver?
     /// Waiting for the connection to come back, with the rest still queued.
     private var paused = false
     /// Replaced by a new connection's receiver: nothing more is fetched here.
@@ -145,6 +152,7 @@ final class FileReceiver {
     func replaced(by receiver: FileReceiver) {
         guard !abandoned else { return }
         abandoned = true
+        receiver.before = self
         var waiting = queue
         queue.removeAll()
         // One still being opened is as good as queued.
@@ -168,6 +176,46 @@ final class FileReceiver {
               + "the first one."
             : "\(lost.count) files didn't arrive: SolStream connected to another PC. Send them "
               + "again from the first one.")
+    }
+
+    /// Whether anything is still to come that `stop` would stop.
+    var canStop: Bool {
+        fetching != nil || opening != nil || !queue.isEmpty || before?.canStop == true
+    }
+
+    /// Stop the file coming from the PC and those waiting after it: nothing of
+    /// them is kept, and the PC lets go of them. Files already saved stay. At
+    /// once, not when the PC next answers, which it may be slow to do.
+    func stop() {
+        let stopped = letGoOfAll()
+        guard !stopped.isEmpty else { return }
+        onReport?(Self.stoppedText(stopped.map { Self.safeName($0.name) }))
+    }
+
+    private func letGoOfAll() -> [Offer] {
+        var stopped = before?.letGoOfAll() ?? []
+        if let fetching {
+            // The download lets go of the offer itself, once what it last
+            // asked for has come: that goes to a file nobody sees any more.
+            fetching.stop.cancel()
+            self.fetching = nil
+            current = nil
+            currentParts = []
+            Self.disk.async { try? FileManager.default.removeItem(at: fetching.part) }
+            stopped.append(fetching.offer)
+        }
+        var waiting = queue
+        queue.removeAll()
+        if let opening {
+            waiting.insert(opening.offer, at: 0)
+            // One made already is deleted by `next`.
+            stopOpening()
+        }
+        for offer in waiting {
+            agent.cancelDownload(id: offer.id)
+            Self.removePart(of: offer)
+        }
+        return stopped + waiting
     }
 
     /// SolStream is quitting: no part of a file that will not be finished stays
@@ -284,17 +332,19 @@ final class FileReceiver {
         Log.info("[files] receiving \(offer.size) bytes from the PC"
                  + (start > 0 ? ", going on at \(start)" : ""))
         currentParts = [partial]
+        let stop = AgentConnection.UploadCancellation()
+        fetching = (offer, partial, stop)
         lastPercent = Self.percent(received: start, of: offer.size)
         if offer.size == 0 { lastPercent = 0 }
         onProgress?(Self.receivingText(name: name, percent: lastPercent, queued: queue.count))
         // Held strongly until the download ends, replaced or not: the part file
         // is this closure's to move or delete either way.
         agent.download(id: offer.id, size: offer.size, from: start, into: handle,
-                       progress: { received in
+                       cancellation: stop, progress: { received in
             // Told on the connection's queue; said on the main one, once a percent.
             DispatchQueue.main.async {
                 // Still this receiver's, replaced or not, until it ends.
-                guard self.current == name else { return }
+                guard self.current == name, !stop.isCancelled else { return }
                 let percent = Self.percent(received: received, of: offer.size)
                 guard percent != self.lastPercent else { return }
                 self.lastPercent = percent
@@ -302,6 +352,12 @@ final class FileReceiver {
                                                     queued: self.queue.count))
             }
         }) { outcome in
+            // However it ended: it has been said, and its part is gone.
+            guard !stop.isCancelled else {
+                Self.disk.async { try? handle.close() }
+                return
+            }
+            self.fetching = nil
             // The part file is done with, for good.
             func giveUp(_ report: String) {
                 Self.onDisk({
@@ -312,6 +368,8 @@ final class FileReceiver {
             switch outcome {
             case .done:
                 break
+            case .stopped:
+                return  // Only ever cancelled by `stop`; see above.
             case .lost:
                 Self.disk.async { try? handle.close() }
                 // From here on once there is a connection: the host still has
@@ -431,6 +489,15 @@ final class FileReceiver {
     static func receivingText(name: String, percent: Int, queued: Int) -> String {
         "Receiving \(AppWindow.shortName(name)) from the PC… \(min(max(percent, 0), 100))%"
             + (queued == 0 ? "" : " · \(queued) more to come")
+    }
+
+    /// What is said of files stopped here.
+    static func stoppedText(_ names: [String]) -> String {
+        names.count == 1
+            ? "Stopped receiving \(AppWindow.shortName(names[0])). To get it after all, send it "
+              + "again from the PC."
+            : "Stopped receiving \(names.count) files. To get them after all, send them again "
+              + "from the PC."
     }
 
     /// What the progress line says while the connection is away.
