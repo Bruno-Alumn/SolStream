@@ -8068,6 +8068,34 @@ void TestPassPlan() {
         CHECK(plan.Next(returning(10000)) == Step::Again);
         CHECK(plan.Next(lost(60000, false)) == Step::Rebuild);
         CHECK(plan.Choice() == EncoderChoice::WaitForHardware && plan.Rebuilds() == 1);
+        // Failing again and again after that, it is left for software.
+        CHECK(plan.Next(lost(3000, false)) == Step::Rebuild);
+        CHECK(plan.Choice() == EncoderChoice::WaitForHardware);
+        CHECK(plan.Next(lost(3000, false)) == Step::Rebuild);
+        CHECK(plan.Choice() == EncoderChoice::SoftwareOnly);
+    }
+    {
+        // Hardware is not back when it is tried, and the software encoder that
+        // opened instead is lost: hardware is not to blame.
+        PassPlan plan;
+        CHECK(plan.Next(returning(10000)) == Step::Again);
+        CHECK(plan.Next(lost(4000, true)) == Step::Rebuild);
+        CHECK(plan.Choice() == EncoderChoice::Any && plan.Rebuilds() == 1);
+    }
+    {
+        // Another window is asked for while the driver is coming back, and it
+        // is still not back: not the end.
+        PassPlan plan;
+        PassPlan::PassEnd end = lost(-1, false);
+        end.retarget = true;
+        CHECK(plan.Next(lost(30000, false)) == Step::Rebuild);
+        CHECK(plan.Next(end) == Step::Again);
+        CHECK(plan.Next(lost(-1, false)) == Step::Rebuild && plan.Rebuilds() == 2);
+        // During a try of hardware, the try goes on.
+        plan = PassPlan();
+        CHECK(plan.Next(returning(10000)) == Step::Again);
+        CHECK(plan.Next(end) == Step::Again && plan.Choice() == EncoderChoice::Any);
+        CHECK(plan.Next(lost(3000, false)) == Step::BackToSoftware);
     }
     {
         // The display's capture closing says nothing of the encoder.
@@ -8077,6 +8105,7 @@ void TestPassPlan() {
         end.display = true;
         CHECK(plan.Next(end) == Step::Rebuild);
         CHECK(plan.Choice() == EncoderChoice::WaitForHardware);
+        CHECK(plan.Next(lost(2000, false)) == Step::BackToSoftware);
     }
     {
         // The source closing ends it, and so does a first pass that never opens.

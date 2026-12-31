@@ -58,6 +58,8 @@ public:
         const bool lost = end.lost || (again_ && end.encodedMs < 0);
         again_ = false;
         if (end.retarget) {
+            // A driver still coming back is so for the new target too.
+            again_ = lost;
             choice_ = avoidHardware_ ? EncoderChoice::SoftwareOnly : EncoderChoice::Any;
             return Step::Again;
         }
@@ -65,11 +67,15 @@ public:
             rebuilds_ = 0;
             again_ = true;
             onTrial_ = true;
+            softwareHeld_ = true;
             avoidHardware_ = false;
             choice_ = EncoderChoice::Any;
             return Step::Again;
         }
         if (!lost) { return Step::End; }
+        // It was the software encoder that opened, and was lost: that says
+        // nothing of hardware.
+        if (end.software && end.encodedMs >= 0) { onTrial_ = false; }
         if (onTrial_ && !end.display) {
             onTrial_ = false;
             avoidHardware_ = true;
@@ -84,9 +90,12 @@ public:
         // after a driver reset. Not when the picture that was lost came from
         // the software encoder: this PC's hardware one would not open to begin
         // with, and waiting for it cost two failed rebuilds, over three
-        // seconds, each time. It is still tried first.
-        choice_ = avoidHardware_ ? EncoderChoice::SoftwareOnly
-                : rebuilds_ < kRebuilds && !end.software ? EncoderChoice::WaitForHardware
+        // seconds, each time. It is still tried first. A session software has
+        // carried is given it for the last try, or hardware that opens and
+        // fails each time would end it.
+        const bool last = rebuilds_ >= kRebuilds;
+        choice_ = avoidHardware_ || (last && softwareHeld_) ? EncoderChoice::SoftwareOnly
+                : !last && !end.software ? EncoderChoice::WaitForHardware
                                                          : EncoderChoice::Any;
         return Step::Rebuild;
     }
@@ -101,6 +110,8 @@ private:
     bool again_ = false;
     /// Hardware was gone back to and has not held for a minute yet.
     bool onTrial_ = false;
+    /// The session has run on the software encoder, and left it for hardware.
+    bool softwareHeld_ = false;
     /// It failed then: not until it is gone back to again.
     bool avoidHardware_ = false;
     EncoderChoice choice_ = EncoderChoice::Any;

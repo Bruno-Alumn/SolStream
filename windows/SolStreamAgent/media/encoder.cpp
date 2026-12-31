@@ -1245,7 +1245,7 @@ bool Encoder::Open(ID3D11Device* device, UINT width, UINT height, UINT fps,
         if (!hardware) {
             Log("[media] %s; falling back to software, which will not keep up at a "
                 "high resolution",
-                choice == EncoderChoice::SoftwareOnly ? "the hardware encoder failed again"
+                choice == EncoderChoice::SoftwareOnly ? "the hardware encoder did not hold"
                     : hardwareCount == 0 ? "no hardware H.264 encoder"
                                          : "no hardware H.264 encoder would open");
         }
