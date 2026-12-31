@@ -68,6 +68,15 @@ struct AdvancedColorInfo {
     uint32_t bits_per_channel;
 };
 
+/// The newer answer, from Windows 11 24H2 on.
+struct ColorModeInfo {
+    InfoHeader header;
+    uint32_t flags;
+    uint32_t colour_encoding;
+    uint32_t bits_per_channel;
+    uint32_t active_mode;  ///< 0 SDR, 1 wide colour, 2 HDR
+};
+
 struct AdvancedColorState {
     InfoHeader header;
     uint32_t enable;  ///< bit0
@@ -76,6 +85,8 @@ struct AdvancedColorState {
 constexpr int32_t kGetSourceName = 1;
 constexpr int32_t kGetAdvancedColorInfo = 9;
 constexpr int32_t kSetAdvancedColorState = 10;
+constexpr int32_t kGetAdvancedColorInfo2 = 15;
+constexpr uint32_t kColorModeHdr = 2;
 constexpr int32_t kGetDpiScale = -3;
 constexpr int32_t kSetDpiScale = -4;
 
@@ -1216,8 +1227,21 @@ void KeepHdrOff(const std::wstring& gdi_name, HdrWatch& watch, std::string& note
 bool VirtualDisplayHdrIsOn() {
     const std::wstring device = VirtualDisplayDevice();
     DISPLAYCONFIG_PATH_INFO path{};
+    if (device.empty() || !FindPathFor(device, path)) {
+        return false;
+    }
+    // Windows 11 24H2 tells HDR from its automatic colour management, which
+    // the older question answers "on" for as well.
+    ColorModeInfo mode{};
+    mode.header.type = kGetAdvancedColorInfo2;
+    mode.header.size = sizeof(mode);
+    mode.header.adapter = path.targetInfo.adapterId;
+    mode.header.id = path.targetInfo.id;
+    if (DisplayConfigGetDeviceInfo((DISPLAYCONFIG_DEVICE_INFO_HEADER*) &mode) == ERROR_SUCCESS) {
+        return mode.active_mode == kColorModeHdr;
+    }
     AdvancedColorInfo colour{};
-    return !device.empty() && FindPathFor(device, path) && HdrIsOn(path, colour);
+    return HdrIsOn(path, colour);
 }
 
 int VirtualDisplayOffScale() {

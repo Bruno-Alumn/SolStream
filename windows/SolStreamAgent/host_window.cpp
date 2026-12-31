@@ -1397,7 +1397,10 @@ void FitToContent(HWND window, float content_bottom, bool shrink) {
     // Smaller, rather than its last lines off the screen.
     const int fitted = FittedDpi((int) g_screen_dpi, wanted, room);
     const bool refit = ShouldRefit((int) g_dpi, fitted) && (shrink || fitted < (int) g_dpi);
-    if (!refit && wanted <= have + 1.0f && wanted >= have - 1.0f) {
+    // The width as well: Windows scales a window it moves to another scale from
+    // the size it had, which was a narrower one where the window was fitted.
+    const bool narrow = std::fabs(g_target->GetSize().width - metric::kWindowW) > 1.0f;
+    if (!refit && !narrow && wanted <= have + 1.0f && wanted >= have - 1.0f) {
         return;
     }
     if (refit) {
@@ -1413,14 +1416,15 @@ void FitToContent(HWND window, float content_bottom, bool shrink) {
     // and no further than the top of the work area.
     RECT at{};
     GetWindowRect(window, &at);
+    // A new width goes to both sides. Kept by its left edge, a window across two
+    // screens changed which one held most of it, and with that its scale and
+    // its width, and back again without end.
+    const LONG left = at.left + ((at.right - at.left) - width) / 2;
+    LONG top = at.top;
     if (placed && at.top + height > info.rcWork.bottom) {
-        const LONG top = (std::max)(info.rcWork.top, info.rcWork.bottom - height);
-        SetWindowPos(window, nullptr, at.left, top, width, height,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-        return;
+        top = (std::max)(info.rcWork.top, info.rcWork.bottom - height);
     }
-    SetWindowPos(window, nullptr, 0, 0, width, height,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(window, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /// The start of a painting: nothing is on the screen until it is drawn.
@@ -3612,9 +3616,18 @@ void ShowFromTray(HWND window) {
         if (!there && GetMonitorInfoW(to, &info)) {
             const LONG width = on_screen.right - on_screen.left;
             const LONG height = on_screen.bottom - on_screen.top;
+            // Centred as the size it will be there, at that screen's scale.
+            UINT x = 0, y = 0;
+            const UINT from = GetDpiForWindow(window);
+            LONG shown_width = width, shown_height = height;
+            if (from != 0 && SUCCEEDED(GetDpiForMonitor(to, MDT_EFFECTIVE_DPI, &x, &y))
+                && x != 0) {
+                shown_width = MulDiv((int) width, (int) x, (int) from);
+                shown_height = MulDiv((int) height, (int) x, (int) from);
+            }
             const RECT& work = info.rcWork;
-            const LONG left = work.left + (std::max)(0L, (work.right - work.left - width) / 2);
-            const LONG top = work.top + (std::max)(0L, (work.bottom - work.top - height) / 2);
+            const LONG left = work.left + (std::max)(0L, (work.right - work.left - shown_width) / 2);
+            const LONG top = work.top + (std::max)(0L, (work.bottom - work.top - shown_height) / 2);
             placement.rcNormalPosition = {left - primary.left, top - primary.top,
                                           left - primary.left + width, top - primary.top + height};
             placement.showCmd = IsIconic(window) ? SW_SHOWMINIMIZED : SW_HIDE;

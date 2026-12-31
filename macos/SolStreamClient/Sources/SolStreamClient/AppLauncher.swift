@@ -71,7 +71,7 @@ enum AppLauncher {
         let own = writtenIdentifier(of: bundle)
             .flatMap { $0.hasPrefix(opener + ".app.") ? $0 : nil }
         let plist = infoPlist(name: name,
-                              identifier: own ?? identifier(for: link, opener: opener))
+                              identifier: own ?? freeIdentifier(for: link, opener: opener, in: folder))
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Info.plist"))
 
@@ -114,7 +114,10 @@ enum AppLauncher {
             at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
             .filter { $0.pathExtension == "app" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        if let own = existing.first(where: { Self.link(inLauncher: $0)?.sameAppAnywhere(as: link) == true }) {
+        // The one at this very address first: an older SolStream made one for
+        // each, and the Dock may hold either.
+        if let own = existing.first(where: { Self.link(inLauncher: $0)?.sameApp(as: link) == true })
+            ?? existing.first(where: { Self.link(inLauncher: $0)?.sameAppAnywhere(as: link) == true }) {
             // Under the folder as the caller named it: a listing gives the
             // resolved path (/private/var for /var), another spelling of the
             // same place, which compared as a different launcher.
@@ -128,6 +131,18 @@ enum AppLauncher {
         candidates.append("\(base) (\(identifier(for: link, opener: "x").suffix(6)))")
         let urls = candidates.map { folder.appendingPathComponent("\($0).app", isDirectory: true) }
         return urls.first { !FileManager.default.fileExists(atPath: $0.path) } ?? urls[urls.count - 1]
+    }
+
+    /// `identifier`, or a variant of it where another launcher has it: one
+    /// remade at its PC's new address keeps the old address's, and another PC
+    /// can be at that one by now.
+    private static func freeIdentifier(for link: AppLink, opener: String, in folder: URL) -> String {
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        let taken = Set(items.filter { $0.pathExtension == "app" }.compactMap(writtenIdentifier(of:)))
+        let own = identifier(for: link, opener: opener)
+        guard taken.contains(own) else { return own }
+        return (2...).lazy.map { "\(own)-\($0)" }.first { !taken.contains($0) } ?? own
     }
 
     /// The bundle identifier a launcher at `url` was given. Read from the file:

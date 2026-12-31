@@ -4398,7 +4398,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agent.windows { [weak self, weak agent] listed in
                 if let found = listed?.first(where: { $0.id == opened.id }) {
                     DispatchQueue.main.async {
-                        self?.followOnATile(opened, as: found, answered: true, reason: reason)
+                        self?.followOnATile(opened, as: found, from: agent, answered: true,
+                                            reason: reason)
                     }
                     return
                 }
@@ -4406,8 +4407,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let shown = status.map { $0.isAlive && $0.isVisible && !$0.isMinimized } ?? false
                     let target = shown ? RemoteWindow.following(opened, status: status) : nil
                     DispatchQueue.main.async {
-                        self?.followOnATile(opened, as: target, answered: status != nil,
-                                            reason: reason)
+                        self?.followOnATile(opened, as: target, from: agent,
+                                            answered: status != nil, reason: reason)
                     }
                 }
             }
@@ -4439,11 +4440,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   - target: the window as the host last found it; nil when it has gone,
     ///     or the host did not answer (`answered` false).
     private func followOnATile(_ opened: OpenedWindow, as target: RemoteWindow?,
-                               answered: Bool, reason: String) {
+                               from asked: AgentConnection?, answered: Bool, reason: String) {
         let what = Follow.describe(opened)
         guard let target else {
-            // As in `followMissed`: asked about again with the next picture.
-            if !answered { missedOpens.add(opened) }
+            // As in `followMissed`: asked about again with the next picture --
+            // of this stream, not one opened since.
+            if !answered, let asked, asked === agent, !appWindows.isEmpty, !connectionLostShown {
+                missedOpens.add(opened)
+            }
             Log.info("[follow] not following \(what): "
                      + (answered ? "it has gone again" : "the PC did not answer"))
             return

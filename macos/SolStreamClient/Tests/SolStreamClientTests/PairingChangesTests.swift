@@ -87,7 +87,18 @@ final class PairingChangesTests: XCTestCase {
         XCTAssertEqual(try identifier(again), known)
         XCTAssertEqual(AppLauncher.all(in: apps), [away])
 
-        // Another PC's is another launcher, and the menu names both.
+        // Another PC's is another launcher, and the menu names both. By an
+        // identifier of its own, with the first PC's old address its now.
+        TokenStore.set(new, for: "192.168.1.20")
+        TokenStore.setName("OTHER-PC", for: "192.168.1.20")
+        let moved = try AppLauncher.make(home, icon: nil, opener: "x", in: apps)
+        XCTAssertNotEqual(moved.lastPathComponent, first.lastPathComponent)
+        let movedIdentifier = try identifier(moved)
+        XCTAssertNotEqual(movedIdentifier, known)
+        _ = try AppLauncher.make(home, icon: nil, opener: "x", in: apps)
+        XCTAssertEqual(try identifier(moved), movedIdentifier, "kept when it is made again")
+        try FileManager.default.removeItem(at: moved)
+        pair("192.168.1.20", "TEST-PC", old)
         _ = try AppLauncher.make(other, icon: nil, opener: "x", in: apps)
         XCTAssertEqual(AppLauncher.all(in: apps).count, 2)
         XCTAssertEqual(AppDelegate.dockOpenEntries(launchers: [home, away], last: away,
@@ -96,6 +107,24 @@ final class PairingChangesTests: XCTestCase {
                                                   streaming: [away]).isEmpty)
         XCTAssertEqual(AppDelegate.dockOpenEntries(launchers: [home, other], last: nil,
                                                    streaming: []).count, 2)
+    }
+
+    /// An older SolStream made a launcher for each address: the one for the
+    /// address in use is remade, not the first by name.
+    func testTheLauncherAtThisAddressIsRemadeFirst() throws {
+        let home = AppLink(host: "192.168.1.20", name: "Paint", path: #"C:\Paint.lnk"#)
+        var away = home
+        away.host = "100.101.102.103"
+        let apps = folder.appendingPathComponent("apps", isDirectory: true)
+        let first = try AppLauncher.make(home, icon: nil, opener: "x", in: apps)
+        let second = try AppLauncher.make(away, icon: nil, opener: "x", in: apps)
+        XCTAssertNotEqual(first.lastPathComponent, second.lastPathComponent, "not known as one PC yet")
+        pair(home.host, "TEST-PC", old)
+        pair(away.host, "TEST-PC", old)
+        XCTAssertEqual(AppLauncher.destination(for: home, in: apps).lastPathComponent,
+                       first.lastPathComponent)
+        XCTAssertEqual(AppLauncher.destination(for: away, in: apps).lastPathComponent,
+                       second.lastPathComponent)
     }
 
     /// Paired again at one address, a PC is not asked for again at another.
