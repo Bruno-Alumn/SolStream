@@ -65,8 +65,11 @@ final class AppListAnswersTests: XCTestCase {
         let read = DispatchSemaphore(value: 0)
         defer { read.signal() }
         let asked = expectation(description: "asked for its apps")
+        // Asked again when the news of the connection comes after the list is
+        // up. That took the whole test run down, and would wait here for good.
+        asked.assertForOverFulfill = false
         let list = try list { command in
-            if command == "apps" { asked.fulfill(); read.wait(); return Self.apps }
+            if command == "apps" { asked.fulfill(); read.wait(); read.signal(); return Self.apps }
             return command == "windows" ? Self.windows : Self.refused
         }
         wait(for: [asked], timeout: 20)
