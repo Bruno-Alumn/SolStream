@@ -49,7 +49,10 @@ Contrast: `text` on `ground` and `surface` is ≥ 14:1 in both themes; `textSeco
 | `headline` | 15 | semibold |
 | `body` | 13 | regular |
 | `caption` | 11 | medium |
+| `note` | 11 | regular |
 | `mono` | 12 | regular |
+
+`caption` is for a word or two: a chip, a state, a link. A sentence that explains what is above it is a `note`, never heavier than the label it belongs to.
 
 Labels are sentence case. No all-caps, no letter-spacing tricks.
 

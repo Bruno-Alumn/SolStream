@@ -40,7 +40,7 @@ constexpr float kDisplay = 26.0f;   // semibold — the wordmark
 constexpr float kTitle = 20.0f;     // semibold — the one sentence each screen leads with
 constexpr float kHeadline = 15.0f;  // semibold — a banner's first line
 constexpr float kBody = 13.0f;      // regular
-constexpr float kCaption = 11.0f;   // medium
+constexpr float kCaption = 11.0f;   // medium; a sentence is regular
 constexpr float kMono = 12.0f;      // regular, Cascadia Mono
 }  // namespace type
 

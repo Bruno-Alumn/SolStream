@@ -308,7 +308,7 @@ enum TokenPrompt {
             buttons.orientation = .horizontal
             buttons.spacing = DS.Space.x3
 
-            problem.font = DS.caption
+            problem.font = DS.note
             problem.textColor = DS.textSecondary
             problemRow.addArrangedSubview(problem)
 

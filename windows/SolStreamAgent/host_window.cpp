@@ -410,6 +410,8 @@ IDWriteTextFormat* g_fmt_headline = nullptr;
 IDWriteTextFormat* g_fmt_body = nullptr;
 IDWriteTextFormat* g_fmt_button = nullptr;
 IDWriteTextFormat* g_fmt_caption = nullptr;
+/// A caption's size for a sentence, never heavier than the label it explains.
+IDWriteTextFormat* g_fmt_note = nullptr;
 IDWriteTextFormat* g_fmt_mono = nullptr;
 
 /// Segoe UI Variable and Cascadia Mono ship with Windows 11. On anything older
@@ -452,6 +454,8 @@ bool CreateDeviceIndependentResources() {
                               DWRITE_FONT_WEIGHT_MEDIUM);
     g_fmt_caption = MakeFormat(L"Segoe UI Variable Text", type::kCaption,
                                DWRITE_FONT_WEIGHT_MEDIUM);
+    g_fmt_note = MakeFormat(L"Segoe UI Variable Text", type::kCaption,
+                            DWRITE_FONT_WEIGHT_NORMAL);
     g_fmt_mono = MakeFormat(L"Cascadia Mono", type::kMono,
                             DWRITE_FONT_WEIGHT_NORMAL);
     const D2D1_STROKE_STYLE_PROPERTIES round = D2D1::StrokeStyleProperties(
@@ -1620,7 +1624,7 @@ float DrawSummaryCard(const std::vector<SummaryLine>& lines, float pad, float to
         text_w.push_back(right - inset - text_left
                          - (line.button ? button_w.back() + space::kMd : 0.0f));
         detail_h.push_back(MeasureHeight(line.detail,
-                                         line.mono_detail ? g_fmt_mono : g_fmt_caption,
+                                         line.mono_detail ? g_fmt_mono : g_fmt_note,
                                          text_w.back()));
         height += (std::max)(title_h + (line.detail.empty() ? 0.0f : 2.0f + detail_h.back()),
                            line.button ? metric::kButtonH : 0.0f);
@@ -1648,7 +1652,7 @@ float DrawSummaryCard(const std::vector<SummaryLine>& lines, float pad, float to
         Text(line.title, g_fmt_body,
              D2D1::RectF(text_left, y, text_left + text_w[i], y + title_h), g_palette.text);
         if (!line.detail.empty()) {
-            Text(line.detail, line.mono_detail ? g_fmt_mono : g_fmt_caption,
+            Text(line.detail, line.mono_detail ? g_fmt_mono : g_fmt_note,
                  D2D1::RectF(text_left, y + title_h + 2.0f, text_left + text_w[i],
                              y + title_h + 2.0f + detail_h[i]),
                  g_palette.textSecondary);
@@ -1916,8 +1920,8 @@ void LayoutAndPaintSetup(HWND window) {
         // support article.
         y += space::kMd;
         const std::wstring log = L"Log: " + InstallLogPath();
-        const float log_h = MeasureHeight(log, g_fmt_caption, width);
-        Text(log, g_fmt_caption, D2D1::RectF(pad, y, right, y + log_h),
+        const float log_h = MeasureHeight(log, g_fmt_note, width);
+        Text(log, g_fmt_note, D2D1::RectF(pad, y, right, y + log_h),
              g_palette.textMuted);
         Spoken(kAccessLog, log, D2D1::RectF(pad, y, right, y + log_h));
         y += log_h;
@@ -1993,8 +1997,8 @@ void LayoutAndPaintSetup(HWND window) {
         }
         y += space::kSm;
         const std::wstring where = L"Installs to " + InstallDirectory();
-        const float where_h = MeasureHeight(where, g_fmt_caption, width);
-        Text(where, g_fmt_caption, D2D1::RectF(pad, y, right, y + where_h),
+        const float where_h = MeasureHeight(where, g_fmt_note, width);
+        Text(where, g_fmt_note, D2D1::RectF(pad, y, right, y + where_h),
              g_palette.textMuted);
         Spoken(kAccessWhere, where, D2D1::RectF(pad, y, right, y + where_h));
         y += where_h;
@@ -2010,8 +2014,8 @@ void LayoutAndPaintSetup(HWND window) {
                   L"asks you to trust its publisher, SignPath Foundation. It gives "
                   L"your Mac a screen of its own, so nothing on your monitor is "
                   L"streamed.";
-            const float about_h = MeasureHeight(about, g_fmt_caption, width);
-            Text(about, g_fmt_caption, D2D1::RectF(pad, y, right, y + about_h),
+            const float about_h = MeasureHeight(about, g_fmt_note, width);
+            Text(about, g_fmt_note, D2D1::RectF(pad, y, right, y + about_h),
                  g_palette.textMuted);
             Spoken(kAccessAboutDisplay, about, D2D1::RectF(pad, y, right, y + about_h));
             y += about_h;

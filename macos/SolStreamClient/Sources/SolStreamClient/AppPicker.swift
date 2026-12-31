@@ -21,7 +21,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private struct Row {
         let title: String
         let subtitle: String
-        /// Stable across the list, so the tile colour never depends on position.
+        /// The app's path, or its window: the same however the list is ordered.
         let key: String
         let isRunning: Bool
         let choice: Choice
@@ -1053,7 +1053,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let cell = tableView.makeView(withIdentifier: PickerCell.reuseIdentifier, owner: self)
             as? PickerCell ?? PickerCell()
         let monogram = cell.tile
-        monogram.configure(name: entry.title, key: entry.key)
+        monogram.configure(name: entry.title)
         cell.setAccessibilityCustomActions(customActions(for: entry))
         // Cached across reloads: the list redraws on every keystroke, and asking
         // the host again each time would make typing hit the network.
@@ -1211,7 +1211,7 @@ private final class PickerRowView: NSTableRowView {
 private final class PickerCell: NSTableCellView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("PickerCell")
 
-    let tile = DS.Monogram(name: "", key: "")
+    let tile = DS.Monogram(name: "")
     private let titleLabel = DS.label("")
     private let subtitleLabel = DS.label("", font: DS.caption, colour: DS.textMuted)
     private let actionLabel = DS.label("", font: DS.caption, colour: DS.textMuted)
@@ -1310,7 +1310,7 @@ private final class PickerCell: NSTableCellView {
         let ink = selected ? DS.accentTintInk : (hovered ? DS.textSecondary : DS.textMuted)
         subtitleLabel.textColor = ink
         actionLabel.textColor = ink
-        actionLabel.stringValue = !offersOpen ? "" : selected ? "Open  ↩" : hovered ? "Open" : ""
+        actionLabel.stringValue = !offersOpen ? "" : selected ? "↩" : hovered ? "Open" : ""
     }
 }
 

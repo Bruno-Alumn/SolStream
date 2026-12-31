@@ -114,6 +114,9 @@ public enum DS {
     public static var headline: NSFont { .systemFont(ofSize: 15, weight: .semibold) }
     public static var body: NSFont { .systemFont(ofSize: 13, weight: .regular) }
     public static var caption: NSFont { .systemFont(ofSize: 11, weight: .medium) }
+    /// A sentence that explains what is above it: a caption's size, but never
+    /// heavier than the label it belongs to.
+    public static var note: NSFont { .systemFont(ofSize: 11, weight: .regular) }
     /// Addresses, tokens, and numbers that change while you watch them — which
     /// is the reason they are monospaced: they do not reflow as the value moves.
     public static var mono: NSFont { .monospacedSystemFont(ofSize: 12, weight: .regular) }
@@ -399,23 +402,23 @@ public enum DS {
         }
     }
 
-    /// An application's tile: a deterministic monogram until the host sends the
-    /// real icon.
+    /// An application's tile: its initials until the host sends the real icon.
     ///
-    /// Tinted by hashing the executable path into four steps, so a given
-    /// application is always the same tile. Occupies the same slot and size a
-    /// real icon does, so the icon drops in later without reflow.
+    /// All of one neutral colour: blue is for what is selected, and a tint per
+    /// app said nothing. Occupies the same slot and size a real icon does, so
+    /// the icon drops in later without reflow.
     public final class Monogram: NSView {
         private let label = NSTextField(labelWithString: "")
         private var tint: NSColor? = DS.raised
 
-        public init(name: String, key: String) {
+        public init(name: String) {
             super.init(frame: NSRect(x: 0, y: 0, width: Metric.tile, height: Metric.tile))
             wantsLayer = true
             translatesAutoresizingMaskIntoConstraints = false
 
             label.stringValue = Self.initials(from: name)
             label.font = .systemFont(ofSize: 12, weight: .semibold)
+            label.textColor = DS.textSecondary
             label.alignment = .center
             label.translatesAutoresizingMaskIntoConstraints = false
             addSubview(label)
@@ -426,15 +429,16 @@ public enum DS {
                 label.centerXAnchor.constraint(equalTo: centerXAnchor),
                 label.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
-            configure(name: name, key: key)
+            configure(name: name)
         }
 
         /// Point a tile at another application, as a reused table cell does.
-        public func configure(name: String, key: String) {
+        public func configure(name: String) {
             label.stringValue = Self.initials(from: name)
             label.isHidden = false
             iconLayer.contents = nil
-            apply(step: Self.step(for: key))
+            tint = DS.raised
+            needsDisplay = true
         }
 
         @available(*, unavailable)
@@ -468,16 +472,6 @@ public enum DS {
             layer?.cornerCurve = .continuous
         }
 
-        private func apply(step: Int) {
-            switch step {
-            case 0: tint = DS.accentTint; label.textColor = DS.accentTintInk
-            case 1: tint = DS.raised;     label.textColor = DS.accentInk
-            case 2: tint = DS.raised;     label.textColor = DS.textSecondary
-            default: tint = DS.raised;    label.textColor = DS.text
-            }
-            needsDisplay = true
-        }
-
         public static func initials(from name: String) -> String {
             let words = name.split(whereSeparator: { $0 == " " || $0 == "-" || $0 == "_" })
                 .filter { $0.first?.isLetter == true || $0.first?.isNumber == true }
@@ -486,17 +480,6 @@ public enum DS {
             }
             let letters = name.filter { $0.isLetter || $0.isNumber }
             return String(letters.prefix(2)).uppercased()
-        }
-
-        /// FNV-1a, so the same path always lands on the same step regardless of
-        /// where the list happens to put it.
-        static func step(for key: String) -> Int {
-            var hash: UInt64 = 0xCBF2_9CE4_8422_2325
-            for byte in key.lowercased().utf8 {
-                hash ^= UInt64(byte)
-                hash = hash &* 0x0000_0100_0000_01B3
-            }
-            return Int(hash % 4)
         }
     }
 

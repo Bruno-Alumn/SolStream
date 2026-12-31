@@ -271,7 +271,7 @@ final class QualityPill: DS.Box {
         }
 
         func note(_ text: String) -> NSTextField {
-            let note = DS.label(text, font: DS.caption, colour: DS.textMuted)
+            let note = DS.label(text, font: DS.note, colour: DS.textMuted)
             note.lineBreakMode = .byWordWrapping
             note.maximumNumberOfLines = 3
             note.preferredMaxLayoutWidth = Self.contentWidth

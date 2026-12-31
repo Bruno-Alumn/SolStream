@@ -243,7 +243,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
         // A caption and a link, both quiet: this is advice for later, not the
         // way forward, which stays the one blue button.
-        tailscaleWords.font = DS.caption
+        tailscaleWords.font = DS.note
         tailscaleWords.textColor = DS.textMuted
         tailscaleWords.maximumNumberOfLines = 2
         tailscaleWords.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

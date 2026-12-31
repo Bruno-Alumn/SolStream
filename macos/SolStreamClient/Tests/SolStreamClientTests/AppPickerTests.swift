@@ -386,12 +386,12 @@ final class AppPickerTests: XCTestCase {
         picker.window.layoutIfNeeded()
         func verb() -> [String] {
             views(in: table.view(atColumn: 0, row: 0, makeIfNecessary: true))
-                .compactMap { ($0 as? NSTextField)?.stringValue }.filter { $0.hasPrefix("Open") }
+                .compactMap { ($0 as? NSTextField)?.stringValue }.filter { $0.contains("↩") }
         }
-        XCTAssertEqual(verb(), ["Open  ↩"])
+        XCTAssertEqual(verb(), ["↩"])
         table.reloadData(forRowIndexes: [0], columnIndexes: [0])
         picker.window.layoutIfNeeded()
-        XCTAssertEqual(verb(), ["Open  ↩"])
+        XCTAssertEqual(verb(), ["↩"])
     }
 
     /// With an app opening, Return and a click do nothing: no row offers them,
@@ -403,7 +403,7 @@ final class AppPickerTests: XCTestCase {
         func verbs() -> [String] {
             picker.window.layoutIfNeeded()
             return (0..<table.numberOfRows).flatMap { views(in: table.view(atColumn: 0, row: $0, makeIfNecessary: true)) }
-                .compactMap { ($0 as? NSTextField)?.stringValue }.filter { $0.hasPrefix("Open  ") }
+                .compactMap { ($0 as? NSTextField)?.stringValue }.filter { $0.contains("↩") }
         }
         XCTAssertEqual(verbs().count, 1)
         picker.showBusy("Opening…")

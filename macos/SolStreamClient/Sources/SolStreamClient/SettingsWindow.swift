@@ -208,8 +208,7 @@ final class SettingsPane: NSView {
     /// The heading and card together, for the test that photographs them.
     private(set) var updatesSection: NSView?
     let footnote = SettingsPane.caption(
-        "Quality, frame rate, codec and the PC's sound apply by restarting the picture "
-        + "for a moment.")
+        "Changing quality, frame rate, codec or the PC's sound restarts the picture.")
 
     /// The words on the rows that only mean something with sound on, and with
     /// the mouse in gaming mode. Dimmed with their controls when they do not.
@@ -1025,10 +1024,10 @@ final class SettingsPane: NSView {
         NSWorkspace.shared.open(AppLauncher.folder)
     }
 
-    /// Supporting text under a row: `caption` in `textMuted`, wrapping.
+    /// Supporting text under a row: `note` in `textMuted`, wrapping.
     private static func caption(_ text: String) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: text)
-        label.font = DS.caption
+        label.font = DS.note
         label.textColor = DS.textMuted
         label.isSelectable = false
         label.preferredMaxLayoutWidth = innerWidth
