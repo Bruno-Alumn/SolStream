@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <windows.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -33,6 +35,16 @@ inline int FittedDpi(int dpi, float wanted, int room) {
 /// two sizes, each asking for the other.
 inline bool ShouldRefit(int now, int fitted) {
     return fitted < now || fitted >= now + 8;
+}
+
+/// How much bigger a window is than its client area, or -1 by -1 where the two
+/// cannot be of the same window: one has no client area, or was resized between
+/// being asked for the one and the other.
+inline SIZE MeasuredFurniture(const RECT& window, const RECT& client) {
+    const LONG width = client.right - client.left, height = client.bottom - client.top;
+    const SIZE frame{window.right - window.left - width, window.bottom - window.top - height};
+    if (width <= 0 || height <= 0 || frame.cx < 0 || frame.cy < 0) { return SIZE{-1, -1}; }
+    return frame;
 }
 
 /// A screen's work area, and where a window goes on it, in pixels.

@@ -823,6 +823,17 @@ void TestDisplayEnd() {
     CHECK(HdrLeftOn("").empty());
 }
 
+void TestMeasuredFurniture() {
+    const auto is = [](SIZE size, LONG cx, LONG cy) { return size.cx == cx && size.cy == cy; };
+    // Windows' own title bar and borders, and an app that draws its own.
+    CHECK(is(MeasuredFurniture({100, 100, 916, 739}, {0, 0, 800, 600}), 16, 39));
+    CHECK(is(MeasuredFurniture({100, 100, 916, 708}, {0, 0, 800, 600}), 16, 8));
+    CHECK(is(MeasuredFurniture({0, 0, 800, 600}, {0, 0, 800, 600}), 0, 0));
+    // Not of one window: no client area, or resized in between.
+    CHECK(is(MeasuredFurniture({0, 0, 160, 28}, {0, 0, 0, 0}), -1, -1));
+    CHECK(is(MeasuredFurniture({0, 0, 700, 600}, {0, 0, 800, 500}), -1, -1));
+}
+
 void TestPlaceFitted() {
     const FitArea work{0, 0, 1920, 1040};
     const auto at = [&](int left, int top, int had, int width, int height) {
@@ -8102,6 +8113,7 @@ int wmain(int argc, wchar_t** argv) {
     TestSetUpFailureText();
     TestDisplayEnd();
     TestFittedDpi();
+    TestMeasuredFurniture();
     TestPlaceFitted();
     TestSoundEnd();
     TestSendRefusalSaidOnce();

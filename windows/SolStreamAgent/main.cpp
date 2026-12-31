@@ -87,6 +87,7 @@
 #include "tailscale.h"
 #include "transfer.h"
 #include "wake.h"
+#include "window_fit.h"
 #include "host_window.h"
 #include "installer.h"
 #include "links.h"
@@ -2530,8 +2531,21 @@ ClientLimits ClientSizeLimits(HWND window) {
         AdjustWindowRectEx(&furniture, style, FALSE, exStyle);
     }
     ClientLimits limits;
-    const LONG furnitureW = furniture.right - furniture.left;
-    const LONG furnitureH = furniture.bottom - furniture.top;
+    LONG furnitureW = furniture.right - furniture.left;
+    LONG furnitureH = furniture.bottom - furniture.top;
+    // What it has, where that can be measured. By its style alone Chrome and
+    // Discord, which draw their title bar in the client area, were taken to
+    // have Windows' own as well, and said to go a title bar smaller than they
+    // do; one with a menu bar, not as small.
+    RECT whole{}, client{};
+    if (!IsIconic(window) && !IsZoomed(window) && GetWindowRect(window, &whole)
+        && GetClientRect(window, &client)) {
+        const SIZE measured = solstream::MeasuredFurniture(whole, client);
+        if (measured.cx >= 0) {
+            furnitureW = measured.cx;
+            furnitureH = measured.cy;
+        }
+    }
     limits.minimum.x = std::max<LONG>(1, info.ptMinTrackSize.x - furnitureW);
     limits.minimum.y = std::max<LONG>(1, info.ptMinTrackSize.y - furnitureH);
     // A maximum only when the application set one: the prefill is the size of
