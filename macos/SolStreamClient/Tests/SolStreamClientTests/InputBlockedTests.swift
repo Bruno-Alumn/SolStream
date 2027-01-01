@@ -470,6 +470,7 @@ final class InputBlockedTests: XCTestCase {
     func testAQuietNoteIsNotShownInBetween() {
         _ = NSApplication.shared
         let app = AppDelegate(), window = AppWindow.unshown()
+        window.isKey = { true }
         app.appWindows = [window]
         defer { app.appWindows = []; window.close() }
         app.inputBlocked("elevated", app: "Task Manager")
@@ -477,6 +478,7 @@ final class InputBlockedTests: XCTestCase {
         window.tellQuietly("An update is ready.") { shown = true }
         app.inputBlocked("secureDesktop", app: nil)
         XCTAssertFalse(shown)
+        XCTAssertTrue(window.hasQuietNote)
         XCTAssertEqual(window.shownNote, AppDelegate.inputBlockedNote("secureDesktop", app: nil))
     }
 
