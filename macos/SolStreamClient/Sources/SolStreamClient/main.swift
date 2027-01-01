@@ -2563,7 +2563,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let host = self.streamHost ?? host
             // Read first: off the list, nothing holds it and it is gone.
             let heldBlockedNote = appWindow != nil && self.blockedWindow === appWindow
-            let goneOnPC = appWindow.flatMap { $0.closedOnPC ? $0.link?.name ?? target.title : nil }
+            let goneOnPC = appWindow.flatMap {
+                $0.goneWith ?? ($0.closedOnPC ? $0.link?.name ?? target.title : nil)
+            }
             self.appWindows.removeAll { $0 === appWindow }
             // A dialog of its that had to have a tile of its own goes with
             // it, as one shown over it does. A window its clicks opened in
@@ -2571,6 +2573,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for dialog in self.appWindows where dialog.ownerID == target.id {
                 Log.info("[follow] closing \"\(dialog.window?.title ?? "")\" "
                          + "(window \(dialog.remoteWindowID)): the window it belongs to closed")
+                // The last to go, it is the one that says why the list is back.
+                dialog.goneWith = goneOnPC
                 dialog.close()
             }
             // What it still had to say goes on in another, and not in one of
@@ -2693,9 +2697,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         appWindow.setInputBlocked(inputBlockedShort)
         appWindow.setKeyboardElsewhere(keyboardElsewhereNow)
-        if let note = inputBlockedNow {
-            appWindow.tell(note)
-            inputBlockedShown = true
+        // Held in the one somebody opened, which is the one they look at; one
+        // that came by itself leaves it where it is, if it is anywhere.
+        if let note = inputBlockedNow, blockedWindow == nil || !(quietly || beside) {
+            holdBlockedNote(note, in: appWindow)
+            if appWindow.hasKeyboard { MainActor.assumeIsolated { DS.announce(note) } }
         }
 
         // Size the host window to this one and pin it there. The window owns
@@ -5398,17 +5404,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputBlockedShort = Self.inputBlockedShort(reason, app: app)
         appWindows.forEach { $0.setInputBlocked(inputBlockedShort) }
         let window = reason == nil && !inputBlockedShown ? nil : frontAppWindow
-        // The note held before stayed up in a window left for another. In the
-        // one told now, the new note takes its place at once: with none for a
-        // moment, a quiet one counted as shown.
-        appWindows.filter { $0 !== window }.forEach { $0.withdrawHeld() }
-        if reason == nil && !inputBlockedShown { return }
-        // Held while it lasts: in full screen the subtitle is out of sight,
-        // and the note is all there is to say why clicks go nowhere.
-        window?.tell(note, for: reason == nil ? 8 : nil, spoken: false)
+        let wasShown = inputBlockedShown
+        if reason == nil {
+            // Told before the one held goes: with none for a moment, a quiet
+            // one counted as shown.
+            window?.tell(note, spoken: false)
+            appWindows.forEach { $0.withdrawHeld() }
+            blockedWindow = nil
+            inputBlockedShown = false
+            if !wasShown { return }
+        } else {
+            // Held while it lasts: in full screen the subtitle is out of sight,
+            // and the note is all there is to say why clicks go nowhere.
+            holdBlockedNote(note, in: window)
+        }
         MainActor.assumeIsolated { DS.announce(note) }
-        inputBlockedShown = reason != nil && window != nil
-        blockedWindow = reason == nil ? nil : window
     }
 
     /// The window the note is held in.
@@ -5417,10 +5427,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// That window closed. With the input still blocked, the one in front now
     /// holds the note. Not spoken, as it is no news.
     private func keepBlockedNote() {
-        guard let note = inputBlockedNow else { return }
-        let window = frontAppWindow
-        blockedWindow = window
+        guard let note = inputBlockedNow, let window = frontAppWindow else { return }
+        holdBlockedNote(note, in: window)
+    }
+
+    /// In that window and no other.
+    private func holdBlockedNote(_ note: String, in window: AppWindow?) {
         window?.tell(note, for: nil, spoken: false)
+        appWindows.filter { $0 !== window }.forEach { $0.withdrawHeld() }
+        blockedWindow = window
+        inputBlockedShown = window != nil
     }
 
     /// The subtitle's few words for it: the app by name when it is an
@@ -5439,6 +5455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputBlockedNow = nil
         inputBlockedShown = false
         inputBlockedShort = nil
+        blockedWindow = nil
         appWindows.forEach { $0.setInputBlocked(nil); $0.withdrawHeld() }
     }
 

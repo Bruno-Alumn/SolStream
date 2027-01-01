@@ -148,6 +148,93 @@ final class InputBlockedTests: XCTestCase {
         }
     }
 
+    private func streaming() -> AppDelegate {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        app.showsWindows = false
+        app.showList = { _, _ in }
+        app.agent = AgentConnection(host: "192.0.2.5")
+        app.streamHost = "192.0.2.5"
+        app.session = AppWindow.unshownSession()
+        app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                          width: 3600, height: 2338, isPrimary: true, isCaptured: true)
+        return app
+    }
+
+    /// Held by the app alone, as in use.
+    private func open(_ id: UInt64, _ title: String = "A", in app: AppDelegate, quietly: Bool = false,
+                      ownedBy owner: UInt64? = nil) {
+        autoreleasepool {
+            let window = app.addAppWindow(
+                target: RemoteWindow(id: id, pid: 1, title: title, className: "A", x: 0, y: 0, width: 800,
+                                     height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+                tile: CGRect(x: 0, y: 0, width: 800, height: 600), quietly: quietly)
+            XCTAssertNotNil(window)
+            window?.ownerID = owner
+        }
+    }
+
+    private func wait(_ what: String, until holds: () -> Bool) {
+        let end = Date().addingTimeInterval(10)
+        while !holds(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(holds(), what)
+    }
+
+    /// Blocked before the app was opened, it is still held while it lasts:
+    /// shown for 8 seconds, it was gone with the clicks still going nowhere.
+    /// In one window at a time, and back after another note shown over it.
+    @MainActor
+    func testTheNoteIsHeldInTheWindowOpenedMeanwhile() throws {
+        let app = streaming()
+        defer { app.leaveHost() }
+        app.inputBlocked("elevated", app: "Task Manager")
+        let held = try XCTUnwrap(app.inputBlockedNow)
+        func saying(_ note: String) -> [UInt64] {
+            autoreleasepool { app.appWindows.filter { $0.shownNote == note }.map(\.remoteWindowID) }
+        }
+        open(1, in: app)
+        XCTAssertEqual(saying(held), [1])
+        XCTAssertTrue(app.inputBlockedShown)
+        autoreleasepool { app.appWindows[0].tell("Saved a.txt", for: 0.05) }
+        XCTAssertEqual(saying("Saved a.txt"), [1])
+        wait("it is back") { saying(held) == [1] }
+
+        open(2, in: app)
+        XCTAssertEqual(saying(held), [2])
+        // By itself, and not where anyone looks.
+        open(3, in: app, quietly: true)
+        XCTAssertEqual(saying(held), [2])
+        autoreleasepool { app.appWindows.first { $0.remoteWindowID == 2 }?.close() }
+        wait("the next holds it") { saying(held) == [1] }
+
+        app.inputBlocked(nil, app: nil)
+        let over = try XCTUnwrap(AppDelegate.inputBlockedNote(nil, app: nil))
+        XCTAssertEqual(saying(over), [1])
+        // Nor held under that one.
+        autoreleasepool { app.appWindows[0].tell("Saved b.txt", for: 0.05) }
+        wait("nothing is left") { app.appWindows[0].shownNote == nil }
+    }
+
+    /// The app closes on the PC with a dialog of its in a window of its own,
+    /// which goes last: the list still says why it is back. A window of
+    /// another app closed here later is no reason to.
+    @MainActor
+    func testTheListSaysTheAppClosedWithItsDialog() throws {
+        for dialog in [true, false] {
+            let app = streaming()
+            defer { app.leaveHost() }
+            open(1, "Inbox", in: app)
+            open(2, "Print", in: app, ownedBy: dialog ? 1 : nil)
+            autoreleasepool { app.appWindows[0].hostWindowClosed(noticedBy: "push") }
+            if !dialog {
+                wait("it is gone") { app.appWindows.count == 1 }
+                autoreleasepool { app.appWindows[0].close() }
+            }
+            wait("the list is back") { app.picker != nil }
+            XCTAssertEqual(app.picker?.note, dialog ? "Inbox is no longer open on the PC." : nil)
+        }
+    }
+
     /// A quiet note waits under the held one, and is not taken as shown while
     /// one held note replaces another.
     @MainActor

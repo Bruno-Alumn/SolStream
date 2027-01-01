@@ -267,6 +267,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// The application went on the PC without being quit from here: it crashed,
     /// closed or started itself again, or the PC restarted.
     private(set) var closedOnPC = false
+    /// What closed on the PC and takes this window, a dialog of its, along.
+    var goneWith: String?
 
     /// Whether `now`, which the PC lists under a window's number, is another
     /// window than the one streamed under it. Windows gives a window's number
@@ -2487,14 +2489,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// or held until replaced when `seconds` is nil.
     ///
     /// A note held this way stands for the caller's own news -- the input
-    /// blocked -- and the next one told replaces it, as before. A transfer's
-    /// progress is held apart (`holdNote`), so a note told over it shows for
-    /// its full time and the progress comes back after.
+    /// blocked -- until the next one held, or `withdrawHeld`. One told for a
+    /// while shows over it, as over a transfer's progress (`holdNote`), and it
+    /// comes back after: a file saved does not unblock the input.
     ///
     /// - Parameter spoken: false when the caller has VoiceOver say it itself.
     func tell(_ text: String, for seconds: TimeInterval? = 8, spoken: Bool = true) {
         if let seconds {
-            noteState.hold(nil, as: .told)
             flashNote(text, for: seconds, spoken: spoken)
         } else {
             noteState.hold(text, as: .told)
