@@ -443,7 +443,7 @@ public final class AgentConnection {
     /// the new socket pushes.
     public var onPushesReset: (() -> Void)?
     /// A link clicked on the host, with SolStream chosen as its browser there,
-    /// to open on this Mac. Checked with `linkToOpen` before anything opens it.
+    /// to open on this Mac. Checked with `linkFromHost` before anything opens it.
     public var onOpenLink: ((String) -> Void)?
     /// A file sent from the host with Send to Mac: its offer number, name
     /// and size, to fetch with `download`.
@@ -4307,28 +4307,57 @@ public final class AgentConnection {
             popup: (message["popup"] as? Bool) ?? false)
     }
 
-    /// A link from the host that this Mac may open: web or mail, as the host
-    /// registered for, and nothing else -- not a file, not a script, not an
-    /// app's own scheme -- whatever the host sends.
-    public static func linkToOpen(_ text: String) -> URL? {
+    /// What becomes of a link clicked on the host.
+    public enum LinkFromHost: Equatable {
+        case open(URL)
+        /// It names the machine it is opened on, and it was clicked on the host.
+        case hostItself
+        case refused
+    }
+
+    /// Web or mail opens on this Mac, as the host registered for, and nothing
+    /// else -- not a file, not a script, not an app's own scheme -- whatever
+    /// the host sends.
+    public static func linkFromHost(_ text: String) -> LinkFromHost {
         guard text.utf8.count <= 8192,
               !text.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }),
               let url = URL(string: text), let scheme = url.scheme?.lowercased() else {
-            return nil
+            return .refused
         }
         switch scheme {
         case "http", "https":
-            guard let host = url.host, !host.isEmpty,
-                  // A name and password in the link: a phishing disguise, and
-                  // nothing a clicked link needs.
-                  url.user == nil, url.password == nil,
-                  !Self.isThisMachine(host) else { return nil }
-            return url
+            return webLink(text)
         case "mailto":
-            return text.count > "mailto:".count ? url : nil
+            return text.count > "mailto:".count ? .open(url) : .refused
         default:
-            return nil
+            return .refused
         }
+    }
+
+    /// A browser decodes the host and reads each odd letter in it as the plain
+    /// one: "%EF%BD%8Cocalhost" and "127%E3%80%820%E3%80%820%E3%80%821" are this
+    /// machine to it, and just odd names to `URL`. So the host is spelled out
+    /// the same way first, and that link is the one judged and opened.
+    private static func webLink(_ text: String) -> LinkFromHost {
+        let percent = UInt8(ascii: "%")
+        var parts = URLComponents(string: text)
+        if parts?.encodedHost?.utf8.contains(percent) == true {
+            // Put back decoded, it is written with the letters a browser reads.
+            let host = parts?.host
+            parts?.host = host
+        }
+        guard let url = parts?.url, let host = url.host(percentEncoded: true), !host.isEmpty,
+              // Still encoded, it is no name a browser would take.
+              host.utf8.allSatisfy({ $0 < 0x80 && $0 != percent }),
+              // A name and password in the link: a phishing disguise, and
+              // nothing a clicked link needs. Asked for as written: one that
+              // does not decode is nil otherwise, and passed for none.
+              url.user(percentEncoded: true) == nil,
+              url.password(percentEncoded: true) == nil else { return .refused }
+        // "0x" with nothing after it is 0 to a browser, and not to the system.
+        let plain = host.lowercased().split(separator: ".", omittingEmptySubsequences: false)
+            .map { $0 == "0x" ? "0" : $0 }.joined(separator: ".")
+        return isThisMachine(plain) ? .hostItself : .open(url)
     }
 
     /// Whether a host that asks for no token may be talked to, by the address

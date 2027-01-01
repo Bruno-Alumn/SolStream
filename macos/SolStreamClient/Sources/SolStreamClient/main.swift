@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var receivedFilesShown = false
     /// For the tests.
     var showInFinder: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+    var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var session: StreamSession?
     var appWindows: [AppWindow] = []
     private(set) var picker: AppPicker?
@@ -5396,6 +5397,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// second, and this keeps a program on the PC from opening tab after tab
     /// here. The first held back is said in the stream window.
     private var linkLimit = LinkRateLimit()
+    /// The same for the notes about links that don't open.
+    private var refusedLinkLimit = LinkRateLimit()
 
     /// The app on the PC that gets what is typed here instead of the streamed
     /// one, kept for a window opened while it lasts. Each window shows it while
@@ -5508,14 +5511,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openLinkFromPC(_ text: String) {
-        guard let url = AgentConnection.linkToOpen(text) else {
-            Log.info("[links] the PC sent a link this Mac won't open; ignored")
-            return
+        let url: URL
+        switch AgentConnection.linkFromHost(text) {
+        case .open(let link): url = link
+        case .hostItself: return refuseLink(Self.linkToThePCNote)
+        case .refused: return refuseLink(Self.linkRefusedNote)
         }
         switch linkLimit.take() {
         case .open:
             Log.info("[links] opening a \(url.scheme ?? "") link from the PC")
-            NSWorkspace.shared.open(url)
+            openLink(url)
         case .firstHeldBack:
             Log.info("[links] more than ten links from the PC in a minute; holding the rest back")
             // Not only a key window: the links that did open took the focus.
@@ -5525,6 +5530,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.info("[links] held back a link from the PC")
         }
     }
+
+    /// Said, as the click did nothing: the PC handed the link over and opens
+    /// it nowhere else. Ten times a minute at most, like the links that open.
+    private func refuseLink(_ note: String) {
+        Log.info("[links] the PC sent a link this Mac won't open; ignored")
+        if refusedLinkLimit.take() == .open { frontAppWindow?.tell(note) }
+    }
+
+    static let linkToThePCNote = "SolStream didn't open a link from the PC: it points to the PC "
+        + "itself. Paste it into a browser there."
+    static let linkRefusedNote = "SolStream didn't open a link from the PC: only ordinary web and "
+        + "mail links open on this Mac."
 
     static func forgetAllAlert() -> NSAlert {
         let alert = NSAlert()
