@@ -679,9 +679,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
         windowWithKeyboard != nil
     }
 
+    /// Not private, for the tests: no window is key there.
+    lazy var isKey: () -> Bool = { [weak self] in self?.window?.isKeyWindow == true }
+
     /// The PC's window that is typed into: this one's, or a dialog's over it.
     var windowWithKeyboard: UInt64? {
-        window?.isKeyWindow == true ? remoteWindowID
+        isKey() ? remoteWindowID
             : ownedWindows.first { $0.isKey }?.remoteWindowID
     }
 
@@ -2555,6 +2558,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
         guard noteState.showsQuiet, let text = noteState.quiet else {
             quietExpiry?.cancel()
             quietExpiry = nil
+            return
+        }
+        // Its turn came with the person gone to another window: not shown to
+        // nobody and counted as told. It is offered again where they are.
+        guard onQuietShown == nil || hasKeyboard else {
+            noteState.quiet = nil
+            onQuietShown = nil
             return
         }
         guard quietExpiry == nil else { return }

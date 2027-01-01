@@ -235,54 +235,164 @@ final class InputBlockedTests: XCTestCase {
         XCTAssertEqual(shown(), "Saved a.txt")
     }
 
+    /// The keyboard goes to that window, or to another application, as it does
+    /// in the middle of a window opening or closing: nothing is waited for.
+    private func go(to id: UInt64?, in app: AppDelegate) {
+        autoreleasepool {
+            let all = app.appWindows
+            let had = all.filter { $0.isKey() }
+            all.forEach { $0.isKey = { false } }
+            had.forEach { $0.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification)) }
+            guard let next = all.first(where: { $0.remoteWindowID == id }) else { return }
+            next.isKey = { true }
+            next.onKeyboardChange?()
+        }
+    }
+
+    /// What was put off until it is over has been done.
+    private func settle() {
+        var passed = false
+        DispatchQueue.main.async { DispatchQueue.main.async { passed = true } }
+        wait("the main queue") { passed }
+    }
+
+    private func saying(_ note: String, in app: AppDelegate) -> [UInt64] {
+        autoreleasepool { app.appWindows.filter { $0.shownNote == note }.map(\.remoteWindowID) }
+    }
+
+    private func waiting(in app: AppDelegate) -> [UInt64] {
+        autoreleasepool { app.appWindows.filter { $0.hasQuietNote }.map(\.remoteWindowID) }
+    }
+
+    private let noSound = HostNotes.text(for: .noSoundDevice)
+
+    /// Two windows, the first with the keyboard, the blocked note, and under
+    /// it one that can wait.
+    private func blockedWithOneWaiting() -> AppDelegate {
+        let app = streaming()
+        open(1, in: app)
+        open(2, in: app)
+        go(to: 1, in: app)
+        app.inputBlocked("elevated", app: "Task Manager")
+        app.pictureLive = true
+        app.hostConditionsChanged(.noSoundDevice)
+        settle()
+        XCTAssertEqual(saying(app.inputBlockedNow ?? "", in: app), [1])
+        XCTAssertEqual(waiting(in: app), [1])
+        XCTAssertEqual(saying(noSound, in: app), [])
+        return app
+    }
+
     /// A note that can wait goes along to the window the person goes to. Left
     /// waiting in the first, it came up there once the blocked note had gone,
     /// behind the one being used, and was never said again.
     @MainActor
     func testAWaitingNoteFollowsTheKeyboard() throws {
+        let app = blockedWithOneWaiting()
+        defer { app.leaveHost() }
+        // Another application is in front, and the block ends: kept for later.
+        go(to: nil, in: app)
+        app.inputBlocked(nil, app: nil)
+        settle()
+        XCTAssertEqual(waiting(in: app), [])
+        app.inputBlocked("elevated", app: "Task Manager")
+        go(to: 1, in: app)
+        settle()
+        XCTAssertEqual(waiting(in: app), [1])
+
+        // A third window takes the keyboard as it opens, and then the note
+        // that the input is blocked: the other waits there too, and comes back
+        // from there, so it was not taken as told in between.
+        open(3, in: app)
+        go(to: 3, in: app)
+        settle()
+        XCTAssertEqual(saying(noSound, in: app), [])
+        XCTAssertEqual(waiting(in: app), [3])
+        go(to: 2, in: app)
+        settle()
+        // Not blocked there: shown, for its time, and said once.
+        XCTAssertEqual(saying(noSound, in: app), [2])
+        go(to: 1, in: app)
+        settle()
+        XCTAssertEqual(saying(noSound, in: app), [2])
+        XCTAssertEqual(waiting(in: app), [2])
+    }
+
+    /// The keyboard is in the next window before the blocked note is: as the
+    /// first one closes, and as one is shown and only then given the note.
+    @MainActor
+    func testAWaitingNoteIsNotSpentAsTheBlockedOneMoves() throws {
+        for closes in [true, false] {
+            let app = blockedWithOneWaiting()
+            defer { app.leaveHost() }
+            if closes {
+                autoreleasepool { app.appWindows[0].close() }
+                go(to: 2, in: app)
+                wait("it is gone") { app.appWindows.count == 1 }
+            } else {
+                go(to: 2, in: app)
+                app.inputBlocked("secureDesktop", app: nil)
+            }
+            settle()
+            XCTAssertEqual(saying(app.inputBlockedNow ?? "", in: app), [2])
+            XCTAssertEqual(waiting(in: app), [2])
+            // Not told yet: it goes along once more, and is shown in the end.
+            open(3, in: app)
+            go(to: 3, in: app)
+            settle()
+            XCTAssertEqual(waiting(in: app), [3])
+            app.inputBlockedReset()
+            XCTAssertEqual(saying(noSound, in: app), [3])
+        }
+    }
+
+    /// Under the word that typing goes to another app, which is taken back as
+    /// the keyboard leaves: what waited there is not let out behind.
+    @MainActor
+    func testAWaitingNoteIsNotLetOutAsTheKeyboardLeaves() throws {
         let app = streaming()
         defer { app.leaveHost() }
-        var key: UInt64? = 1
-        app.hasKeyboard = { $0.remoteWindowID == key }
         open(1, in: app)
-        func saying(_ note: String) -> [UInt64] {
-            autoreleasepool { app.appWindows.filter { $0.shownNote == note }.map(\.remoteWindowID) }
-        }
-        func go(to id: UInt64?) {
-            key = id
-            autoreleasepool { app.appWindows.forEach { $0.onKeyboardChange?() } }
-        }
-        app.inputBlocked("elevated", app: "Task Manager")
-        let held = try XCTUnwrap(app.inputBlockedNow)
+        open(2, in: app)
+        go(to: 1, in: app)
+        app.keyboardElsewhere("Notepad")
+        XCTAssertEqual(saying(AppWindow.typingNote("Notepad"), in: app), [1])
         app.pictureLive = true
         app.hostConditionsChanged(.noSoundDevice)
-        let quiet = HostNotes.text(for: .noSoundDevice)
-        XCTAssertEqual(saying(held), [1])
-        XCTAssertTrue(app.appWindows[0].hasQuietNote)
+        settle()
+        XCTAssertEqual(waiting(in: app), [1])
+        go(to: nil, in: app)
+        XCTAssertEqual(saying(noSound, in: app), [])
+        go(to: 2, in: app)
+        settle()
+        XCTAssertEqual(saying(noSound, in: app), [2])
+    }
 
-        // Another application is in front for a while: kept for later.
-        go(to: nil)
-        app.inputBlocked(nil, app: nil)
-        XCTAssertFalse(app.appWindows[0].hasQuietNote)
-        app.inputBlocked("elevated", app: "Task Manager")
-        go(to: 1)
-        XCTAssertTrue(app.appWindows[0].hasQuietNote)
-
-        // A second window is opened, which takes the keyboard and the blocked
-        // note: the other waits there too, not shown in the one left.
-        key = 2
-        open(2, in: app)
-        go(to: 2)
-        XCTAssertEqual(saying(held), [2])
-        XCTAssertEqual(saying(quiet), [])
-        XCTAssertFalse(app.appWindows[0].hasQuietNote)
-        XCTAssertTrue(app.appWindows[1].hasQuietNote)
-        // One on screen already stays for its time, and is said once.
-        go(to: 1)
-        XCTAssertEqual(saying(quiet), [1])
-        go(to: 2)
-        XCTAssertEqual(saying(quiet), [1])
-        XCTAssertFalse(app.appWindows[1].hasQuietNote)
+    /// The window that shows one closes, in front or behind: the next one is
+    /// told then, and does not wait for the keyboard to go anywhere.
+    @MainActor
+    func testTheNextNoteIsToldWhenTheWindowCloses() throws {
+        for behind in [false, true] {
+            let app = streaming()
+            defer { app.leaveHost() }
+            open(1, in: app)
+            open(2, in: app)
+            go(to: 1, in: app)
+            app.pictureLive = true
+            app.hostConditionsChanged([.noSoundDevice, .softwareEncoder])
+            settle()
+            XCTAssertEqual(saying(noSound, in: app), [1])
+            if behind {
+                go(to: 2, in: app)
+                settle()
+                XCTAssertEqual(waiting(in: app), [1])
+            }
+            autoreleasepool { app.appWindows[0].close() }
+            if !behind { go(to: 2, in: app) }
+            wait("it is gone") { app.appWindows.count == 1 }
+            settle()
+            XCTAssertEqual(saying(HostNotes.text(for: .softwareEncoder), in: app), [2], "behind: \(behind)")
+        }
     }
 
     /// The app closes on the PC with a dialog of its in a window of its own,

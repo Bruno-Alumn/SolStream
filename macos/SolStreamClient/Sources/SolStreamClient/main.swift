@@ -2581,6 +2581,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // those dialogs.
             self.showReceiving()
             if heldBlockedNote { self.keepBlockedNote() }
+            // The one it showed or kept waiting is over, or has yet to be told.
+            self.offerQuietNote()
             // Its part of the display is free again, for the others to grow
             // into and for whatever is added next. One left on its own has the
             // whole display, as it always had.
@@ -3430,11 +3432,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// as one next takes it. Under every other note, not over any: see
     /// `AppWindow.tellQuietly`. The PC's conditions only while there is a
     /// picture: over a stream that has stopped, why it was slow is not news.
+    ///
+    /// Once what is going on is over: the keyboard changes windows in the
+    /// middle of one opening or closing, before the note that the input is
+    /// blocked has gone along, and a note shown just then was covered at once
+    /// and counted as told.
     private func offerQuietNote() {
+        guard !quietOfferDue else { return }
+        quietOfferDue = true
+        DispatchQueue.main.async { [weak self] in
+            self?.quietOfferDue = false
+            self?.offerQuietNoteNow()
+        }
+    }
+
+    private var quietOfferDue = false
+
+    private func offerQuietNoteNow() {
         MainActor.assumeIsolated {
-            appWindows.filter { !hasKeyboard($0) }.forEach { $0.withdrawWaiting() }
+            appWindows.filter { !$0.hasKeyboard }.forEach { $0.withdrawWaiting() }
             guard !appWindows.contains(where: { $0.hasQuietNote }),
-                  let window = appWindows.first(where: hasKeyboard) else { return }
+                  let window = appWindows.first(where: { $0.hasKeyboard }) else { return }
             if pictureLive, let condition = hostNotes.next {
                 window.tellQuietly(HostNotes.text(for: condition)) { [weak self] in
                     self?.hostNotes.told(condition)
@@ -3446,10 +3464,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
-
-    /// Whether a stream window is the one being looked at, for `offerQuietNote`.
-    /// Not private, for the tests: no window has the keyboard there.
-    var hasKeyboard: (AppWindow) -> Bool = { $0.hasKeyboard }
 
     /// The PC said something new about its end: a note about what has passed
     /// is taken back, and one about what has begun is offered.
@@ -5444,6 +5458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func holdBlockedNote(_ note: String, in window: AppWindow?) {
         window?.tell(note, for: nil, spoken: false)
         appWindows.filter { $0 !== window }.forEach { $0.withdrawWaiting(); $0.withdrawHeld() }
+        offerQuietNote()
         blockedWindow = window
         inputBlockedShown = window != nil
     }
