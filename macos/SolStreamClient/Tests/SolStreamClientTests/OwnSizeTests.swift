@@ -108,7 +108,7 @@ final class SlowToAnswerTests: XCTestCase {
                 gate.lock()
                 defer { gate.unlock() }
                 if seen.count != count { (count, since) = (seen.count, Date()) }
-                return Date().timeIntervalSince(since) > 0.3
+                return Date().timeIntervalSince(since) > 1
             }, 20)
         }
         window.placeAndLock()
