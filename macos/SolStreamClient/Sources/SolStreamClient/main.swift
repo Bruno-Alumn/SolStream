@@ -1958,7 +1958,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Only ever resize a virtual display. A physical monitor is somebody's
         // actual screen, and changing its mode to suit a remote client would be
         // rude at best.
-        let shownOn = openingLink.flatMap { StreamPlaces.place(for: StreamPlaces.key(for: $0)) }
+        let shownOn = openingLink
+            .flatMap { StreamPlaces.place(for: StreamPlaces.key(for: $0), or: StreamPlaces.otherKeys(for: $0)) }
             .flatMap { StreamPlaces.screen(of: $0, among: NSScreen.screens.map(\.visibleFrame)) }
             .map { NSScreen.screens[$0] } ?? NSScreen.main
         guard capture.isVirtual, let wanted = Self.desiredCanvas(for: capture, on: shownOn),
@@ -2691,6 +2692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the PC opened by itself goes beside the window it came from.
         if let link, !quietly, !testMode {
             appWindow.placeKey = StreamPlaces.key(for: link)
+            appWindow.otherPlaceKeys = StreamPlaces.otherKeys(for: link)
         }
         if showsWindows {
             appWindow.show(after: previous, whenPlaced: whenPlaced, quietly: quietly,

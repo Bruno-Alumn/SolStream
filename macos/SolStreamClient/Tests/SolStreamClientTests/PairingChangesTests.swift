@@ -109,6 +109,57 @@ final class PairingChangesTests: XCTestCase {
                                                    streaming: []).count, 2)
     }
 
+    /// A window put somewhere at home opens there over Tailscale too, until it
+    /// is put somewhere else at that address. Not another PC's of the name.
+    @MainActor
+    func testAWindowsPlaceIsFoundAtThePCsOtherAddress() throws {
+        _ = NSApplication.shared
+        pair("192.168.1.20", "TEST-PC", old)
+        pair("192.168.1.21", "TEST-PC", old)
+        pair("100.101.102.103", "TEST-PC", old)
+        pair("192.168.1.77", "TEST-PC", new)
+        let places = try XCTUnwrap(UserDefaults(suiteName: folder.appendingPathComponent("places").path))
+        let screen = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        func link(_ host: String) -> AppLink { AppLink(host: host, name: "Paint", path: #"C:\Paint.lnk"#) }
+        func place(_ x: CGFloat) -> StreamPlaces.Place {
+            .init(corner: CGPoint(x: screen.minX + x, y: screen.maxY - 30), size: CGSize(width: 500, height: 400))
+        }
+        func keep(_ x: CGFloat, at host: String) {
+            StreamPlaces.keep(place(x), for: StreamPlaces.key(for: link(host)), in: places)
+        }
+        /// Where the app's window opens at `host`, as the app opens it; nil
+        /// for nowhere it was put.
+        func opens(at host: String) throws -> CGFloat? {
+            let app = AppDelegate()
+            app.showsWindows = false
+            app.showList = { _, _ in }
+            app.agent = AgentConnection(host: host)
+            app.streamHost = host
+            app.session = AppWindow.unshownSession()
+            app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                              width: 3600, height: 2338, isPrimary: true, isCaptured: true)
+            defer { app.leaveHost() }
+            let window = try XCTUnwrap(app.addAppWindow(
+                target: RemoteWindow(id: 1, pid: 1, title: "Paint", className: "A", x: 0, y: 0, width: 800,
+                                     height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+                tile: CGRect(x: 0, y: 0, width: 800, height: 600), link: link(host)))
+            window.placeDefaults = places
+            guard window.restorePlace(others: []) else { return nil }
+            return try XCTUnwrap(window.window).frame.minX - screen.minX
+        }
+
+        keep(70, at: "192.168.1.77")
+        XCTAssertNil(try opens(at: "100.101.102.103"), "another PC by the name")
+        keep(40, at: "192.168.1.20")
+        XCTAssertEqual(try opens(at: "100.101.102.103"), 40)
+        keep(50, at: "192.168.1.21")
+        XCTAssertEqual(try opens(at: "100.101.102.103"), 50, "the latest")
+        XCTAssertEqual(try opens(at: "192.168.1.20"), 40, "its own first")
+        keep(60, at: "100.101.102.103")
+        XCTAssertEqual(try opens(at: "100.101.102.103"), 60)
+        XCTAssertEqual(try opens(at: "192.168.1.20"), 40, "left as it was")
+    }
+
     /// An older SolStream made a launcher for each address: the one for the
     /// address in use is remade, not the first by name.
     func testTheLauncherAtThisAddressIsRemadeFirst() throws {

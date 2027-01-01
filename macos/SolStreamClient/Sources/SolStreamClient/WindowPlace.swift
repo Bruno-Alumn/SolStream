@@ -1,3 +1,4 @@
+import AgentChannel
 import AppKit
 
 /// Where the app list and the connect window were last put, for as long as
@@ -80,6 +81,19 @@ enum StreamPlaces {
         prefix(link.host) + (link.path ?? link.name).lowercased()
     }
 
+    /// The same app at the other addresses its PC is paired at: what was kept
+    /// at home is there over Tailscale, and after the router gave the PC
+    /// another address.
+    static func otherKeys(for link: AppLink) -> [String] {
+        TokenStore.addresses(pairedLike: link.host, named: nil)
+            .filter { !AppLink.sameHost($0, link.host) }
+            .map { host in
+                var other = link
+                other.host = host
+                return key(for: other)
+            }
+    }
+
     private static func prefix(_ host: String) -> String { AppLink.hostKey(host) + "\n" }
 
     private static func entries(in defaults: UserDefaults) -> [Entry] {
@@ -99,8 +113,12 @@ enum StreamPlaces {
         save(others.suffix(limit - 1) + [Entry(key: key, place: place)], in: defaults)
     }
 
-    static func place(for key: String, in defaults: UserDefaults = .standard) -> Place? {
-        entries(in: defaults).last { $0.key == key }?.place
+    /// - Parameter others: where to look when nothing is kept for `key`; the
+    ///   latest of them.
+    static func place(for key: String, or others: [String] = [],
+                      in defaults: UserDefaults = .standard) -> Place? {
+        let entries = entries(in: defaults)
+        return (entries.last { $0.key == key } ?? entries.last { others.contains($0.key) })?.place
     }
 
     /// Forget one PC's, or every one.

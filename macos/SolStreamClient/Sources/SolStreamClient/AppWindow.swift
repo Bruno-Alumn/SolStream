@@ -530,6 +530,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// What this window's place is kept under between runs; nil for one whose
     /// place is nobody's choice. See `StreamPlaces`.
     var placeKey: String?
+    /// Where to look while nothing is kept under it: the app at its PC's
+    /// other addresses.
+    var otherPlaceKeys: [String] = []
     /// Where they are kept; the tests keep their own.
     var placeDefaults = UserDefaults.standard
     /// Its frame as this app last set it, or as somebody left it since, and
@@ -550,7 +553,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// nowhere, or nowhere that can be reached. Not private, for the tests.
     func restorePlace(others: [NSWindow]) -> Bool {
         guard let window, let placeKey,
-              let kept = StreamPlaces.place(for: placeKey, in: placeDefaults) else { return false }
+              let kept = StreamPlaces.place(for: placeKey, or: otherPlaceKeys,
+                                            in: placeDefaults) else { return false }
         let content = window.contentView?.bounds.size ?? .zero
         guard let place = StreamPlaces.opening(
             kept, chrome: CGSize(width: window.frame.width - content.width,
@@ -586,7 +590,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
         guard moved || resized else { return }
         // The half nobody touched stays as it was kept: moved while the app
         // showed its small sign-in window, it keeps the size it had.
-        let before = chosenPlace ?? placeKey.flatMap { StreamPlaces.place(for: $0, in: placeDefaults) }
+        let before = chosenPlace ?? placeKey.flatMap {
+            StreamPlaces.place(for: $0, or: otherPlaceKeys, in: placeDefaults)
+        }
         // But not a corner on a display that has gone, with which the size
         // would not be taken either.
         let corner = CGPoint(x: frame.minX, y: frame.maxY)
