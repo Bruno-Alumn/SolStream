@@ -595,6 +595,47 @@ final class AppPickerTests: XCTestCase {
         }
     }
 
+    func testALongTitleIsCutAtItsEnd() {
+        XCTAssertEqual(AppDelegate.closedOnPCNote("Excel"), "Excel is no longer open on the PC.")
+        let forty = String(repeating: "a", count: 40)
+        XCTAssertEqual(AppDelegate.closedOnPCNote(forty), forty + " is no longer open on the PC.")
+        XCTAssertEqual(AppDelegate.closedOnPCNote("Quarterly forecast, consolidated by all regions - Word"),
+                       "Quarterly forecast, consolidated by all… is no longer open on the PC.")
+    }
+
+    /// All there can be to say at once shows at any width, and leaves the
+    /// list a row.
+    func testAllThatIsSaidAtOnceShowsInTheSmallestWindow() throws {
+        let picker = AppPicker(host: "STUDIO-PC", onChoose: { _ in }, onCancel: {})
+        let window = picker.window
+        picker.note(AppDelegate.closedOnPCNote(
+            "Quarterly forecast, consolidated with regional adjustments - Google Chrome"))
+        picker.present(windows: [RemoteWindow(id: 1, pid: 1, title: "Inbox", className: "A", x: 0, y: 0,
+                                              width: 800, height: 600, isOccluded: false,
+                                              occludedBy: nil, captionInset: 0)],
+                       apps: [RemoteApp(name: "Notepad", path: "C:\\n.lnk")])
+        picker.tell("Couldn't save Screen Recor…13.mov: there isn't enough room on this Mac. "
+                    + "Free up some space and send it again.")
+        picker.receiving = AppDelegate.receivingNote(
+            FileReceiver.receivingText(name: "Screen Recording 2026-12-31 at 13.13.13.mov", percent: 100,
+                                       queued: 12), stops: true)
+        for width in [440, 480, 600] as [CGFloat] {
+            window.setContentSize(NSSize(width: width, height: window.minSize.height))
+            window.layoutIfNeeded()
+            XCTAssertEqual(window.frame.size, NSSize(width: width, height: window.minSize.height))
+            let label = try XCTUnwrap(views(in: window.contentView)
+                .compactMap { $0 as? NSTextField }.first { $0.stringValue == picker.statusText })
+            let whole = NSTextField(wrappingLabelWithString: label.stringValue)
+            whole.font = label.font
+            let needs = try XCTUnwrap(whole.cell).cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: label.frame.width, height: 10_000)).height
+            XCTAssertGreaterThanOrEqual(label.frame.height, needs - 0.5, "cut off at \(width)")
+            let list = try XCTUnwrap(views(in: window.contentView).compactMap { $0 as? NSTableView }.first)
+            XCTAssertGreaterThanOrEqual(list.visibleRect.height, list.rect(ofRow: 0).height - 0.5,
+                                        "no row to see at \(width)")
+        }
+    }
+
     func testAnOpenThatFailedOfflineBlamesTheConnection() {
         XCTAssertTrue(AppDelegate.openFailedOffline(host: "pc", reconnecting: true)
             .contains("reconnecting"))

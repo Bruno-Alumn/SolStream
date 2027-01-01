@@ -744,6 +744,65 @@ final class FileTransferTests: XCTestCase {
         XCTAssertNil(app.picker)
     }
 
+    /// The window it was in closes: on in the one in front of the rest, not
+    /// the one opened first, and never in a dialog that goes along with it.
+    func testTheProgressGoesToTheWindowBehind() throws {
+        _ = NSApplication.shared
+        // While it closes, told that its files to the PC were stopped; or not
+        // told a thing until it is off the list.
+        for whileClosing in [true, false] {
+            // Nothing of the file comes.
+            let held = DispatchSemaphore(value: 0)
+            let host = ScriptedHost { _, connection in
+                Self.serve(connection) { request in
+                    if request["cmd"] as? String == "download" { held.wait() }
+                    return #"{"ok":false}"#
+                }
+            }
+            let port = try host.start(); defer { host.stop() }
+            defer { held.signal() }
+            let agent = connected(to: port); defer { agent.disconnect() }
+            let app = AppDelegate()
+            app.showsWindows = false
+            app.showList = { _, _ in }
+            app.agent = agent
+            app.streamHost = "::1"
+            app.session = AppWindow.unshownSession()
+            app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                              width: 3600, height: 2338, isPrimary: true,
+                                              isCaptured: true)
+            let all = try (1...5).map { id in
+                try XCTUnwrap(app.addAppWindow(
+                    target: RemoteWindow(id: id, pid: 1, title: "A", className: "A", x: 0, y: 0, width: 800,
+                                         height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+                    tile: CGRect(x: 0, y: 0, width: 800, height: 600)))
+            }
+            let back = all[0], dialogOfDialog = all[1], dialog = all[2], behind = all[3], front = all[4]
+            dialog.ownerID = front.remoteWindowID
+            dialogOfDialog.ownerID = dialog.remoteWindowID
+            let order = [front, dialogOfDialog, dialog, behind, back].compactMap(\.window)
+            app.windowsInOrder = { order }
+            app.receiveFile(.init(id: Self.number, name: "film.mov", size: 10), from: agent)
+            let note = AppDelegate.receivingNote(
+                FileReceiver.receivingText(name: "film.mov", percent: 0, queued: 0), stops: true)
+            waitUntil("the one in front says it") { front.shownNote == note }
+
+            front.close()
+            if whileClosing {
+                front.onSendingChange?()
+                XCTAssertEqual(app.appWindows.count, 5)
+                XCTAssertEqual(behind.shownNote, note)
+            }
+            waitUntil("it and its dialogs are gone") { app.appWindows.count == 2 }
+            XCTAssertEqual(behind.shownNote, note)
+            XCTAssertNotEqual(back.shownNote, note, "in the one opened first")
+            for window in [dialog, dialogOfDialog] {
+                XCTAssertNotEqual(window.shownNote, note, "in a dialog that goes too")
+            }
+            app.leaveHost()
+        }
+    }
+
     /// Quitting sees to a part file there is, and not to one still to be made:
     /// asking for that one would wait for the disk, or macOS's question.
     func testAnOpeningCalledOffHasOnlyTheFileItMade() throws {

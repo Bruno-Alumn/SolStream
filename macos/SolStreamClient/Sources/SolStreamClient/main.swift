@@ -2562,8 +2562,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             let host = self.streamHost ?? host
             self.appWindows.removeAll { $0 === appWindow }
-            // The progress of a file it showed goes on in another.
-            self.showReceiving()
             // A dialog of its that had to have a tile of its own goes with
             // it, as one shown over it does. A window its clicks opened in
             // another program -- a browser -- stays: it is that program's.
@@ -2572,6 +2570,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                          + "(window \(dialog.remoteWindowID)): the window it belongs to closed")
                 dialog.close()
             }
+            // What it still had to say goes on in another, and not in one of
+            // those dialogs.
+            self.showReceiving()
+            self.keepBlockedNote()
             // Its part of the display is free again, for the others to grow
             // into and for whatever is added next. One left on its own has the
             // whole display, as it always had.
@@ -2619,7 +2621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 self.showPicker(host: host, reusing: agent)
                 if let appWindow, appWindow.closedOnPC {
-                    self.picker?.note("\(appWindow.link?.name ?? target.title) is no longer open on the PC.")
+                    self.picker?.note(Self.closedOnPCNote(appWindow.link?.name ?? target.title))
                 }
             }
         }
@@ -3705,13 +3707,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The stream window in front: the one with the keyboard, else the
     /// highest on screen, else any. Where a note for no window in particular
-    /// is said, and what a window added to the stream steps away from.
+    /// is said, and what a window added to the stream steps away from. None
+    /// that is closing: still the key window then, it took the note with it.
     private var frontAppWindow: AppWindow? {
-        if let key = appWindows.first(where: { $0.hasKeyboard }) { return key }
-        for window in NSApp.orderedWindows {
-            if let match = appWindows.first(where: { $0.window === window }) { return match }
+        let open = appWindows.filter { !isGoing($0) }
+        if let key = open.first(where: { $0.hasKeyboard }) { return key }
+        for window in windowsInOrder() {
+            if let match = open.first(where: { $0.window === window }) { return match }
         }
-        return appWindows.first
+        return open.first
+    }
+
+    /// SolStream's windows, the one in front first. Not private, for the tests.
+    var windowsInOrder: () -> [NSWindow] = { NSApp.orderedWindows }
+
+    /// It is closing, or the window it belongs to is, which takes it along:
+    /// off the screen a moment before it is off the list.
+    private func isGoing(_ appWindow: AppWindow) -> Bool {
+        var next: AppWindow? = appWindow, seen: Set<UInt64> = []
+        // Each once: the PC says what belongs to what.
+        while let window = next, seen.insert(window.remoteWindowID).inserted {
+            if window.isGoing { return true }
+            next = window.ownerID.flatMap { id in appWindows.first { $0.remoteWindowID == id } }
+        }
+        return false
     }
 
     // MARK: - Adding to a running stream
@@ -4946,6 +4965,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Why the app list is back. A web page's title can be a paragraph, and
+    /// left the list no room.
+    static func closedOnPCNote(_ name: String) -> String {
+        let start = name.prefix(39).trimmingCharacters(in: .whitespaces)
+        return "\(name.count > 40 ? start + "…" : name) is no longer open on the PC."
+    }
+
     /// The menu's words for what `stopSendingFiles` would stop now.
     static func stopFilesTitle(sending: Bool, receiving: Bool) -> String {
         receiving && !sending ? "Stop Receiving Files" : "Stop Sending Files"
@@ -4973,12 +4999,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         picker?.receiving = window == nil ? note : nil
     }
 
-    /// The window the progress is in, or the one in front, and none that is
-    /// closing: it is off the screen a moment before it is off the list.
+    /// The window the progress is in, until it closes, or the one in front.
     private var windowForReceiving: AppWindow? {
-        let open = appWindows.filter { !$0.isGoing }
-        let front = frontAppWindow
-        return open.first { $0 === receivingWindow } ?? open.first { $0 === front } ?? open.first
+        appWindows.first { $0 === receivingWindow && !isGoing($0) } ?? frontAppWindow
     }
 
     @objc func toggleMuteFromMenu() {
@@ -5384,6 +5407,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window?.tell(note, for: reason == nil ? 8 : nil, spoken: false)
         MainActor.assumeIsolated { DS.announce(note) }
         inputBlockedShown = reason != nil && window != nil
+        blockedWindow = reason == nil ? nil : window
+    }
+
+    /// The window the note is held in.
+    private weak var blockedWindow: AppWindow?
+
+    /// That window closed with the input still blocked: the one in front now
+    /// holds it. Not spoken, as it is no news.
+    private func keepBlockedNote() {
+        guard let note = inputBlockedNow, let blockedWindow,
+              !appWindows.contains(where: { $0 === blockedWindow }) else { return }
+        self.blockedWindow = frontAppWindow
+        frontAppWindow?.tell(note, for: nil, spoken: false)
     }
 
     /// The subtitle's few words for it: the app by name when it is an

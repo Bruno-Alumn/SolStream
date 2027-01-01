@@ -135,7 +135,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
         window.backgroundColor = DS.ground
-        window.minSize = NSSize(width: 440, height: 420)
+        window.minSize = NSSize(width: 440, height: 440)
 
         super.init()
         build(host: host)
@@ -262,8 +262,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // And not cut short either: three lines lost the end of the longer
         // failures -- an app waiting on an administrator prompt, one that
         // can't be found -- and with it the step that gets past them. The
-        // list above gives up the room.
-        statusLabel.maximumNumberOfLines = 9
+        // list above gives up the room. Twelve hold all there can be at once
+        // in the smallest window: why the list is showing, a file that did
+        // not come, the next on its way, and the counts.
+        statusLabel.maximumNumberOfLines = 12
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 

@@ -48,6 +48,57 @@ final class InputBlockedTests: XCTestCase {
         }
     }
 
+    /// The window that holds it closes and the input is still blocked: the
+    /// next says so, in full screen the only place that does. And a note for
+    /// the window in front is not for one that is closing.
+    @MainActor
+    func testTheHeldNoteGoesOnInTheNextWindow() throws {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        app.showsWindows = false
+        app.showList = { _, _ in }
+        app.agent = AgentConnection(host: "192.0.2.5")
+        app.streamHost = "192.0.2.5"
+        app.session = AppWindow.unshownSession()
+        app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                          width: 3600, height: 2338, isPrimary: true, isCaptured: true)
+        let all = try (1...4).map { id in
+            try XCTUnwrap(app.addAppWindow(
+                target: RemoteWindow(id: id, pid: 1, title: "A", className: "A", x: 0, y: 0, width: 800,
+                                     height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+                tile: CGRect(x: 0, y: 0, width: 800, height: 600)))
+        }
+        func closed(_ count: Int) {
+            let end = Date().addingTimeInterval(10)
+            while app.appWindows.count != count, Date() < end {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            XCTAssertEqual(app.appWindows.count, count)
+        }
+        defer { app.leaveHost() }
+        app.inputBlocked("elevated", app: "Task Manager")
+        let held = try XCTUnwrap(app.inputBlockedNow)
+        XCTAssertEqual(all.map { $0.shownNote == held }, [true, false, false, false])
+        // One behind closes: it stays where it is.
+        all[3].close()
+        closed(3)
+        XCTAssertEqual(all[..<3].map { $0.shownNote == held }, [true, false, false])
+        all[0].close()
+        closed(2)
+        XCTAssertEqual(all[1..<3].map { $0.shownNote == held }, [true, false])
+
+        // Another reason, as the one that holds it closes.
+        all[1].close()
+        app.inputBlocked("secureDesktop", app: nil)
+        XCTAssertEqual(all[2].shownNote, AppDelegate.inputBlockedNote("secureDesktop", app: nil))
+        closed(1)
+        XCTAssertEqual(all[2].shownNote, AppDelegate.inputBlockedNote("secureDesktop", app: nil))
+        // Over, and not brought back by a window that closes.
+        app.inputBlocked(nil, app: nil)
+        XCTAssertNotEqual(all[2].shownNote, AppDelegate.inputBlockedNote("secureDesktop", app: nil))
+        XCTAssertFalse(app.inputBlockedShown)
+    }
+
     /// A quiet note waits under the held one, and is not taken as shown while
     /// one held note replaces another.
     @MainActor
