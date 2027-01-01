@@ -252,10 +252,15 @@ enum AppLauncher {
 
     /// The whole of a launcher's behaviour. The bundle identifier rather than
     /// a path, so SolStream can be moved or updated without breaking it.
+    ///
+    /// The name is the PC's word, and a line of it past the comment would be
+    /// run: cleaned as the file's name is, scalar by scalar. Replacing "\n" in
+    /// the text leaves one that a combining mark follows, which is then not a
+    /// character of its own.
     static func script(for link: AppLink, opener: String) -> String {
         """
         #!/bin/sh
-        # Opens \(link.name.replacingOccurrences(of: "\n", with: " ")) on the PC, in SolStream.
+        # Opens \(fileName(link.name)) on the PC, in SolStream.
         exec /usr/bin/open -b \(shellQuoted(opener)) "$(dirname "$0")/../Resources/\(linkFileName)"
 
         """

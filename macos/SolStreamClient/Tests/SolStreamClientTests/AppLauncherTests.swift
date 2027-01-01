@@ -117,6 +117,22 @@ final class AppLauncherTests: XCTestCase {
         XCTAssertNotEqual(a, AppLauncher.identifier(for: office, opener: "o"))
     }
 
+    /// The PC says what an app is called, and the launcher is a script: no
+    /// name may put a line of its own in it, which the Mac would run.
+    func testANameCannotAddALineToTheScript() {
+        for name in ["A\nopen x", "A\r\nopen x", "A\n\u{301}; open x", "A\n\u{200D}; open x",
+                     "A\r\n\u{20DD}; open x", "A\u{0}\n\n; open x"] {
+            var link = notepad
+            link.name = name
+            let lines = AppLauncher.script(for: link, opener: "o").utf8
+                .split(separator: UInt8(ascii: "\n")).map { String(decoding: $0, as: UTF8.self) }
+            XCTAssertEqual(lines.count, 3, name.debugDescription)
+            XCTAssertEqual(lines.first, "#!/bin/sh")
+            XCTAssertTrue(lines.dropFirst().first?.hasPrefix("# Opens ") == true, name.debugDescription)
+            XCTAssertTrue(lines.last?.hasPrefix("exec /usr/bin/open -b 'o' ") == true, name.debugDescription)
+        }
+    }
+
     func testAQuoteInTheOpenerCannotEndTheScriptsString() {
         let script = AppLauncher.script(for: notepad, opener: "a'b")
         XCTAssertTrue(script.contains(#"-b 'a'\''b' "#))
