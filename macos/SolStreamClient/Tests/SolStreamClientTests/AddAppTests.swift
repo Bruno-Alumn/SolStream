@@ -272,9 +272,9 @@ final class AddAppTests: XCTestCase {
         picker.note("The app closed.")
         picker.tell("Saved more.txt")
         XCTAssertEqual(picker.statusText, "The app closed. Saved more.txt\n1 window open")
-        // A file on its way takes the place of the one before it.
+        // A file on its way leaves what became of the one before it.
         picker.receiving = "Receiving b.mov… 4%"
-        XCTAssertEqual(picker.statusText, "The app closed. Receiving b.mov… 4%\n1 window open")
+        XCTAssertEqual(picker.statusText, "The app closed. Saved more.txt\nReceiving b.mov… 4%\n1 window open")
         picker.receiving = nil
         XCTAssertEqual(picker.statusText, "The app closed. Saved more.txt\n1 window open")
         picker.showWaiting("Waiting for pc")

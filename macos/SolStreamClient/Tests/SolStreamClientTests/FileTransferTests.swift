@@ -670,8 +670,7 @@ final class FileTransferTests: XCTestCase {
 
     /// The progress goes where the person does: to another window when its own
     /// closes, to the app list after the last, and back to the next window.
-    /// Said at once each time, as one that waits has no next percent. What
-    /// came of it with nothing on show is said in the next list.
+    /// Said at once each time, as one that waits has no next percent.
     func testTheProgressFollowsThePerson() throws {
         _ = NSApplication.shared
         // The second part is held back, and the PC's other answers with it.
@@ -693,7 +692,7 @@ final class FileTransferTests: XCTestCase {
         let agent = connected(to: port); defer { agent.disconnect() }
         let app = AppDelegate()
         app.showsWindows = false
-        app.newConnection = { AgentConnection(host: $0, port: port) }
+        app.showList = { _, _ in }
         func stream() {
             app.agent = agent
             app.streamHost = "::1"
@@ -714,11 +713,20 @@ final class FileTransferTests: XCTestCase {
         let note = AppDelegate.receivingNote(FileReceiver.receivingText(name: "film.mov", percent: 33,
                                                                          queued: 0), stops: true)
         waitUntil("a third has come") { first.shownNote == note }
-        let second = try window(2)
+        let next = try window(2), second = try window(4)
+        XCTAssertNotEqual(next.shownNote, note, "said twice")
+        first.close()
+        waitUntil("the next says it") { next.shownNote == note }
         XCTAssertNotEqual(second.shownNote, note, "said twice")
 
-        first.close()
-        waitUntil("the other says it") { second.shownNote == note }
+        // Off the screen, and not yet off the app's list: what comes now is
+        // for the other.
+        next.close()
+        XCTAssertEqual(app.appWindows.count, 2)
+        app.fileReceiver?.onProgress?(FileReceiver.receivingText(name: "film.mov", percent: 33, queued: 0))
+        XCTAssertEqual(second.shownNote, note)
+        waitUntil("it is gone") { app.appWindows.count == 1 }
+        XCTAssertEqual(second.shownNote, note)
         second.close()
         waitUntil("the list is back") { app.picker != nil }
         let list = try XCTUnwrap(app.picker)
@@ -734,15 +742,6 @@ final class FileTransferTests: XCTestCase {
 
         app.leaveHost()
         XCTAssertNil(app.picker)
-        app.stopSendingFiles()
-        let report = FileReceiver.stoppedText(["film.mov"])
-        app.showPicker(host: "::1")
-        waitUntil("it is said") { app.picker?.statusText.contains(report) == true }
-        app.leaveHost()
-        app.showPicker(host: "::1")
-        waitUntil("the list has come") { app.picker?.statusText.contains("open") == true }
-        XCTAssertFalse(app.picker?.statusText.contains(report) ?? true, "said again")
-        app.leaveHost()
     }
 
     /// Quitting sees to a part file there is, and not to one still to be made:

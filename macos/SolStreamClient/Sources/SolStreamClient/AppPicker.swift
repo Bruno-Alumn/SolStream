@@ -251,7 +251,9 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                                               constant: -DS.Space.x6 * 2),
         ])
 
-        statusLabel.font = DS.body
+        // Digits of one width: a percent counting up does not wrap the line
+        // anew, and move the list with it.
+        statusLabel.font = .monospacedDigitSystemFont(ofSize: DS.body.pointSize, weight: .regular)
         statusLabel.textColor = DS.textMuted
         // A failure message is a sentence, not a label. Left to size itself the
         // window grew wider than the screen to fit one on a single line, and the
@@ -495,8 +497,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     private func sayCounts() {
         let windows = allRows.filter(\.isRunning).count, apps = allRows.count - windows
-        let said = [note, receiving ?? told].compactMap { $0 }.joined(separator: " ")
-        statusLabel.stringValue = [said, Self.countsText(windows: windows, apps: apps)]
+        let said = [note, told].compactMap { $0 }.joined(separator: " ")
+        statusLabel.stringValue = [said, receiving ?? "", Self.countsText(windows: windows, apps: apps)]
             .filter { !$0.isEmpty }.joined(separator: "\n")
         statusLabel.textColor = DS.textMuted
     }
@@ -545,8 +547,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var note: String?
     /// The last thing `tell` said, after it.
     private var told: String?
-    /// How far a file from the PC has come, in place of what was told before
-    /// it. Not spoken, as in a stream window: a percent is no news.
+    /// How far a file from the PC has come, under what was told, which may be
+    /// why the one before it did not. Not spoken, as in a stream window: a percent is no news.
     var receiving: String? {
         didSet { if receiving != oldValue { sayCountsIfFree() } }
     }
