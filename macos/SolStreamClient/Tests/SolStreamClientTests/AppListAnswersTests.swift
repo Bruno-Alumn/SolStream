@@ -437,6 +437,14 @@ final class AppListAnswersTests: XCTestCase {
         }
         waitUntil("listed") { self.rows(in: list) == 2 }
         lock.withLock { answers = false }
+        // The greeting asks for the lists too, and may have been answered
+        // just before that, its windows and then its apps: shown before the
+        // launcher is clicked, or it opens the app from them.
+        for _ in 0..<2 {
+            var passed = false
+            agent.windows { _ in DispatchQueue.main.async { passed = true } }
+            waitUntil("what was answered is shown") { passed }
+        }
         // Over an older failure too: the launcher is the newer.
         list.showFailure("Couldn't open Notepad.")
         app.pendingOpen = AppLink(host: "::1", name: "Paint", path: #"C:\Paint.lnk"#)
