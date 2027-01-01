@@ -62,41 +62,90 @@ final class InputBlockedTests: XCTestCase {
         app.session = AppWindow.unshownSession()
         app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
                                           width: 3600, height: 2338, isPrimary: true, isCaptured: true)
-        let all = try (1...4).map { id in
-            try XCTUnwrap(app.addAppWindow(
-                target: RemoteWindow(id: id, pid: 1, title: "A", className: "A", x: 0, y: 0, width: 800,
-                                     height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
-                tile: CGRect(x: 0, y: 0, width: 800, height: 600)))
-        }
-        func closed(_ count: Int) {
-            let end = Date().addingTimeInterval(10)
-            while app.appWindows.count != count, Date() < end {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        // Held by the app alone, as they are in it: one that closes is gone
+        // once it is off the app's list, and what it said with it.
+        autoreleasepool {
+            for id in 1...4 as ClosedRange<UInt64> {
+                XCTAssertNotNil(app.addAppWindow(
+                    target: RemoteWindow(id: id, pid: 1, title: "A", className: "A", x: 0, y: 0, width: 800,
+                                         height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+                    tile: CGRect(x: 0, y: 0, width: 800, height: 600)))
             }
-            XCTAssertEqual(app.appWindows.count, count)
         }
         defer { app.leaveHost() }
-        app.inputBlocked("elevated", app: "Task Manager")
+        func say(_ reason: String?) {
+            autoreleasepool { app.inputBlocked(reason, app: "Task Manager") }
+        }
+        func saying(_ note: String?) -> [UInt64] {
+            autoreleasepool { app.appWindows.filter { $0.shownNote == note }.map(\.remoteWindowID) }
+        }
+        func close(_ id: UInt64, then: () -> Void = {}) throws {
+            weak var window: AppWindow?
+            try autoreleasepool {
+                window = try XCTUnwrap(app.appWindows.first { $0.remoteWindowID == id })
+                window?.close()
+            }
+            then()
+            let end = Date().addingTimeInterval(10)
+            while window != nil, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            XCTAssertNil(window, "still held by something")
+            XCTAssertFalse(app.appWindows.contains { $0.remoteWindowID == id })
+        }
+        say("elevated")
         let held = try XCTUnwrap(app.inputBlockedNow)
-        XCTAssertEqual(all.map { $0.shownNote == held }, [true, false, false, false])
+        XCTAssertEqual(saying(held), [1])
         // One behind closes: it stays where it is.
-        all[3].close()
-        closed(3)
-        XCTAssertEqual(all[..<3].map { $0.shownNote == held }, [true, false, false])
-        all[0].close()
-        closed(2)
-        XCTAssertEqual(all[1..<3].map { $0.shownNote == held }, [true, false])
+        try close(4)
+        XCTAssertEqual(saying(held), [1])
+        try close(1)
+        XCTAssertEqual(saying(held), [2])
 
         // Another reason, as the one that holds it closes.
-        all[1].close()
-        app.inputBlocked("secureDesktop", app: nil)
-        XCTAssertEqual(all[2].shownNote, AppDelegate.inputBlockedNote("secureDesktop", app: nil))
-        closed(1)
-        XCTAssertEqual(all[2].shownNote, AppDelegate.inputBlockedNote("secureDesktop", app: nil))
+        let secure = AppDelegate.inputBlockedNote("secureDesktop", app: nil)
+        try close(2) {
+            say("secureDesktop")
+            XCTAssertEqual(saying(secure), [3])
+        }
+        XCTAssertEqual(saying(secure), [3])
         // Over, and not brought back by a window that closes.
-        app.inputBlocked(nil, app: nil)
-        XCTAssertNotEqual(all[2].shownNote, AppDelegate.inputBlockedNote("secureDesktop", app: nil))
+        say(nil)
+        XCTAssertEqual(saying(secure), [])
         XCTAssertFalse(app.inputBlockedShown)
+    }
+
+    /// The app's only window closes on the PC: the list that comes back says
+    /// why it did.
+    @MainActor
+    func testTheListSaysTheAppClosedOnThePC() throws {
+        _ = NSApplication.shared
+        for onPC in [true, false] {
+            let app = AppDelegate()
+            app.showsWindows = false
+            app.showList = { _, _ in }
+            app.agent = AgentConnection(host: "192.0.2.5")
+            app.streamHost = "192.0.2.5"
+            app.session = AppWindow.unshownSession()
+            app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                              width: 3600, height: 2338, isPrimary: true, isCaptured: true)
+            defer { app.leaveHost() }
+            autoreleasepool {
+                XCTAssertNotNil(app.addAppWindow(
+                    target: RemoteWindow(id: 1, pid: 1, title: "Inbox", className: "A", x: 0, y: 0, width: 800,
+                                         height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+                    tile: CGRect(x: 0, y: 0, width: 800, height: 600)))
+            }
+            autoreleasepool {
+                if onPC {
+                    app.appWindows.first?.hostWindowClosed(noticedBy: "push")
+                } else {
+                    app.appWindows.first?.close()
+                }
+            }
+            let end = Date().addingTimeInterval(10)
+            while app.picker == nil, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            let list = try XCTUnwrap(app.picker)
+            XCTAssertEqual(list.note, onPC ? "Inbox is no longer open on the PC." : nil)
+        }
     }
 
     /// A quiet note waits under the held one, and is not taken as shown while

@@ -2561,6 +2561,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appWindow.onClose = { [weak self, weak appWindow] in
             guard let self else { return }
             let host = self.streamHost ?? host
+            // Read first: off the list, nothing holds it and it is gone.
+            let heldBlockedNote = appWindow != nil && self.blockedWindow === appWindow
+            let goneOnPC = appWindow.flatMap { $0.closedOnPC ? $0.link?.name ?? target.title : nil }
             self.appWindows.removeAll { $0 === appWindow }
             // A dialog of its that had to have a tile of its own goes with
             // it, as one shown over it does. A window its clicks opened in
@@ -2573,7 +2576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // What it still had to say goes on in another, and not in one of
             // those dialogs.
             self.showReceiving()
-            self.keepBlockedNote()
+            if heldBlockedNote { self.keepBlockedNote() }
             // Its part of the display is free again, for the others to grow
             // into and for whatever is added next. One left on its own has the
             // whole display, as it always had.
@@ -2620,9 +2623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showPicker(host: host)
             } else {
                 self.showPicker(host: host, reusing: agent)
-                if let appWindow, appWindow.closedOnPC {
-                    self.picker?.note(Self.closedOnPCNote(appWindow.link?.name ?? target.title))
-                }
+                if let goneOnPC { self.picker?.note(Self.closedOnPCNote(goneOnPC)) }
             }
         }
         // Gaining the keyboard sends a Mac copy held back until now, before
@@ -5413,13 +5414,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The window the note is held in.
     private weak var blockedWindow: AppWindow?
 
-    /// That window closed with the input still blocked: the one in front now
-    /// holds it. Not spoken, as it is no news.
+    /// That window closed. With the input still blocked, the one in front now
+    /// holds the note. Not spoken, as it is no news.
     private func keepBlockedNote() {
-        guard let note = inputBlockedNow, let blockedWindow,
-              !appWindows.contains(where: { $0 === blockedWindow }) else { return }
-        self.blockedWindow = frontAppWindow
-        frontAppWindow?.tell(note, for: nil, spoken: false)
+        guard let note = inputBlockedNow else { return }
+        let window = frontAppWindow
+        blockedWindow = window
+        window?.tell(note, for: nil, spoken: false)
     }
 
     /// The subtitle's few words for it: the app by name when it is an

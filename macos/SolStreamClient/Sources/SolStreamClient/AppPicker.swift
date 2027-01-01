@@ -546,7 +546,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// Why this list is showing at all, over the counts, until an app is
     /// opened from it: a stream whose app had gone on the PC -- crashed,
     /// started itself again, lost to a restart -- went back here without a word.
-    private var note: String?
+    private(set) var note: String?
     /// The last thing `tell` said, after it.
     private var told: String?
     /// How far a file from the PC has come, under what was told, which may be
