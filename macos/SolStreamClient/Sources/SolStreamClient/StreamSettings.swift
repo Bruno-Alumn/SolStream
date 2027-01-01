@@ -2,6 +2,7 @@ import Foundation
 import AudioRenderer
 import InputCapture
 import MediaSession
+import SolStreamLogging
 import VideoDecoder
 
 /// Everything the person can choose about a stream, remembered across launches.
@@ -26,7 +27,7 @@ final class StreamSettings {
     /// on a streamed window -- so only the app delegate needs to own it.
     static let openSettingsRequest = Notification.Name("SolStream.openSettings")
 
-    private let defaults = UserDefaults.standard
+    private let defaults = UserDefaults.solStream
 
     // MARK: - Video
 

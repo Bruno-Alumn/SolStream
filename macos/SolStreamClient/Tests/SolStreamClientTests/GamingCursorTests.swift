@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import XCTest
+import SolStreamLogging
 @testable import InputCapture
 import MediaSession
 @testable import SolStreamClient
@@ -234,13 +235,13 @@ final class GamingCursorTests: XCTestCase {
     override func setUp() {
         super.setUp()
         for key in Self.defaultsKeys {
-            if let value = UserDefaults.standard.object(forKey: key) { savedDefaults[key] = value }
+            if let value = UserDefaults.solStream.object(forKey: key) { savedDefaults[key] = value }
         }
     }
 
     override func tearDown() {
         for key in Self.defaultsKeys {
-            UserDefaults.standard.set(savedDefaults[key], forKey: key)
+            UserDefaults.solStream.set(savedDefaults[key], forKey: key)
         }
         super.tearDown()
     }

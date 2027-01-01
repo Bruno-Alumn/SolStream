@@ -4,6 +4,7 @@ import DesignSystem
 import InputCapture
 import MediaSession
 import AgentChannel
+import SolStreamLogging
 @testable import SolStreamClient
 
 /// The Settings window: every control there, each showing the setting as it is,
@@ -34,16 +35,16 @@ final class SettingsWindowTests: XCTestCase {
         super.setUp()
         saved = [:]
         for key in Self.keys {
-            if let value = UserDefaults.standard.object(forKey: key) { saved[key] = value }
+            if let value = UserDefaults.solStream.object(forKey: key) { saved[key] = value }
         }
     }
 
     override func tearDown() {
         for key in Self.keys {
             if let value = saved[key] {
-                UserDefaults.standard.set(value, forKey: key)
+                UserDefaults.solStream.set(value, forKey: key)
             } else {
-                UserDefaults.standard.removeObject(forKey: key)
+                UserDefaults.solStream.removeObject(forKey: key)
             }
         }
         UserDefaults().removePersistentDomain(forName: updaterSuite)

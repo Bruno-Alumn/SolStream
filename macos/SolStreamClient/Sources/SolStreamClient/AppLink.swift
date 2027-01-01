@@ -1,5 +1,6 @@
 import Foundation
 import AgentChannel
+import SolStreamLogging
 
 /// One application on one PC, asked for from outside the picker: by a
 /// launcher in the Dock or Spotlight, or as the one open when SolStream last
@@ -158,11 +159,11 @@ struct AppLink: Codable, Equatable {
     private static let lastKey = "SolStream.lastApp"
 
     /// What was on screen when SolStream last quit, if anything was.
-    static func last(in defaults: UserDefaults = .standard) -> AppLink? {
+    static func last(in defaults: UserDefaults = .solStream) -> AppLink? {
         defaults.data(forKey: lastKey).flatMap(decode)
     }
 
-    static func setLast(_ link: AppLink?, in defaults: UserDefaults = .standard) {
+    static func setLast(_ link: AppLink?, in defaults: UserDefaults = .solStream) {
         if let link, let data = try? link.encoded() {
             defaults.set(data, forKey: lastKey)
         } else {

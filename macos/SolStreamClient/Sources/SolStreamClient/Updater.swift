@@ -183,7 +183,7 @@ final class Updater {
     /// to do: nothing downloads, installs or relaunches after it.
     private var quitting = false
 
-    init(defaults: UserDefaults = .standard,
+    init(defaults: UserDefaults = .solStream,
          configuration: URLSessionConfiguration = UpdateTransport.defaultConfiguration(),
          environment: [String: String] = ProcessInfo.processInfo.environment,
          bundle: Bundle = .main,

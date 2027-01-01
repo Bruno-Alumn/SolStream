@@ -131,7 +131,8 @@ final class FileReceiver {
     static var folderOverride: URL?
 
     static var folder: URL {
-        folderOverride ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        folderOverride ?? (TestRun.home
+            ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
             .appendingPathComponent("SolStream", isDirectory: true)
     }
 

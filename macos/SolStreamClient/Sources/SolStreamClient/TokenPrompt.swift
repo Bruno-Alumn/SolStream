@@ -386,7 +386,7 @@ enum TokenPrompt {
             case .failure(let reason):
                 let text = TokenPrompt.problemText(reason)
                 showProblem(text)
-                NSSound.beep()
+                NSSound.alert()
                 // Focus first: moving it makes VoiceOver say the field, which
                 // would cut the announcement off.
                 if field.currentEditor() == nil { window.makeFirstResponder(field) }

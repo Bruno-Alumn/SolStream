@@ -5,17 +5,10 @@ import XCTest
 /// its field, and a used-before address can be taken off the list.
 final class HostListEditTests: XCTestCase {
     private var defaults: UserDefaults!
-    /// Its own each run: two checkouts testing at once share a suite name.
-    private let suite = "HostListEditTests-\(UUID().uuidString)"
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-    }
-
-    override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
-        super.tearDown()
+        defaults = try ownDefaults()
     }
 
     func testAddressCharactersGoToTheField() {

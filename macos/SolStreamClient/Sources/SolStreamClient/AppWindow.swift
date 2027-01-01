@@ -534,7 +534,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// other addresses.
     var otherPlaceKeys: [String] = []
     /// Where they are kept; the tests keep their own.
-    var placeDefaults = UserDefaults.standard
+    var placeDefaults = UserDefaults.solStream
     /// Its frame as this app last set it, or as somebody left it since, and
     /// the displays there were then: whatever differs from it on the same
     /// displays was done by hand.

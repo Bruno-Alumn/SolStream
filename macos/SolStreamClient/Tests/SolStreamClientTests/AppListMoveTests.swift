@@ -1,6 +1,7 @@
 import AppKit
 import Network
 import XCTest
+import SolStreamLogging
 @testable import AgentChannel
 @testable import MediaSession
 @testable import SolStreamClient
@@ -57,7 +58,7 @@ final class AppListMoveTests: XCTestCase {
         shown = []
         AgentConnection.clientIDDefaultsOverride = nil
         TokenStore.directoryOverride = nil
-        TokenStore.namesDefaults = .standard
+        TokenStore.namesDefaults = .solStream
         UserDefaults().removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: folder)
         super.tearDown()

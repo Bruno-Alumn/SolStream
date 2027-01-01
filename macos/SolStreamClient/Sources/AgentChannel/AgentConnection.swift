@@ -746,7 +746,7 @@ public final class AgentConnection {
     static let clientIDKey = "SolStream.agentClientID"
 
     /// Made once per process, from what `clientID(in:)` keeps.
-    static let installClientID = clientID(in: .standard)
+    static let installClientID = clientID(in: .solStream)
 
     /// For tests, so a connection they make keeps its id in defaults of their
     /// own rather than writing one into the standard defaults. Read when the

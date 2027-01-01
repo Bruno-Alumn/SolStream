@@ -2,6 +2,7 @@ import XCTest
 import CoreMedia
 import CoreVideo
 import VideoToolbox
+import SolStreamLogging
 @testable import MediaSession
 @testable import AgentChannel
 @testable import VideoDecoder
@@ -79,16 +80,16 @@ final class VideoCodecTests: XCTestCase {
 
     func testTheSettingIsAppliedUnlessAFlagSaidOtherwise() {
         let key = "SolStream.videoCodec"
-        let saved = UserDefaults.standard.object(forKey: key)
+        let saved = UserDefaults.solStream.object(forKey: key)
         defer {
             if let saved {
-                UserDefaults.standard.set(saved, forKey: key)
+                UserDefaults.solStream.set(saved, forKey: key)
             } else {
-                UserDefaults.standard.removeObject(forKey: key)
+                UserDefaults.solStream.removeObject(forKey: key)
             }
         }
         let settings = StreamSettings.shared
-        UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.solStream.removeObject(forKey: key)
         XCTAssertEqual(settings.videoCodec, .h264, "H.264 until something is chosen")
         let unchosen = settings.apply(to: StreamConfig(), host: "192.168.1.20", hardwareHEVC: true)
         XCTAssertEqual(unchosen.videoCodecs, [.h264], "an update must not move anyone to HEVC")
@@ -111,12 +112,12 @@ final class VideoCodecTests: XCTestCase {
     /// restarts a running stream -- and the restart asks for the new one.
     func testChangingTheCodecRestartsTheStreamWithIt() throws {
         let key = "SolStream.videoCodec"
-        let saved = UserDefaults.standard.object(forKey: key)
+        let saved = UserDefaults.solStream.object(forKey: key)
         defer {
             if let saved {
-                UserDefaults.standard.set(saved, forKey: key)
+                UserDefaults.solStream.set(saved, forKey: key)
             } else {
-                UserDefaults.standard.removeObject(forKey: key)
+                UserDefaults.solStream.removeObject(forKey: key)
             }
         }
         let settings = StreamSettings.shared

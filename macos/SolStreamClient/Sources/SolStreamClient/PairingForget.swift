@@ -25,7 +25,7 @@ enum PairingForget {
     /// Forget the token, how to wake the PC, and what to reopen there; and
     /// its Dock launchers when asked.
     static func forget(hosts: [String], removingLaunchers: Bool,
-                       defaults: UserDefaults = .standard) {
+                       defaults: UserDefaults = .solStream) {
         for host in hosts {
             TokenStore.forget(host: host)
             WakeOnLAN.setTargets([], for: host, in: defaults)

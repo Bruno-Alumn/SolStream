@@ -95,12 +95,6 @@ final class LogFile {
     private let echoToTerminal = isatty(STDOUT_FILENO) != 0
     private let formatter: DateFormatter
 
-    /// XCTest is loaded into the test runner and never into the app -- so the
-    /// app the UI tests launch says so with `SOLSTREAM_TOKEN_DIR`, which keeps
-    /// its pairing tokens apart too (see TokenStore).
-    static let isTestRun = NSClassFromString("XCTestCase") != nil
-        || ProcessInfo.processInfo.environment["SOLSTREAM_TOKEN_DIR"].map { !$0.isEmpty } == true
-
     private init() {
         formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -111,7 +105,7 @@ final class LogFile {
         // tests walk through a relaunch, and their lines in the real log read
         // as things this Mac did: "relaunching into 1.1.0" on a Mac that has
         // never seen 1.1.0.
-        let logs = Self.isTestRun
+        let logs = TestRun.isOn
             ? FileManager.default.temporaryDirectory
                 .appendingPathComponent("SolStreamTests", isDirectory: true)
             : FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?

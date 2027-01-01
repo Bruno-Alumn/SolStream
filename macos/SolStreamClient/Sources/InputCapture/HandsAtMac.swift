@@ -11,7 +11,7 @@ import CoreGraphics
 /// put that off, as it should, and the test failed.
 public enum HandsAtMac {
     /// XCTest is loaded into the test runner and never into the app; as in
-    /// `Logger` and `TokenStore`.
+    /// `TestRun` and `TokenStore`.
     private static let nobodyIsThere = NSClassFromString("XCTestCase") != nil
 
     /// As `NSEvent.pressedMouseButtons`: a bit for each button.

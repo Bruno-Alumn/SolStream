@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+import SolStreamLogging
 @testable import InputCapture
 @testable import MediaSession
 @testable import AgentChannel
@@ -13,15 +14,15 @@ final class KeyCharacterTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        savedMode = UserDefaults.standard.object(forKey: "SolStream.pointerMode")
+        savedMode = UserDefaults.solStream.object(forKey: "SolStream.pointerMode")
         InputCapture.pointerMode = .desktop
     }
 
     override func tearDown() {
         if let savedMode {
-            UserDefaults.standard.set(savedMode, forKey: "SolStream.pointerMode")
+            UserDefaults.solStream.set(savedMode, forKey: "SolStream.pointerMode")
         } else {
-            UserDefaults.standard.removeObject(forKey: "SolStream.pointerMode")
+            UserDefaults.solStream.removeObject(forKey: "SolStream.pointerMode")
         }
         super.tearDown()
     }

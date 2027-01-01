@@ -1,5 +1,6 @@
 import Security
 import XCTest
+import SolStreamLogging
 @testable import AgentChannel
 
 /// The pairing token store: a 0600 file, never a prompt, and tokens from older
@@ -18,12 +19,12 @@ final class TokenStoreTests: XCTestCase {
     }
 
     override func tearDown() {
-        UserDefaults.standard.removeObject(forKey: "SolStream.agentToken.\(host)")
+        UserDefaults.solStream.removeObject(forKey: "SolStream.agentToken.\(host)")
         TokenStore.directoryOverride = nil
         TokenStore.legacyDefaultsAreOurs = true
         TokenStore.namesDefaults.removePersistentDomain(
             forName: directory.appendingPathComponent("names").path)
-        TokenStore.namesDefaults = .standard
+        TokenStore.namesDefaults = .solStream
         try? FileManager.default.removeItem(at: directory)
         super.tearDown()
     }
@@ -61,18 +62,18 @@ final class TokenStoreTests: XCTestCase {
     /// deleted.
     func testATestCopyLeavesThePersonsOldTokensAlone() {
         let key = "SolStream.agentToken.\(host)", old = "ffeeddccbbaa99887766554433221100"
-        UserDefaults.standard.set(old, forKey: key)
+        UserDefaults.solStream.set(old, forKey: key)
         TokenStore.legacyDefaultsAreOurs = false
         XCTAssertNil(TokenStore.token(for: host))
         XCTAssertFalse(TokenStore.hasToken(for: host))
         TokenStore.set("00112233445566778899aabbccddeeff", for: host)
         TokenStore.remove(for: host)
         TokenStore.removeAll()
-        XCTAssertEqual(UserDefaults.standard.string(forKey: key), old)
+        XCTAssertEqual(UserDefaults.solStream.string(forKey: key), old)
         // And an app of the person's own moves it, as it always has.
         TokenStore.legacyDefaultsAreOurs = true
         XCTAssertEqual(TokenStore.token(for: host), old)
-        XCTAssertNil(UserDefaults.standard.string(forKey: key))
+        XCTAssertNil(UserDefaults.solStream.string(forKey: key))
     }
 
     func testATokenRoundTripsAndOnlyThisUserCanReadIt() throws {
@@ -97,11 +98,11 @@ final class TokenStoreTests: XCTestCase {
     }
 
     func testATokenFromAnOlderBuildIsMovedOutOfPreferences() {
-        UserDefaults.standard.set("00112233445566778899aabbccddeeff",
+        UserDefaults.solStream.set("00112233445566778899aabbccddeeff",
                                   forKey: "SolStream.agentToken.\(host)")
         XCTAssertTrue(TokenStore.hasToken(for: host))
         XCTAssertEqual(TokenStore.token(for: host), "00112233445566778899aabbccddeeff")
-        XCTAssertNil(UserDefaults.standard.string(forKey: "SolStream.agentToken.\(host)"),
+        XCTAssertNil(UserDefaults.solStream.string(forKey: "SolStream.agentToken.\(host)"),
                      "the plain-text copy should be gone once moved")
         TokenStore.directoryOverride = directory
         XCTAssertEqual(TokenStore.token(for: host), "00112233445566778899aabbccddeeff")
@@ -119,19 +120,19 @@ final class TokenStoreTests: XCTestCase {
         }
         TokenStore.directoryOverride = readOnly
         let key = "SolStream.agentToken.\(host)"
-        UserDefaults.standard.set("00112233445566778899aabbccddeeff", forKey: key)
+        UserDefaults.solStream.set("00112233445566778899aabbccddeeff", forKey: key)
 
         XCTAssertEqual(TokenStore.token(for: host), "00112233445566778899aabbccddeeff",
                        "this run lost the token")
         XCTAssertFalse(FileManager.default.fileExists(atPath: TokenStore.fileURL.path))
-        XCTAssertEqual(UserDefaults.standard.string(forKey: key), "00112233445566778899aabbccddeeff",
+        XCTAssertEqual(UserDefaults.solStream.string(forKey: key), "00112233445566778899aabbccddeeff",
                        "the only lasting copy was deleted")
 
         // Writable again, the next run moves it.
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: readOnly.path)
         TokenStore.directoryOverride = readOnly
         XCTAssertEqual(TokenStore.token(for: host), "00112233445566778899aabbccddeeff")
-        XCTAssertNil(UserDefaults.standard.string(forKey: key))
+        XCTAssertNil(UserDefaults.solStream.string(forKey: key))
     }
 
     /// Whether this Mac has paired with anything at all, which decides the
@@ -147,7 +148,7 @@ final class TokenStoreTests: XCTestCase {
     }
 
     func testAnOlderBuildsTokenInPreferencesCounts() {
-        UserDefaults.standard.set("00112233445566778899aabbccddeeff",
+        UserDefaults.solStream.set("00112233445566778899aabbccddeeff",
                                   forKey: "SolStream.agentToken.\(host)")
         XCTAssertTrue(TokenStore.hasAnyToken)
     }

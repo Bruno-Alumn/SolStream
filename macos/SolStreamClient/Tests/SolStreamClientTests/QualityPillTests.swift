@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 import InputCapture
+import SolStreamLogging
 @testable import SolStreamClient
 
 /// The stats popover carries the stream's quick settings -- sound and its
@@ -19,7 +20,7 @@ final class QualityPillTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        let defaults = UserDefaults.standard
+        let defaults = UserDefaults.solStream
         saved = [:]
         for key in Self.touchedKeys {
             if let value = defaults.object(forKey: key) { saved[key] = value }
@@ -36,7 +37,7 @@ final class QualityPillTests: XCTestCase {
     }
 
     override func tearDown() {
-        let defaults = UserDefaults.standard
+        let defaults = UserDefaults.solStream
         for key in Self.touchedKeys {
             if let value = saved[key] {
                 defaults.set(value, forKey: key)

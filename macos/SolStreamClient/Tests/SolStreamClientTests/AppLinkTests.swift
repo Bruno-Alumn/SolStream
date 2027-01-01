@@ -86,7 +86,7 @@ final class AppLinkTests: XCTestCase {
     }
 
     func testTheLastOneOpenIsKeptAndForgotten() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "AppLinkTests-\(UUID())"))
+        let defaults = try ownDefaults()
         XCTAssertNil(AppLink.last(in: defaults))
         let link = AppLink(host: "pc", app: notepad)
         AppLink.setLast(link, in: defaults)

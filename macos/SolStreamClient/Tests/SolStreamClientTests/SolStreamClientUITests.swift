@@ -21,8 +21,12 @@ final class SolStreamClientUITests: XCTestCase {
     /// and a file left by an earlier run cannot pass for this one's.
     private var screenshotURL: URL!
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        // It comes to the front and takes the keyboard from whoever is working
+        // at this Mac. CI runs the packaged app instead: see tests/stream.
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SOLSTREAM_UI_TESTS"] == "1",
+                          "opens the real app; SOLSTREAM_UI_TESTS=1 runs it")
         continueAfterFailure = false
         screenshotURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("solstream-screenshot-\(UUID().uuidString).png")
@@ -30,7 +34,7 @@ final class SolStreamClientUITests: XCTestCase {
 
     override func tearDown() {
         killApp()
-        try? FileManager.default.removeItem(at: screenshotURL)
+        if let screenshotURL { try? FileManager.default.removeItem(at: screenshotURL) }
         super.tearDown()
     }
 

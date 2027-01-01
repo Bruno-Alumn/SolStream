@@ -31,7 +31,7 @@ enum AppLauncher {
     static let didChange = Notification.Name("SolStream.launchersChanged")
 
     static var folder: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        (TestRun.home ?? FileManager.default.homeDirectoryForCurrentUser)
             .appendingPathComponent("Applications/SolStream Apps", isDirectory: true)
     }
 
@@ -91,7 +91,7 @@ enum AppLauncher {
         }
         // So Spotlight, Launchpad and the Dock see the new icon now rather
         // than whenever Launch Services next looks.
-        LSRegisterURL(bundle as CFURL, true)
+        if !TestRun.isOn { LSRegisterURL(bundle as CFURL, true) }
         Log.info("[launcher] wrote \(bundle.lastPathComponent) for \"\(link.name)\"")
         NotificationCenter.default.post(name: didChange, object: nil)
         return bundle

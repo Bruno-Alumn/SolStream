@@ -83,20 +83,13 @@ final class WindowPlaceTests: XCTestCase {
 /// Where each streamed app's window goes back to.
 final class StreamPlacesTests: XCTestCase {
     private var defaults: UserDefaults!
-    private let suite = "SolStream.StreamPlacesTests"
     private let main = NSRect(x: 0, y: 0, width: 1800, height: 1130)
     private let second = NSRect(x: 1800, y: 200, width: 1920, height: 1055)
     private let chrome = CGSize(width: 0, height: 32)
 
-    override func setUp() {
-        super.setUp()
-        defaults = UserDefaults(suiteName: suite)
-        defaults.removePersistentDomain(forName: suite)
-    }
-
-    override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
-        super.tearDown()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        defaults = try ownDefaults()
     }
 
     private func place(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 900,
@@ -161,15 +154,13 @@ final class StreamPlacesTests: XCTestCase {
 /// What a real stream window keeps as its place, and what it does not.
 final class StreamWindowPlaceTests: XCTestCase {
     private var defaults: UserDefaults!
-    private let suite = "SolStream.StreamWindowPlaceTests"
     private var window: AppWindow!
     private var kept: StreamPlaces.Place!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
         _ = NSApplication.shared
-        defaults = UserDefaults(suiteName: suite)
-        defaults.removePersistentDomain(forName: suite)
+        defaults = try ownDefaults()
         let screen = try XCTUnwrap(NSScreen.screens.first).visibleFrame
         kept = .init(corner: CGPoint(x: screen.minX + 40, y: screen.maxY - 30),
                      size: CGSize(width: 500, height: 400))
@@ -178,7 +169,6 @@ final class StreamWindowPlaceTests: XCTestCase {
 
     override func tearDown() {
         window = nil
-        defaults.removePersistentDomain(forName: suite)
         super.tearDown()
     }
 
@@ -280,6 +270,9 @@ final class StreamWindowPlaceTests: XCTestCase {
         kept.corner = CGPoint(x: 90_000, y: 90_000)
         StreamPlaces.keep(kept, for: "app", in: defaults)
         XCTAssertFalse(window.restorePlace(others: []))
+        // On screen, and out of sight of whoever is at this Mac.
+        window.window?.alphaValue = 0
+        window.window?.ignoresMouseEvents = true
         window.show(quietly: true)
         defer { window.window?.orderOut(nil) }
         settle()

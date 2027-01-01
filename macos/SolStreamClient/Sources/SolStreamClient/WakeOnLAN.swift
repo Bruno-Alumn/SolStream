@@ -44,7 +44,7 @@ enum WakeOnLAN {
     private static let key = "SolStream.wakeTargets"
 
     /// The targets kept for `host`, empty if it never said.
-    static func targets(for host: String, in defaults: UserDefaults = .standard) -> [Target] {
+    static func targets(for host: String, in defaults: UserDefaults = .solStream) -> [Target] {
         guard let data = defaults.data(forKey: key),
               let all = try? JSONDecoder().decode([String: [Target]].self, from: data) else {
             return []
@@ -53,7 +53,7 @@ enum WakeOnLAN {
     }
 
     static func setTargets(_ targets: [Target], for host: String,
-                           in defaults: UserDefaults = .standard) {
+                           in defaults: UserDefaults = .solStream) {
         var all = (defaults.data(forKey: key))
             .flatMap { try? JSONDecoder().decode([String: [Target]].self, from: $0) } ?? [:]
         let valid = targets.filter { bytes(of: $0.mac) != nil }
@@ -85,7 +85,7 @@ enum WakeOnLAN {
 
     static let maxTargets = 8
 
-    static func forgetAll(in defaults: UserDefaults = .standard) {
+    static func forgetAll(in defaults: UserDefaults = .solStream) {
         defaults.removeObject(forKey: key)
     }
 

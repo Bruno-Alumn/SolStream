@@ -1,4 +1,5 @@
 import XCTest
+import SolStreamLogging
 @testable import AgentChannel
 @testable import SolStreamClient
 
@@ -24,7 +25,7 @@ final class PairingForgetTests: XCTestCase {
         TokenStore.directoryOverride = nil
         TokenStore.namesDefaults.removePersistentDomain(
             forName: directory.appendingPathComponent("names").path)
-        TokenStore.namesDefaults = .standard
+        TokenStore.namesDefaults = .solStream
         defaults.removePersistentDomain(forName: directory.appendingPathComponent("prefs").path)
         try? FileManager.default.removeItem(at: directory)
         super.tearDown()

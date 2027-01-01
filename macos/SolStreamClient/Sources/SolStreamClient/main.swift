@@ -504,7 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // would wait until that was answered and then ask, or quit in the
         // middle of what the answer had started.
         guard !quitAsked, sender.modalWindow == nil else {
-            NSSound.beep()
+            NSSound.alert()
             return .terminateCancel
         }
         quitAsked = true
@@ -1033,7 +1033,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let link = pendingOpen, picker?.isOpening == true {
             // As when the list comes with another app opening; see `openPending`.
             Log.info("[app] not opening \"\(link.name)\": something else is opening already")
-            NSSound.beep()
+            NSSound.alert()
         } else if !said {
             return
         }
@@ -1071,7 +1071,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // One open at a time, as on the list itself; the picker is
             // showing the other one's progress.
             Log.info("[app] not opening \"\(link.name)\": something else is opening already")
-            NSSound.beep()
+            NSSound.alert()
             return
         }
         // Its own number, not one given out again since the PC restarted.
@@ -4229,7 +4229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // the launch going, which is still coming.
                 Log.info("[app] not adding \"\(app.name)\": \(addingLaunch ?? "another app") "
                          + "is still starting on \(pcLabel(host))")
-                NSSound.beep()
+                NSSound.alert()
                 return
             }
             addingLaunch = app.name
@@ -4281,7 +4281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         picker.show()
         guard !picker.isOpening, addingLaunch == nil, !addingFromLink else {
             Log.info("[app] not adding \"\(link.name)\": something else is opening already")
-            NSSound.beep()
+            NSSound.alert()
             return
         }
         addingFromLink = true

@@ -153,7 +153,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
          readTailscale: @escaping () -> TailscaleStatus = TailscaleStatus.current,
          reach: ((String) -> Bool)? = nil,
          ask: ((String) -> Reach)? = nil,
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .solStream) {
         self.onConnect = onConnect
         self.readTailscale = readTailscale
         self.reach = ask ?? reach.map { reach in { reach($0) ? .open : .silent } }
@@ -1425,7 +1425,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// Forget the hosts used before and the last one, as Forget Paired PCs
     /// does: kept, a PC just forgotten stayed listed as used before, and the
     /// window opened on it.
-    static func forgetRecents(in defaults: UserDefaults = .standard) {
+    static func forgetRecents(in defaults: UserDefaults = .solStream) {
         defaults.removeObject(forKey: recentHostsKey)
         defaults.removeObject(forKey: lastHostKey)
     }
@@ -1435,7 +1435,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     /// token stays: Forget Paired PCs is for that. An address forgotten is
     /// also no longer tried as another route to a paired PC whose usual one
     /// fails (`preferAnotherRoute`), which only looks among these.
-    static func forget(host: String, in defaults: UserDefaults = .standard) {
+    static func forget(host: String, in defaults: UserDefaults = .solStream) {
         let kept = recentHosts(in: defaults).filter { !TokenStore.sameHost($0, host) }
         defaults.set(kept, forKey: recentHostsKey)
         if let last = lastHost(in: defaults), TokenStore.sameHost(last, host) {

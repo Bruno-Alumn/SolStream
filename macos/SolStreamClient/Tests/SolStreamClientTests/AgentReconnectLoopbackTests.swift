@@ -1,6 +1,7 @@
 import CryptoKit
 import Network
 import XCTest
+import SolStreamLogging
 @testable import SolStreamClient
 @testable import AgentChannel
 @testable import MediaSession
@@ -51,7 +52,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         AgentConnection.busyTimingOverride = nil
         AgentConnection.clientIDDefaultsOverride = nil
         TokenStore.directoryOverride = nil
-        TokenStore.namesDefaults = .standard
+        TokenStore.namesDefaults = .solStream
         UserDefaults().removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: folder)
         super.tearDown()

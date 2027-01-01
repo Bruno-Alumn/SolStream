@@ -1,4 +1,5 @@
 import XCTest
+import SolStreamLogging
 @testable import SolStreamClient
 
 /// The "Automatic" choices hinge on telling a Tailscale path from the home
@@ -32,15 +33,15 @@ final class StreamSettingsTests: XCTestCase {
 
     func testAHiddenTitleBarIsKeptPerProgramAndOffUntilChosen() {
         let key = "SolStream.hiddenTitleBars"
-        let saved = UserDefaults.standard.object(forKey: key)
+        let saved = UserDefaults.solStream.object(forKey: key)
         defer {
             if let saved {
-                UserDefaults.standard.set(saved, forKey: key)
+                UserDefaults.solStream.set(saved, forKey: key)
             } else {
-                UserDefaults.standard.removeObject(forKey: key)
+                UserDefaults.solStream.removeObject(forKey: key)
             }
         }
-        UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.solStream.removeObject(forKey: key)
         let settings = StreamSettings.shared
 
         XCTAssertFalse(settings.hidesTitleBar(of: "Discord.exe"), "off for every program until chosen")

@@ -81,12 +81,12 @@ public final class InputCapture {
     /// One mode for every streamed window, remembered across launches.
     public static var pointerMode: PointerMode {
         get {
-            UserDefaults.standard.string(forKey: pointerModeKey)
+            UserDefaults.solStream.string(forKey: pointerModeKey)
                 .flatMap(PointerMode.init(rawValue:)) ?? .desktop
         }
         set {
             guard newValue != pointerMode else { return }
-            UserDefaults.standard.set(newValue.rawValue, forKey: pointerModeKey)
+            UserDefaults.solStream.set(newValue.rawValue, forKey: pointerModeKey)
             Log.info("[input] pointer mode: \(newValue.rawValue)")
             NotificationCenter.default.post(name: pointerModeChanged, object: nil)
         }
@@ -99,13 +99,13 @@ public final class InputCapture {
     /// remembered across launches. 1 is the Mac's own feel.
     public static var gamingSensitivity: Double {
         get {
-            let stored = (UserDefaults.standard.object(forKey: sensitivityKey) as? NSNumber)?
+            let stored = (UserDefaults.solStream.object(forKey: sensitivityKey) as? NSNumber)?
                 .doubleValue ?? 1
             // NaN passes the clamps, and reached the motion's integer conversion.
             return stored.isFinite ? min(max(stored, 0.25), 4) : 1
         }
         set {
-            UserDefaults.standard.set(min(max(newValue, 0.25), 4), forKey: sensitivityKey)
+            UserDefaults.solStream.set(min(max(newValue, 0.25), 4), forKey: sensitivityKey)
             NotificationCenter.default.post(name: pointerModeChanged, object: nil)
         }
     }
@@ -115,9 +115,9 @@ public final class InputCapture {
     /// only on a click and on ⌃⌥. On by default; a host too old to report its
     /// cursor's visibility simply never triggers it.
     public static var followsHostCursor: Bool {
-        get { UserDefaults.standard.object(forKey: followsCursorKey) as? Bool ?? true }
+        get { UserDefaults.solStream.object(forKey: followsCursorKey) as? Bool ?? true }
         set {
-            UserDefaults.standard.set(newValue, forKey: followsCursorKey)
+            UserDefaults.solStream.set(newValue, forKey: followsCursorKey)
             NotificationCenter.default.post(name: pointerModeChanged, object: nil)
         }
     }

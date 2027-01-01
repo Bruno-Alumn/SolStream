@@ -84,7 +84,7 @@ public enum TokenStore {
         defer { lock.unlock() }
         if !loaded().isEmpty { return true }
         if legacyAnyChecked { return false }
-        if legacyDefaultsAreOurs, UserDefaults.standard.dictionaryRepresentation().keys
+        if legacyDefaultsAreOurs, UserDefaults.solStream.dictionaryRepresentation().keys
             .contains(where: { $0.hasPrefix(legacyPrefix) }) { return true }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,
@@ -153,11 +153,7 @@ public enum TokenStore {
     /// where an older build reading the token file would trip over it.
     private static let namesKey = "SolStream.pairedPCNames"
     /// Where they are kept: tests give their own, as they do the token file.
-    static var namesDefaults: UserDefaults = runningTests
-        ? UserDefaults(suiteName: FileManager.default.temporaryDirectory
-            .appendingPathComponent("solstream-test-names-\(ProcessInfo.processInfo.processIdentifier)")
-            .path) ?? .standard
-        : .standard
+    static var namesDefaults: UserDefaults = .solStream
     private static var defaults: UserDefaults { namesDefaults }
 
     /// Record that `host` is the PC called `name`. One that had another name
@@ -335,7 +331,7 @@ public enum TokenStore {
         var current = loaded()
         for key in current.keys where sameHost(key, host) { current[key] = nil }
         save(current)
-        if legacyDefaultsAreOurs { UserDefaults.standard.removeObject(forKey: legacyPrefix + host) }
+        if legacyDefaultsAreOurs { UserDefaults.solStream.removeObject(forKey: legacyPrefix + host) }
         if !runningTests { SecItemDelete(keychainQuery(host) as CFDictionary) }
     }
 
@@ -347,10 +343,10 @@ public enum TokenStore {
         forgotten.formUnion(loaded().values)
         save([:])
         try? FileManager.default.removeItem(at: damagedURL)
-        // The test runner's own preferences, under a test: safe to clear.
-        for key in UserDefaults.standard.dictionaryRepresentation().keys
+        // A store of its own, under a test: safe to clear.
+        for key in UserDefaults.solStream.dictionaryRepresentation().keys
         where legacyDefaultsAreOurs && key.hasPrefix(legacyPrefix) {
-            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.solStream.removeObject(forKey: key)
         }
         guard !runningTests else { return }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -458,7 +454,7 @@ public enum TokenStore {
         // in two stores that could disagree -- and only then: a write that
         // failed leaves the old copy the only one that outlives this run.
         guard save(current) else { return false }
-        if legacyDefaultsAreOurs { UserDefaults.standard.removeObject(forKey: legacyPrefix + host) }
+        if legacyDefaultsAreOurs { UserDefaults.solStream.removeObject(forKey: legacyPrefix + host) }
         if !runningTests { SecItemDelete(keychainQuery(host) as CFDictionary) }
         return true
     }
@@ -514,12 +510,12 @@ public enum TokenStore {
     }
 
     private static func legacyDefault(_ host: String) -> String? {
-        legacyDefaultsAreOurs ? UserDefaults.standard.string(forKey: legacyPrefix + host) : nil
+        legacyDefaultsAreOurs ? UserDefaults.solStream.string(forKey: legacyPrefix + host) : nil
     }
 
-    /// Not when a test has given the real app a folder for its tokens: its
-    /// preferences are still the person's, and a token found there was moved
-    /// into the test's folder and gone with it.
+    /// Not when a test has given the real app a folder for its tokens. Its
+    /// settings are apart as well, but were the person's once, and a token
+    /// found there was moved into the test's folder and gone with it.
     /// Set by the tests alone.
     static var legacyDefaultsAreOurs = environmentDirectory == nil
 

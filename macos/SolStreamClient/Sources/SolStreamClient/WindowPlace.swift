@@ -1,5 +1,6 @@
 import AgentChannel
 import AppKit
+import SolStreamLogging
 
 /// Where the app list and the connect window were last put, for as long as
 /// SolStream runs.
@@ -108,7 +109,7 @@ enum StreamPlaces {
         defaults.set(data, forKey: defaultsKey)
     }
 
-    static func keep(_ place: Place, for key: String, in defaults: UserDefaults = .standard) {
+    static func keep(_ place: Place, for key: String, in defaults: UserDefaults = .solStream) {
         let others = entries(in: defaults).filter { $0.key != key }
         save(others.suffix(limit - 1) + [Entry(key: key, place: place)], in: defaults)
     }
@@ -116,13 +117,13 @@ enum StreamPlaces {
     /// - Parameter others: where to look when nothing is kept for `key`; the
     ///   latest of them.
     static func place(for key: String, or others: [String] = [],
-                      in defaults: UserDefaults = .standard) -> Place? {
+                      in defaults: UserDefaults = .solStream) -> Place? {
         let entries = entries(in: defaults)
         return (entries.last { $0.key == key } ?? entries.last { others.contains($0.key) })?.place
     }
 
     /// Forget one PC's, or every one.
-    static func forget(host: String? = nil, in defaults: UserDefaults = .standard) {
+    static func forget(host: String? = nil, in defaults: UserDefaults = .solStream) {
         save(host.map { host in
             entries(in: defaults).filter { !$0.key.hasPrefix(prefix(host)) }
         } ?? [], in: defaults)
