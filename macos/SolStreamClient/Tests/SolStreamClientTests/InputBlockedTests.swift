@@ -346,6 +346,55 @@ final class InputBlockedTests: XCTestCase {
         }
     }
 
+    /// As it closes, one was to be offered already: for its dialog losing the
+    /// keyboard just before, or a word from the PC.
+    @MainActor
+    func testAWaitingNoteIsNotSpentWhenOneWasDueAsTheWindowCloses() throws {
+        let app = blockedWithOneWaiting()
+        defer { app.leaveHost() }
+        autoreleasepool {
+            app.appWindows[0].onKeyboardChange?()
+            app.appWindows[0].close()
+        }
+        go(to: 2, in: app)
+        wait("it is gone") { app.appWindows.count == 1 }
+        settle()
+        try assertOnlyWaiting(in: 2, of: app)
+    }
+
+    /// The window takes along a dialog of its that holds the blocked note, and
+    /// the keyboard goes from one to the other to the next.
+    @MainActor
+    func testAWaitingNoteIsNotSpentAsADialogGoesAlong() throws {
+        let app = blockedWithOneWaiting()
+        defer { app.leaveHost() }
+        autoreleasepool { app.appWindows[0].holdNote("Receiving a.mov… 4%", as: .receiving) }
+        open(4, in: app, ownedBy: 1)
+        settle()
+        XCTAssertEqual(saying(app.inputBlockedNow ?? "", in: app), [4])
+        XCTAssertEqual(waiting(in: app), [1])
+        autoreleasepool { app.appWindows[0].close() }
+        // Run once the first is gone and has closed its dialog.
+        DispatchQueue.main.async { self.go(to: 2, in: app) }
+        go(to: 4, in: app)
+        wait("both are gone") { app.appWindows.count == 1 }
+        settle()
+        try assertOnlyWaiting(in: 2, of: app)
+    }
+
+    /// The blocked note is there, and the other under it has not been told:
+    /// it still goes along, and is shown in the end.
+    private func assertOnlyWaiting(in id: UInt64, of app: AppDelegate) throws {
+        XCTAssertEqual(saying(try XCTUnwrap(app.inputBlockedNow), in: app), [id])
+        XCTAssertEqual(waiting(in: app), [id])
+        open(9, in: app)
+        go(to: 9, in: app)
+        settle()
+        XCTAssertEqual(waiting(in: app), [9])
+        app.inputBlockedReset()
+        XCTAssertEqual(saying(noSound, in: app), [9])
+    }
+
     /// Under the word that typing goes to another app, which is taken back as
     /// the keyboard leaves: what waited there is not let out behind.
     @MainActor

@@ -3449,6 +3449,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var quietOfferDue = false
 
     private func offerQuietNoteNow() {
+        // Asked for before a window began to close, it comes before that is
+        // over. Each one offers again once it is gone; see `onClose`.
+        guard !appWindows.contains(where: { $0.isGoing }) else { return }
         MainActor.assumeIsolated {
             appWindows.filter { !$0.hasKeyboard }.forEach { $0.withdrawWaiting() }
             guard !appWindows.contains(where: { $0.hasQuietNote }),
