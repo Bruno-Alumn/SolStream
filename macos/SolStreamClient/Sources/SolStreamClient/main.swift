@@ -3432,8 +3432,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// picture: over a stream that has stopped, why it was slow is not news.
     private func offerQuietNote() {
         MainActor.assumeIsolated {
+            appWindows.filter { !hasKeyboard($0) }.forEach { $0.withdrawWaiting() }
             guard !appWindows.contains(where: { $0.hasQuietNote }),
-                  let window = appWindows.first(where: { $0.hasKeyboard }) else { return }
+                  let window = appWindows.first(where: hasKeyboard) else { return }
             if pictureLive, let condition = hostNotes.next {
                 window.tellQuietly(HostNotes.text(for: condition)) { [weak self] in
                     self?.hostNotes.told(condition)
@@ -3446,9 +3447,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Whether a stream window is the one being looked at, for `offerQuietNote`.
+    /// Not private, for the tests: no window has the keyboard there.
+    var hasKeyboard: (AppWindow) -> Bool = { $0.hasKeyboard }
+
     /// The PC said something new about its end: a note about what has passed
     /// is taken back, and one about what has begun is offered.
-    private func hostConditionsChanged(_ conditions: HostConditions) {
+    /// Not private, for the tests.
+    func hostConditionsChanged(_ conditions: HostConditions) {
         for past in HostNotes.inOrder
         where hostNotes.conditions.contains(past) && !conditions.contains(past) {
             appWindows.forEach { $0.withdrawQuietly(HostNotes.text(for: past)) }
@@ -5417,6 +5423,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Held while it lasts: in full screen the subtitle is out of sight,
             // and the note is all there is to say why clicks go nowhere.
             holdBlockedNote(note, in: window)
+            // Blocked again seconds after: not under word that it is over.
+            if let over = Self.inputBlockedNote(nil, app: nil) { appWindows.forEach { $0.takeBack(over) } }
         }
         MainActor.assumeIsolated { DS.announce(note) }
     }
@@ -5431,10 +5439,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         holdBlockedNote(note, in: window)
     }
 
-    /// In that window and no other.
+    /// In that window and no other. What waited under it in the one it leaves
+    /// is not let out there: it is offered again where the keyboard goes.
     private func holdBlockedNote(_ note: String, in window: AppWindow?) {
         window?.tell(note, for: nil, spoken: false)
-        appWindows.filter { $0 !== window }.forEach { $0.withdrawHeld() }
+        appWindows.filter { $0 !== window }.forEach { $0.withdrawWaiting(); $0.withdrawHeld() }
         blockedWindow = window
         inputBlockedShown = window != nil
     }

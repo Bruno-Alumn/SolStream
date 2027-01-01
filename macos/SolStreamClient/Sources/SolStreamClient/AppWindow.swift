@@ -2506,6 +2506,11 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// Take back what `tell` holds: no longer true.
     func withdrawHeld() { holdNote(nil, as: .told) }
 
+    /// Take back a note told for a while, if it is the one up: no longer true.
+    func takeBack(_ text: String) {
+        if noteState.withdraw(text) { showNote() }
+    }
+
     /// Something that can wait, shown for `seconds` once no other note is up,
     /// and out of the way of any that comes: the input blocked or a PC left
     /// behind matters more, now. Its time starts again after one.
@@ -2521,6 +2526,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// Take back a quiet note that is no longer true, shown or not.
     func withdrawQuietly(_ text: String) {
         guard noteState.quiet == text else { return }
+        noteState.quiet = nil
+        onQuietShown = nil
+        showNote()
+    }
+
+    /// Take back a quiet note still waiting to be shown: the person went to
+    /// another window, and it would show here, and count as told, to nobody.
+    func withdrawWaiting() {
+        guard onQuietShown != nil else { return }
         noteState.quiet = nil
         onQuietShown = nil
         showNote()

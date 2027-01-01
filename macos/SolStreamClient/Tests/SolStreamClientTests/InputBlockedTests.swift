@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import AgentChannel
+@testable import MediaSession
 @testable import SolStreamClient
 
 /// What the window says when the PC says its input is blocked.
@@ -213,6 +214,75 @@ final class InputBlockedTests: XCTestCase {
         // Nor held under that one.
         autoreleasepool { app.appWindows[0].tell("Saved b.txt", for: 0.05) }
         wait("nothing is left") { app.appWindows[0].shownNote == nil }
+    }
+
+    /// Blocked again a moment after: the word that it was over does not stay
+    /// up for its 8 seconds, over the reason it is not. Another note does.
+    @MainActor
+    func testBlockedAgainIsNotSaidToBeOver() throws {
+        let app = streaming()
+        defer { app.leaveHost() }
+        open(1, in: app)
+        func shown() -> String? { autoreleasepool { app.appWindows.first?.shownNote } }
+        app.inputBlocked("elevated", app: "Task Manager")
+        app.inputBlocked(nil, app: nil)
+        XCTAssertEqual(shown(), AppDelegate.inputBlockedNote(nil, app: nil))
+        app.inputBlocked("secureDesktop", app: nil)
+        XCTAssertEqual(shown(), AppDelegate.inputBlockedNote("secureDesktop", app: nil))
+
+        autoreleasepool { app.appWindows[0].tell("Saved a.txt") }
+        app.inputBlocked("elevated", app: "Task Manager")
+        XCTAssertEqual(shown(), "Saved a.txt")
+    }
+
+    /// A note that can wait goes along to the window the person goes to. Left
+    /// waiting in the first, it came up there once the blocked note had gone,
+    /// behind the one being used, and was never said again.
+    @MainActor
+    func testAWaitingNoteFollowsTheKeyboard() throws {
+        let app = streaming()
+        defer { app.leaveHost() }
+        var key: UInt64? = 1
+        app.hasKeyboard = { $0.remoteWindowID == key }
+        open(1, in: app)
+        func saying(_ note: String) -> [UInt64] {
+            autoreleasepool { app.appWindows.filter { $0.shownNote == note }.map(\.remoteWindowID) }
+        }
+        func go(to id: UInt64?) {
+            key = id
+            autoreleasepool { app.appWindows.forEach { $0.onKeyboardChange?() } }
+        }
+        app.inputBlocked("elevated", app: "Task Manager")
+        let held = try XCTUnwrap(app.inputBlockedNow)
+        app.pictureLive = true
+        app.hostConditionsChanged(.noSoundDevice)
+        let quiet = HostNotes.text(for: .noSoundDevice)
+        XCTAssertEqual(saying(held), [1])
+        XCTAssertTrue(app.appWindows[0].hasQuietNote)
+
+        // Another application is in front for a while: kept for later.
+        go(to: nil)
+        app.inputBlocked(nil, app: nil)
+        XCTAssertFalse(app.appWindows[0].hasQuietNote)
+        app.inputBlocked("elevated", app: "Task Manager")
+        go(to: 1)
+        XCTAssertTrue(app.appWindows[0].hasQuietNote)
+
+        // A second window is opened, which takes the keyboard and the blocked
+        // note: the other waits there too, not shown in the one left.
+        key = 2
+        open(2, in: app)
+        go(to: 2)
+        XCTAssertEqual(saying(held), [2])
+        XCTAssertEqual(saying(quiet), [])
+        XCTAssertFalse(app.appWindows[0].hasQuietNote)
+        XCTAssertTrue(app.appWindows[1].hasQuietNote)
+        // One on screen already stays for its time, and is said once.
+        go(to: 1)
+        XCTAssertEqual(saying(quiet), [1])
+        go(to: 2)
+        XCTAssertEqual(saying(quiet), [1])
+        XCTAssertFalse(app.appWindows[1].hasQuietNote)
     }
 
     /// The app closes on the PC with a dialog of its in a window of its own,
