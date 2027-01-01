@@ -272,7 +272,15 @@ final class AddAppTests: XCTestCase {
         picker.note("The app closed.")
         picker.tell("Saved more.txt")
         XCTAssertEqual(picker.statusText, "The app closed. Saved more.txt\n1 window open")
+        // A file on its way takes the place of the one before it.
+        picker.receiving = "Receiving b.mov… 4%"
+        XCTAssertEqual(picker.statusText, "The app closed. Receiving b.mov… 4%\n1 window open")
+        picker.receiving = nil
+        XCTAssertEqual(picker.statusText, "The app closed. Saved more.txt\n1 window open")
         picker.showWaiting("Waiting for pc")
+        picker.receiving = "Receiving b.mov… 5%"
+        XCTAssertEqual(picker.statusText, "Waiting for pc")
+        picker.receiving = nil
         picker.tell("Saved again.txt")
         XCTAssertEqual(picker.statusText, "Waiting for pc")
         picker.showFailure("Notepad isn't there")

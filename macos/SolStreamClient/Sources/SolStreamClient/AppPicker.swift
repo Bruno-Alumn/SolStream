@@ -495,7 +495,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     private func sayCounts() {
         let windows = allRows.filter(\.isRunning).count, apps = allRows.count - windows
-        let said = [note, told].compactMap { $0 }.joined(separator: " ")
+        let said = [note, receiving ?? told].compactMap { $0 }.joined(separator: " ")
         statusLabel.stringValue = [said, Self.countsText(windows: windows, apps: apps)]
             .filter { !$0.isEmpty }.joined(separator: "\n")
         statusLabel.textColor = DS.textMuted
@@ -545,6 +545,11 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var note: String?
     /// The last thing `tell` said, after it.
     private var told: String?
+    /// How far a file from the PC has come, in place of what was told before
+    /// it. Not spoken, as in a stream window: a percent is no news.
+    var receiving: String? {
+        didSet { if receiving != oldValue { sayCountsIfFree() } }
+    }
 
     func note(_ text: String) {
         note = text
@@ -575,7 +580,12 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     func tell(_ text: String) {
         told = text
         MainActor.assumeIsolated { _ = statusVoice.say(text) }
-        // Nor over what is being waited for; the counts that follow say it.
+        sayCountsIfFree()
+    }
+
+    /// Not over a failure, or what is being waited for: the counts that follow
+    /// it say the rest.
+    private func sayCountsIfFree() {
         guard hasPresented, !showsFailure, !isBusy, !isWaiting else { return }
         sayCounts()
     }

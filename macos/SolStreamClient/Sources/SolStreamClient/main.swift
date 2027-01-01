@@ -50,6 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var receivingWindow: AppWindow?
     /// How far the file from the PC has come, as last said there.
     private var receivingProgress: String?
+    /// What came of files with no stream and no app list to say it in, for the
+    /// next list.
+    private var unheardReport: String?
     /// The files from the PC that came since they were last shown in Finder,
     /// or the ones shown then.
     private var receivedFiles: [URL] = []
@@ -1266,6 +1269,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         self.picker = picker
         pickerHost = host
+        showReceiving()
+        if let report = unheardReport {
+            unheardReport = nil
+            picker.tell(report)
+        }
         // The name the Window menu and VoiceOver call the picker by, as the
         // stream's cards call the PC.
         picker.window.title = pcLabel(host)
@@ -2561,6 +2569,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             let host = self.streamHost ?? host
             self.appWindows.removeAll { $0 === appWindow }
+            // The progress of a file it showed goes on in another.
+            self.showReceiving()
             // A dialog of its that had to have a tile of its own goes with
             // it, as one shown over it does. A window its clicks opened in
             // another program -- a browser -- stays: it is that program's.
@@ -2668,6 +2678,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.appWindows.forEach { $0.close() }
         }
         appWindows.append(appWindow)
+        showReceiving()
         // What the host last said about its cursor, before the window can
         // become key: it only pushes on change, and the push that said a
         // game had hidden it went to the picker.
@@ -4959,11 +4970,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showReceiving() {
         guard let receivingProgress else { return }
         // One window for a download's progress, so none is left holding a
-        // percent when the keyboard moves to another.
-        let window = receivingWindow ?? frontAppWindow
+        // percent when the keyboard moves to another. With none open, the app
+        // list: a large file said nothing there until it had all come.
+        let window = windowForReceiving
         receivingWindow = window
         let stops = fileReceiver?.canStop == true && !appWindows.contains { $0.isSendingHere }
-        window?.holdNote(Self.receivingNote(receivingProgress, stops: stops), as: .receiving)
+        let note = Self.receivingNote(receivingProgress, stops: stops)
+        window?.holdNote(note, as: .receiving)
+        picker?.receiving = window == nil ? note : nil
+    }
+
+    /// The window the progress is in, unless it has closed, or the one in front.
+    private var windowForReceiving: AppWindow? {
+        appWindows.first { $0 === receivingWindow } ?? frontAppWindow
     }
 
     @objc func toggleMuteFromMenu() {
@@ -5283,17 +5302,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let receiver = FileReceiver(agent: agent)
             receiver.onReport = { [weak self] text in
                 Log.info("[files] \(text)")
+                guard let self else { return }
+                self.picker?.receiving = nil
                 // In the window the progress was in, which takes it away.
-                if let window = self?.receivingWindow ?? self?.frontAppWindow {
+                if let window = self.windowForReceiving {
                     window.holdNote(nil, as: .receiving)
                     window.tell(text)
-                } else {
+                } else if let picker = self.picker {
                     // The app list is what is in front: a file saved, or not,
                     // was said to nobody.
-                    self?.picker?.tell(text)
+                    picker.tell(text)
+                } else {
+                    self.unheardReport = [self.unheardReport, text].compactMap { $0 }
+                        .joined(separator: " ")
                 }
-                self?.receivingWindow = nil
-                self?.receivingProgress = nil
+                self.receivingWindow = nil
+                self.receivingProgress = nil
                 if !NSApp.isActive {
                     NSApp.requestUserAttention(.informationalRequest)
                 }

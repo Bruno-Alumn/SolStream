@@ -668,6 +668,83 @@ final class FileTransferTests: XCTestCase {
         window.close()
     }
 
+    /// The progress goes where the person does: to another window when its own
+    /// closes, to the app list after the last, and back to the next window.
+    /// Said at once each time, as one that waits has no next percent. What
+    /// came of it with nothing on show is said in the next list.
+    func testTheProgressFollowsThePerson() throws {
+        _ = NSApplication.shared
+        // The second part is held back, and the PC's other answers with it.
+        let offered = Offered(), held = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            Self.serve(connection) { request in
+                switch request["cmd"] as? String {
+                case "download":
+                    if request["offset"] as? Int == 1000 { held.wait() }
+                    return offered.answer(request)
+                case "windows": return ScriptedHost.windows
+                case "apps": return #"{"type":"apps","apps":[]}"#
+                default: return #"{"ok":false}"#
+                }
+            }
+        }
+        let port = try host.start(); defer { host.stop() }
+        defer { held.signal() }
+        let agent = connected(to: port); defer { agent.disconnect() }
+        let app = AppDelegate()
+        app.showsWindows = false
+        app.newConnection = { AgentConnection(host: $0, port: port) }
+        func stream() {
+            app.agent = agent
+            app.streamHost = "::1"
+            app.session = AppWindow.unshownSession()
+            app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                              width: 3600, height: 2338, isPrimary: true,
+                                              isCaptured: true)
+        }
+        func window(_ id: UInt64) throws -> AppWindow {
+            try XCTUnwrap(app.addAppWindow(
+                target: RemoteWindow(id: id, pid: 1, title: "A", className: "A", x: 0, y: 0, width: 800,
+                                     height: 600, isOccluded: false, occludedBy: nil, captionInset: 0),
+                tile: CGRect(x: 0, y: 0, width: 800, height: 600)))
+        }
+        stream()
+        let first = try window(1)
+        app.receiveFile(.init(id: Self.number, name: "film.mov", size: Int64(offered.body.count)), from: agent)
+        let note = AppDelegate.receivingNote(FileReceiver.receivingText(name: "film.mov", percent: 33,
+                                                                         queued: 0), stops: true)
+        waitUntil("a third has come") { first.shownNote == note }
+        let second = try window(2)
+        XCTAssertNotEqual(second.shownNote, note, "said twice")
+
+        first.close()
+        waitUntil("the other says it") { second.shownNote == note }
+        second.close()
+        waitUntil("the list is back") { app.picker != nil }
+        let list = try XCTUnwrap(app.picker)
+        list.present(windows: [], apps: [])
+        XCTAssertEqual(list.receiving, note)
+        XCTAssertTrue(list.statusText.contains(note), list.statusText)
+
+        stream()
+        let third = try window(3)
+        XCTAssertEqual(third.shownNote, note)
+        XCTAssertNil(list.receiving)
+        XCTAssertFalse(list.statusText.contains(note))
+
+        app.leaveHost()
+        XCTAssertNil(app.picker)
+        app.stopSendingFiles()
+        let report = FileReceiver.stoppedText(["film.mov"])
+        app.showPicker(host: "::1")
+        waitUntil("it is said") { app.picker?.statusText.contains(report) == true }
+        app.leaveHost()
+        app.showPicker(host: "::1")
+        waitUntil("the list has come") { app.picker?.statusText.contains("open") == true }
+        XCTAssertFalse(app.picker?.statusText.contains(report) ?? true, "said again")
+        app.leaveHost()
+    }
+
     /// Quitting sees to a part file there is, and not to one still to be made:
     /// asking for that one would wait for the disk, or macOS's question.
     func testAnOpeningCalledOffHasOnlyTheFileItMade() throws {
