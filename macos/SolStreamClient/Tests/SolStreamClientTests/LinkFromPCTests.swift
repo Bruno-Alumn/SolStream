@@ -93,6 +93,39 @@ final class LinkFromPCTests: XCTestCase {
         }
     }
 
+    /// A link often comes half escaped: the PC makes each space "%20" and
+    /// leaves the rest. Where `URL` had to escape a "[" it escaped that "%" as
+    /// well, and the site was asked for "foo%20bar".
+    func testALinksOwnEscapesAreKept() {
+        for (text, url) in [
+            ("https://example.com/items?filter[name]=foo%20bar",
+             "https://example.com/items?filter%5Bname%5D=foo%20bar"),
+            ("https://example.com/Café%20menu.pdf", "https://example.com/Caf%C3%A9%20menu.pdf"),
+            ("https://example.com?q=100%&x=a%20b%2", "https://example.com?q=100%25&x=a%20b%252"),
+            ("https://example.com/a#/docs#part%20two", "https://example.com/a#/docs%23part%20two"),
+            ("https://m%C3%BCnchen.de/%C3%BC|%20", "https://xn--mnchen-3ya.de/%C3%BC%7C%20"),
+            // Accents over the "/", the "?" and the "#".
+            ("https://example.com/\u{301}%20?\u{301}%20#\u{301}%20",
+             "https://example.com/%CC%81%20?%CC%81%20#%CC%81%20"),
+            ("mailto:a@example.com?subject=[Ticket%2012]%20Help",
+             "mailto:a@example.com?subject=%5BTicket%2012%5D%20Help"),
+        ] {
+            XCTAssertEqual(opened(text)?.absoluteString, url)
+        }
+    }
+
+    /// To a browser "\" is "/" up to the query, and it ends the host.
+    func testABackslashIsASlash() {
+        for (text, url) in [
+            ("https://example.com/files\\report%202.pdf?a\\b", "https://example.com/files/report%202.pdf?a%5Cb"),
+            ("https://example.com\\files", "https://example.com/files"),
+            ("https://example.com\\@localhost/", "https://example.com/@localhost/"),
+        ] {
+            XCTAssertEqual(opened(text)?.absoluteString, url)
+        }
+        XCTAssertEqual(AgentConnection.linkFromHost("http://localhost\\.example.com/"), .hostItself)
+    }
+
     /// No name at all once decoded: a browser refuses these, or would read
     /// another address than the one checked.
     func testAHostWithNoPlainSpellingIsRefused() {

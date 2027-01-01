@@ -4320,18 +4320,47 @@ public final class AgentConnection {
     /// the host sends.
     public static func linkFromHost(_ text: String) -> LinkFromHost {
         guard text.utf8.count <= 8192,
-              !text.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }),
-              let url = URL(string: text), let scheme = url.scheme?.lowercased() else {
+              !text.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }) else {
             return .refused
         }
+        let link = spelledOut(text)
+        guard let url = URL(string: link), let scheme = url.scheme?.lowercased() else { return .refused }
         switch scheme {
         case "http", "https":
-            return webLink(text)
+            return webLink(link)
         case "mailto":
-            return text.count > "mailto:".count ? .open(url) : .refused
+            return link.count > "mailto:".count ? .open(url) : .refused
         default:
             return .refused
         }
+    }
+
+    /// The link as a browser reads it, in characters a URL can hold. `URL` sees
+    /// to those by itself, but where it escapes a "[" or an "é" it escapes the
+    /// "%" of each "%20" beside it too, and another page opens. The host is
+    /// left: it is spelled in letters of its own.
+    private static func spelledOut(_ text: String) -> String {
+        // Taken apart by bytes: to `String`, "/" with an accent over it is no "/".
+        let bytes = text.utf8
+        guard let colon = bytes.firstIndex(of: UInt8(ascii: ":")) else { return text }
+        let isWeb = bytes[colon...].starts(with: "://".utf8)
+        let start = isWeb
+            ? bytes[colon...].dropFirst(3).firstIndex { #"/\?#"#.utf8.contains($0) } ?? bytes.endIndex
+            : bytes.index(after: colon)
+        let path = bytes[start...].prefix { !"?#".utf8.contains($0) }
+        let query = bytes[path.endIndex...].prefix { $0 != UInt8(ascii: "#") }
+        let fragment = bytes[query.endIndex...]
+
+        let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%"))
+        func escaped(_ part: Substring.UTF8View) -> String {
+            (String(Substring(part)).addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
+                // A "%" that begins no escape.
+                .replacingOccurrences(of: "%(?![0-9A-Fa-f]{2})", with: "%25", options: .regularExpression)
+        }
+        // "\" is "/" to a browser, up to the query.
+        let folders = isWeb ? path.split(separator: UInt8(ascii: "\\"), omittingEmptySubsequences: false) : [path]
+        return text[..<start] + folders.map(escaped).joined(separator: "/") + escaped(query)
+            + (fragment.isEmpty ? "" : "#" + escaped(fragment.dropFirst()))
     }
 
     /// A browser decodes the host and reads each odd letter in it as the plain
