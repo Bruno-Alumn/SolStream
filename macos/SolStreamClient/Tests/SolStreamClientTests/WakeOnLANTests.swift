@@ -44,7 +44,11 @@ final class WakeOnLANTests: XCTestCase {
         var call: WakeCall? = WakeCall(targets, again: [0.05, 0.1]) { sent += $0.count; return true }
         XCTAssertEqual(sent, 1, "the first at once")
         XCTAssertEqual(call?.wasSent, true)
-        pass(0.4)
+        // However late: what an earlier test left on the main thread can hold
+        // the timers up. Then a while more, for any it should not send.
+        let end = Date().addingTimeInterval(10)
+        while sent < 3, Date() < end { pass(0.02) }
+        pass(0.2)
         XCTAssertEqual(sent, 3)
         call = WakeCall(targets, again: [0.2]) { sent += $0.count; return true }
         call = nil
