@@ -615,7 +615,10 @@ final class FileReceiver {
     /// with nothing that is a path or hides it -- no slashes or colons, no
     /// control characters, no leading dot -- and never empty.
     static func safeName(_ name: String) -> String {
-        let last = name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        // By scalars, as the file system reads it: a slash with a combining
+        // mark after it is another character, and was left in the name.
+        let last = name.unicodeScalars.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last
+            .map { String($0) } ?? ""
         var cleaned = String(last.unicodeScalars.map { scalar -> Character in
             if scalar == ":" || CharacterSet.controlCharacters.contains(scalar)
                 || scalar.properties.generalCategory == .format {

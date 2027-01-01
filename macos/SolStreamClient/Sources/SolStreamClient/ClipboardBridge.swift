@@ -1078,7 +1078,8 @@ final class ClipboardBridge {
     /// at the first NUL, and what is left of it there came back over the
     /// Mac's copy.
     private static func payload(_ text: String) -> (text: String, truncated: Bool) {
-        AgentConnection.clipboardPayload(macLineEndings(text.replacingOccurrences(of: "\0", with: "")))
+        AgentConnection.clipboardPayload(macLineEndings(
+            text.replacingOccurrences(of: "\0", with: "", options: .literal)))
     }
 
     /// Ask whether anything was copied on the PC since this bridge, or the last

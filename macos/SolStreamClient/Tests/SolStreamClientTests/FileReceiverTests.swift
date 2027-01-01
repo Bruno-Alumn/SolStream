@@ -11,6 +11,14 @@ final class FileReceiverTests: XCTestCase {
         XCTAssertEqual(FileReceiver.safeName("C:\\Users\\me\\report.pdf"), "report.pdf")
         XCTAssertEqual(FileReceiver.safeName("../../.ssh/authorized_keys"), "authorized_keys")
         XCTAssertEqual(FileReceiver.safeName(".hidden"), "hidden")
+        // A slash is one whatever mark follows it.
+        for mark in ["\u{301}", "\u{200C}", "\u{200D}", "\u{FE0F}", "\u{20DD}"] {
+            for slash in ["/", "\\"] {
+                let name = FileReceiver.safeName("Project\(slash)\(mark)..\(slash)\(mark)notes.txt")
+                XCTAssertFalse(name.unicodeScalars.contains { $0 == "/" || $0 == "\\" }, name.debugDescription)
+                XCTAssertTrue(name.hasSuffix("notes.txt"), name.debugDescription)
+            }
+        }
         XCTAssertEqual(FileReceiver.safeName("a:b.txt"), "a_b.txt")
         XCTAssertEqual(FileReceiver.safeName("evil\u{202E}gpj.exe"), "evil_gpj.exe")
         XCTAssertEqual(FileReceiver.safeName(""), "File from PC")

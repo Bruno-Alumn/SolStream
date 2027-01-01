@@ -168,16 +168,18 @@ enum AppLauncher {
     /// those too, and the format filter says so -- and cut by what the file
     /// system counts, not by characters: 60 emoji are 240 bytes, past APFS's
     /// 255 once " (PC 20).app" is added.
+    ///
+    /// By scalars, as the file system reads it: a slash or a dot that a
+    /// combining mark or a joiner follows is no "/" or "." to a search by
+    /// characters, and the PC's name for an app put its launcher outside the
+    /// folder, or hid it there.
     static func fileName(_ name: String) -> String {
         var cleaned = String(String.UnicodeScalarView(
-            name.replacingOccurrences(of: "/", with: "-")
-                .replacingOccurrences(of: ":", with: "-")
-                .unicodeScalars.filter {
-                    !CharacterSet.controlCharacters.contains($0)
-                        && $0.properties.generalCategory != .format
-                }))
-            .trimmingCharacters(in: .whitespaces)
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+            name.unicodeScalars.filter {
+                !CharacterSet.controlCharacters.contains($0)
+                    && $0.properties.generalCategory != .format
+            }.map { $0 == "/" || $0 == ":" ? "-" : $0 }))
+        cleaned = FileReceiver.withoutLeadingDots(cleaned)
         var cut = ""
         for character in cleaned {
             if cut.utf8.count + character.utf8.count > 120 { break }
@@ -267,7 +269,7 @@ enum AppLauncher {
     }
 
     private static func shellQuoted(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        "'" + text.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
     }
 
     // MARK: - The Dock

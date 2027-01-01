@@ -89,6 +89,31 @@ final class AppLauncherTests: XCTestCase {
         XCTAssertEqual(AppLauncher.fileName("evil\u{202E}gpj.exe"), "evilgpj.exe")
     }
 
+    /// Whatever the PC calls an app, or is called itself, its launcher is in
+    /// the folder and can be seen there, where Forget Pairing finds it.
+    func testNoNamePutsALauncherOutsideItsFolder() throws {
+        let marks = ["", "\u{200C}", "\u{200D}", "\u{301}", "\u{20DD}", "\u{FE0F}", "\u{E0001}"]
+        for mark in marks {
+            for name in ["./@../@Escaped", "../@Escaped", "/@../@../@Escaped", ".@Hidden", ".@.@Hidden",
+                         " .@Hidden", "a/@b", "a:@b"] {
+                let text = name.replacingOccurrences(of: "@", with: mark, options: .literal)
+                let cleaned = AppLauncher.fileName(text).unicodeScalars
+                XCTAssertFalse(cleaned.contains("/") || cleaned.contains(":"), text.debugDescription)
+                XCTAssertNotEqual(cleaned.first, ".", text.debugDescription)
+
+                let inside = folder.appendingPathComponent("inside-\(UUID().uuidString)", isDirectory: true)
+                let link = AppLink(host: text, name: text, path: "p")
+                let launcher = AppLauncher.destination(for: link, in: inside)
+                XCTAssertEqual(launcher.standardizedFileURL.deletingLastPathComponent().path,
+                               inside.standardizedFileURL.path, text.debugDescription)
+                // Made for real for one of the marks: each takes a while.
+                guard mark == "\u{200C}" else { continue }
+                _ = try AppLauncher.make(link, icon: nil, opener: "o", in: inside)
+                XCTAssertEqual(AppLauncher.all(in: inside).count, 1, text.debugDescription)
+            }
+        }
+    }
+
     /// An app the PC renamed keeps its launcher -- found by what it opens,
     /// under its old name -- rather than gaining a second with the same id.
     func testARenamedAppKeepsItsLauncher() throws {
@@ -136,6 +161,8 @@ final class AppLauncherTests: XCTestCase {
     func testAQuoteInTheOpenerCannotEndTheScriptsString() {
         let script = AppLauncher.script(for: notepad, opener: "a'b")
         XCTAssertTrue(script.contains(#"-b 'a'\''b' "#))
+        let marked = AppLauncher.script(for: notepad, opener: "a'\u{301}; b")
+        XCTAssertTrue(marked.contains("-b 'a'\\''\u{301}; b' "))
     }
 
     func testAnIconsEmptyMarginIsTrimmedToASquare() throws {

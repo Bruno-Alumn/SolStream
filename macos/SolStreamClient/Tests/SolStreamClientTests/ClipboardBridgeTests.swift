@@ -2348,6 +2348,15 @@ final class ClipboardBridgeTests: XCTestCase {
         XCTAssertEqual(pasteboard.data(forType: .png), png(4))
     }
 
+    /// One that a combining mark follows is a NUL too.
+    func testTextGoesWithoutANULBeforeAMark() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        copyOnTheMac("first\0\u{301} second")
+        bridge.syncNow()
+        XCTAssertEqual(fake.writes.map { Array($0.utf8) }, [Array("first\u{301} second".utf8)])
+    }
+
     /// Text on Windows ends at a NUL, and what was left of it came back here.
     func testTextGoesWithoutItsNULs() {
         bridge.start(resuming: false)
