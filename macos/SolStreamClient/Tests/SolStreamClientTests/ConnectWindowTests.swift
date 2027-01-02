@@ -753,6 +753,52 @@ final class ConnectWindowTests: XCTestCase {
             XCTAssertFalse(ConnectWindow.isBareName(other), other)
         }
     }
+
+    /// Bare ⌘W closes the connect window on any keyboard layout and with Caps
+    /// Lock on; modified shortcuts, ⌘Q, and bare ⌘W while a sheet is attached
+    /// are left alone.
+    func testCommandWClosesConnectWindowOnAnyLayoutAndRespectsSheets() throws {
+        final class CloseSpy: NSObject, NSWindowDelegate {
+            var attempts = 0
+            func windowShouldClose(_ sender: NSWindow) -> Bool {
+                attempts += 1
+                return false
+            }
+        }
+        let (connect, window) = try makeWindow(World(tailscale: .missing, answering: []))
+        let spy = CloseSpy()
+        window.delegate = spy
+        defer { window.delegate = connect }
+
+        func key(_ characters: String, keyCode: UInt16,
+                 _ modifiers: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                           timestamp: 0, windowNumber: window.windowNumber,
+                                           context: nil, characters: characters,
+                                           charactersIgnoringModifiers: characters,
+                                           isARepeat: false, keyCode: keyCode))
+        }
+
+        XCTAssertTrue(window.performKeyEquivalent(with: try key("w", keyCode: 13, .command)))
+        XCTAssertTrue(window.performKeyEquivalent(with: try key("W", keyCode: 13, [.command, .capsLock])))
+        XCTAssertTrue(window.performKeyEquivalent(with: try key("ц", keyCode: 13, .command)),
+                      "Cyrillic: the W key types ц")
+        XCTAssertEqual(spy.attempts, 3)
+
+        XCTAssertFalse(window.performKeyEquivalent(with: try key("w", keyCode: 13, [.command, .option])))
+        XCTAssertFalse(window.performKeyEquivalent(with: try key("w", keyCode: 13, [.command, .control])))
+        XCTAssertFalse(window.performKeyEquivalent(with: try key("w", keyCode: 13, [.command, .shift])))
+        XCTAssertFalse(window.performKeyEquivalent(with: try key("q", keyCode: 12, .command)))
+        XCTAssertEqual(spy.attempts, 3)
+
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        window.beginSheet(sheet)
+        defer { window.endSheet(sheet) }
+        XCTAssertFalse(window.performKeyEquivalent(with: try key("w", keyCode: 13, .command)),
+                       "bare ⌘W must not close the window while a sheet is attached")
+        XCTAssertEqual(spy.attempts, 3)
+    }
 }
 
 /// What the recent list keeps when it is full.

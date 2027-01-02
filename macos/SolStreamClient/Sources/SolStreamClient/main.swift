@@ -4874,7 +4874,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         closeForSwitch()
     }
 
+    @MainActor
+    private func withdrawTokenPrompt(over windows: [NSWindow]) {
+        for parent in windows {
+            let withdrew = TokenPrompt.withdraw(over: parent)
+            if tokenPromptParent === parent || (withdrew && tokenPromptParent == nil) {
+                tokenPromptOpen = false
+                tokenPromptParent = nil
+            }
+        }
+    }
+
     private func closeForSwitch() {
+        let parents = ([addPicker?.window] + appWindows.map(\.window)).compactMap { $0 }
+        MainActor.assumeIsolated { withdrawTokenPrompt(over: parents) }
         closeAddPicker()
         appWindows.forEach { $0.close() }
     }
@@ -4887,6 +4900,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Off this PC, from whatever was showing, with nothing put up instead.
     func leaveHost() {
+        let parents = ([addPicker?.window, picker?.window, connectWindow?.window]
+                       + appWindows.map(\.window)).compactMap { $0 }
+        MainActor.assumeIsolated { withdrawTokenPrompt(over: parents) }
         // Detach the close callbacks first. A window's onClose is delivered on the
         // NEXT main-loop turn — deliberately, so it cannot deallocate the window
         // inside its own delegate method — and it routes back to the picker. Left

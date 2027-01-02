@@ -946,4 +946,99 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(pane.soundSwitch.toolTip?.contains("--no-audio"), true)
         XCTAssertTrue(pane.qualityPopUp.isEnabled, "only what a flag set")
     }
+
+    @MainActor
+    func testSettingsWindowDelegateEnsuresReachabilityAndFitsVisibleFrame() throws {
+        let settingsWindow = SettingsWindow(updater: makeUpdater())
+        let window = settingsWindow.window
+        XCTAssertTrue(window.delegate === settingsWindow)
+
+        let mainScreen = NSRect(x: 0, y: 40, width: 1440, height: 830)
+        window.setFrameOrigin(NSPoint(x: 4000, y: 4000))
+        XCTAssertFalse(settingsWindow.ensureReachable(on: []))
+        XCTAssertTrue(settingsWindow.ensureReachable(on: [mainScreen]))
+        let movedCorner = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+        XCTAssertTrue(WindowPlace.reachable(movedCorner, width: window.frame.width, on: [mainScreen]))
+        XCTAssertFalse(settingsWindow.ensureReachable(on: [mainScreen]),
+                       "already reachable window should not be moved again")
+
+        let shortScreen = NSRect(x: 100, y: 50, width: 1000, height: 560)
+        window.setFrameOrigin(NSPoint(x: 900, y: 400))
+        settingsWindow.fit(to: shortScreen)
+        let scroll = try XCTUnwrap(window.contentView as? NSScrollView)
+        XCTAssertLessThanOrEqual(window.frame.height, shortScreen.height + 0.5)
+        XCTAssertTrue(shortScreen.insetBy(dx: -0.5, dy: -0.5).contains(window.frame),
+                      "clamped frame \(window.frame) fell outside \(shortScreen)")
+
+        // An unrelated screen update on the same short screen keeps the user's scroll position.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 20))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        settingsWindow.fit(to: shortScreen)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 20, accuracy: 0.5)
+
+        // Moving back to a tall screen restores the un-scrolled pane inside the visible frame.
+        settingsWindow.fit(to: mainScreen)
+        XCTAssertTrue(window.contentView === settingsWindow.pane)
+        XCTAssertTrue(mainScreen.insetBy(dx: -0.5, dy: -0.5).contains(window.frame))
+    }
+
+    @MainActor
+    func testSolarSegmentsAccessibilitySelectionHitTestAndDisabledFocus() throws {
+        let priorTab = SolarSegments.tabReachesIt
+        SolarSegments.tabReachesIt = { true }
+        defer { SolarSegments.tabReachesIt = priorTab }
+
+        let segments = SolarSegments(labels: ["Desktop", "Gaming"], accessibilityLabel: "Mouse mode")
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 300, height: 120),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        segments.frame = NSRect(x: 20, y: 20, width: 200, height: 28)
+        segments.translatesAutoresizingMaskIntoConstraints = true
+        window.contentView?.addSubview(segments)
+        window.layoutIfNeeded()
+
+        let buttons = try XCTUnwrap(segments.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(buttons.count, 2)
+        let firstSelected = try XCTUnwrap(segments.accessibilitySelectedChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(firstSelected.count, 1)
+        XCTAssertTrue(firstSelected[0] === buttons[0])
+
+        segments.selectedSegment = 1
+        let secondSelected = try XCTUnwrap(segments.accessibilitySelectedChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(secondSelected.count, 1)
+        XCTAssertTrue(secondSelected[0] === buttons[1])
+
+        for index in 0..<2 {
+            let seg = segments.frame(ofSegment: index)
+            let inWindow = segments.convert(NSPoint(x: seg.midX, y: seg.midY), to: nil)
+            let onScreen = window.convertPoint(toScreen: inWindow)
+            let hit = segments.accessibilityHitTest(onScreen) as? NSAccessibilityElement
+            XCTAssertTrue(hit === buttons[index], "segment \(index) hit-test returned wrong element")
+        }
+
+        XCTAssertTrue(window.makeFirstResponder(segments))
+        XCTAssertTrue(window.firstResponder === segments)
+        segments.isEnabled = false
+        XCTAssertFalse(window.firstResponder === segments,
+                       "disabling segments must resign keyboard focus")
+    }
+
+    @MainActor
+    func testSolarSwitchResignsFirstResponderWhenDisabled() {
+        let priorTab = SolarSwitch.tabReachesIt
+        SolarSwitch.tabReachesIt = { true }
+        defer { SolarSwitch.tabReachesIt = priorTab }
+
+        let toggle = SolarSwitch(label: "Sound")
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 200, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        toggle.frame = NSRect(origin: NSPoint(x: 20, y: 20), size: SolarSwitch.size)
+        toggle.translatesAutoresizingMaskIntoConstraints = true
+        window.contentView?.addSubview(toggle)
+
+        XCTAssertTrue(window.makeFirstResponder(toggle))
+        XCTAssertTrue(window.firstResponder === toggle)
+        toggle.isEnabled = false
+        XCTAssertFalse(window.firstResponder === toggle,
+                       "disabling a switch must resign keyboard focus")
+    }
 }

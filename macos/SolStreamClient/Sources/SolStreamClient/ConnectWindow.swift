@@ -43,7 +43,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         var needsPairing: Bool { !isPaired }
     }
 
-    private let window: NSWindow
+    let window: NSWindow
     private let hostDropdown = HostDropdown()
     private let hintLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var hintVoice = MainActor.assumeIsolated { DS.Announcer() }
@@ -176,9 +176,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         // ground under the buttons on every launch. The title bar is transparent
         // and the content runs under it, so the window reads as one surface with
         // the traffic lights sitting on it.
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 300),
-                          styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
+        window = ConnectPanelWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 300),
+                                    styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+                                    backing: .buffered, defer: false)
         window.title = "SolStream"
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
@@ -461,6 +461,8 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
     /// Stop everything that would go on refreshing a window nobody sees.
     private func tearDown() {
+        MainActor.assumeIsolated { _ = TokenPrompt.withdraw(over: window) }
+        if let sheet = window.attachedSheet { window.endSheet(sheet) }
         hostDropdown.closeList()
         removeEscapeToQuit()
         browser.stop()
@@ -1564,4 +1566,30 @@ enum ConnectHint {
 
     /// How wide the hint is: the window less its margins.
     static var width: CGFloat { ConnectWindow.contentWidth - DS.Metric.inset * 2 }
+}
+
+/// Bare ⌘W closes the connect window (since Window › Close is bound to ⌃⌘W for
+/// streamed windows, where bare ⌘ belongs to the PC). Ignored while a sheet is
+/// attached so closing does not race an open confirmation or token prompt.
+private final class ConnectPanelWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard attachedSheet == nil else { return super.performKeyEquivalent(with: event) }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers == .command, Self.isW(event) {
+            performClose(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// W on any layout: the letter where the layout types Latin ones, and
+    /// otherwise the key W sits on in a US layout (kVK_ANSI_W), as menu
+    /// shortcuts are matched on a Cyrillic or Greek layout.
+    private static func isW(_ event: NSEvent) -> Bool {
+        guard let key = event.charactersIgnoringModifiers?.lowercased(), !key.isEmpty else {
+            return false
+        }
+        if key.unicodeScalars.allSatisfy(\.isASCII) { return key == "w" }
+        return event.keyCode == 13
+    }
 }

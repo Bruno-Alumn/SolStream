@@ -12,12 +12,13 @@ import SolStreamLogging
 /// second one. There is no Apply button: each control writes `StreamSettings`
 /// as it moves, and the app delegate decides what that means for a stream that
 /// is running.
-final class SettingsWindow: NSObject {
+final class SettingsWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let pane: SettingsPane
     private var hasBeenShown = false
     /// Made the first time a screen is too short for the pane; see `fit`.
     private var scroller: NSScrollView?
+    private var screenObserver: NSObjectProtocol?
 
     /// - Parameter updater: for the Updates card; the tests pass their own.
     init(updater: Updater = .shared) {
@@ -29,6 +30,7 @@ final class SettingsWindow: NSObject {
                                      styleMask: [.titled, .closable, .fullSizeContentView],
                                      backing: .buffered, defer: true)
         super.init()
+        window.delegate = self
         // Titled for the Window menu and Mission Control; the heading inside
         // says it on the page, the way the connect window does, with the
         // content running under a transparent title bar.
@@ -45,6 +47,16 @@ final class SettingsWindow: NSObject {
         window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         window.contentView = pane
         window.setContentSize(size)
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.screenParametersChanged()
+        }
+    }
+
+    deinit {
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
     }
 
     func show() {
@@ -53,14 +65,72 @@ final class SettingsWindow: NSObject {
         pane.refresh()
         // Every time: the window may open on another screen, or the Dock may
         // have grown since.
-        let screen = window.screen ?? NSScreen.main
-        fit(height: screen?.visibleFrame.height ?? .greatestFiniteMagnitude)
+        let screens = NSScreen.screens.map(\.visibleFrame)
         if !hasBeenShown {
+            if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+                fit(height: visible.height)
+            }
             window.center()
             hasBeenShown = true
+        } else {
+            let moved = ensureReachable(on: screens)
+            if let visible = (moved ? screens.first : (window.screen ?? NSScreen.main)?.visibleFrame) {
+                fit(to: visible)
+            }
         }
         window.makeKeyAndOrderFront(nil)
+        // `.moveToActiveSpace` can move the window onto a different display.
+        if let visible = window.screen?.visibleFrame {
+            fit(to: visible)
+        }
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        guard let visible = window.screen?.visibleFrame else { return }
+        fit(to: visible)
+    }
+
+    private func screenParametersChanged() {
+        guard window.isVisible else { return }
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        if ensureReachable(on: screens), let first = screens.first {
+            fit(to: first)
+        } else if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            fit(to: visible)
+        }
+    }
+
+    /// Move a previously shown Settings window back onto a connected display
+    /// when its saved position is no longer reachable.
+    @discardableResult
+    func ensureReachable(on screens: [NSRect]) -> Bool {
+        guard let target = screens.first else { return false }
+        let topLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+        guard !WindowPlace.reachable(topLeft, width: window.frame.width, on: screens) else {
+            return false
+        }
+        let origin = NSPoint(x: floor(target.midX - window.frame.width / 2),
+                             y: floor(target.midY - window.frame.height / 2))
+        window.setFrameOrigin(origin)
+        return true
+    }
+
+    /// Fit to `visibleFrame`, keeping the top edge anchored when height
+    /// changes and clamping the frame inside `visibleFrame`.
+    func fit(to visibleFrame: NSRect) {
+        guard visibleFrame.width > 0, visibleFrame.height > 0 else { return }
+        let top = window.frame.maxY
+        fit(height: visibleFrame.height)
+        var frame = window.frame
+        frame.origin.y = top - frame.height
+        frame.origin.x = min(max(frame.minX, visibleFrame.minX),
+                             max(visibleFrame.minX, visibleFrame.maxX - frame.width))
+        frame.origin.y = min(max(frame.minY, visibleFrame.minY),
+                             max(visibleFrame.minY, visibleFrame.maxY - frame.height))
+        if frame != window.frame {
+            window.setFrame(frame, display: window.isVisible)
+        }
     }
 
     /// The pane whole when `available` -- the screen's height less the menu
@@ -69,6 +139,7 @@ final class SettingsWindow: NSObject {
     /// foot of the right column would otherwise sit under the Dock, out of
     /// reach.
     func fit(height available: CGFloat) {
+        guard available > 0 else { return }
         let size = pane.fittingSize
         if size.height <= available {
             guard window.contentView !== pane else { return }
@@ -80,7 +151,8 @@ final class SettingsWindow: NSObject {
         }
         let scroll = scroller ?? Self.makeScroller()
         scroller = scroll
-        if window.contentView !== scroll {
+        let enteringScroll = window.contentView !== scroll
+        if enteringScroll {
             // Out of the window before it goes into the scroll view, so it is
             // never in two places at once.
             window.contentView = scroll
@@ -90,11 +162,17 @@ final class SettingsWindow: NSObject {
             pane.frame = NSRect(origin: .zero, size: size)
             scroll.documentView = pane
         }
-        window.setContentSize(NSSize(width: size.width, height: floor(available)))
-        // At the top, where the heading is. The clip view, like the pane,
-        // counts up from the bottom.
+        let targetHeight = floor(available)
+        if abs(window.contentRect(forFrameRect: window.frame).height - targetHeight) >= 0.5
+            || enteringScroll {
+            window.setContentSize(NSSize(width: size.width, height: targetHeight))
+        }
         let clip = scroll.contentView
-        clip.scroll(to: NSPoint(x: 0, y: max(0, size.height - clip.bounds.height)))
+        if enteringScroll {
+            // At the top, where the heading is. The clip view, like the pane,
+            // counts up from the bottom.
+            clip.scroll(to: NSPoint(x: 0, y: max(0, size.height - clip.bounds.height)))
+        }
         scroll.reflectScrolledClipView(clip)
     }
 
@@ -1160,6 +1238,13 @@ final class SolarSegments: NSControl {
             guard selectedSegment != oldValue else { return }
             needsDisplay = true
             NSAccessibility.post(element: self, notification: .valueChanged)
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+            if elements.indices.contains(oldValue) {
+                NSAccessibility.post(element: elements[oldValue], notification: .valueChanged)
+            }
+            if elements.indices.contains(selectedSegment) {
+                NSAccessibility.post(element: elements[selectedSegment], notification: .valueChanged)
+            }
         }
     }
 
@@ -1195,7 +1280,12 @@ final class SolarSegments: NSControl {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isEnabled: Bool {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            if !isEnabled, window?.firstResponder === self {
+                window?.makeFirstResponder(nil)
+            }
+        }
     }
 
     /// Every segment as wide as the widest label needs, so a row of them
@@ -1257,7 +1347,9 @@ final class SolarSegments: NSControl {
 
     // Tab reaches it only with Full Keyboard Access on, as it does AppKit's
     // segmented control; the arrows then move the choice.
-    override var acceptsFirstResponder: Bool { isEnabled && NSApp.isFullKeyboardAccessEnabled }
+    override var acceptsFirstResponder: Bool { isEnabled && Self.tabReachesIt() }
+    /// Replaceable for the tests, which must not hang on this Mac's setting.
+    static var tabReachesIt: () -> Bool = { NSApp.isFullKeyboardAccessEnabled }
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
 
     override func keyDown(with event: NSEvent) {
@@ -1271,8 +1363,20 @@ final class SolarSegments: NSControl {
     // MARK: Accessibility
 
     override func accessibilityChildren() -> [Any]? { elements }
+    override func accessibilitySelectedChildren() -> [Any]? {
+        elements.indices.contains(selectedSegment) ? [elements[selectedSegment]] : []
+    }
     override func accessibilityValue() -> Any? { label(forSegment: selectedSegment) }
     override func isAccessibilityEnabled() -> Bool { isEnabled }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard let window else { return super.accessibilityHitTest(point) }
+        let local = convert(window.convertPoint(fromScreen: point), from: nil)
+        if let index = segment(at: local), elements.indices.contains(index) {
+            return elements[index]
+        }
+        return super.accessibilityHitTest(point)
+    }
 
     // MARK: Drawing
 
@@ -1358,11 +1462,21 @@ final class SolarSwitch: NSView {
     static let size = NSSize(width: 32, height: 18)
 
     var isOn = false {
-        didSet { if isOn != oldValue { needsDisplay = true } }
+        didSet {
+            guard isOn != oldValue else { return }
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .valueChanged)
+        }
     }
 
     var isEnabled = true {
-        didSet { if isEnabled != oldValue { needsDisplay = true } }
+        didSet {
+            guard isEnabled != oldValue else { return }
+            needsDisplay = true
+            if !isEnabled, window?.firstResponder === self {
+                window?.makeFirstResponder(nil)
+            }
+        }
     }
 
     weak var target: AnyObject?
@@ -1422,7 +1536,6 @@ final class SolarSwitch: NSView {
 
     private func toggle() {
         isOn.toggle()
-        NSAccessibility.post(element: self, notification: .valueChanged)
         if let action { NSApp.sendAction(action, to: target, from: self) }
     }
 

@@ -358,6 +358,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     func close() {
         isAway = true
+        MainActor.assumeIsolated { _ = TokenPrompt.withdraw(over: window) }
+        if let sheet = window.attachedSheet { window.endSheet(sheet) }
         WindowPlace.remember(window, as: place)
         window.orderOut(nil)
     }
@@ -1104,6 +1106,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// `close()` only orders the window out, so it never lands here.
     func windowWillClose(_ notification: Notification) {
         isAway = true
+        MainActor.assumeIsolated { _ = TokenPrompt.withdraw(over: window) }
+        if let sheet = window.attachedSheet { window.endSheet(sheet) }
         if let onCloseButton {
             onCloseButton()
         } else {

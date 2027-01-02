@@ -662,6 +662,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        if let window {
+            MainActor.assumeIsolated { _ = TokenPrompt.withdraw(over: window) }
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        }
         window?.close()
     }
 
@@ -2010,6 +2014,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let window {
+            MainActor.assumeIsolated { _ = TokenPrompt.withdraw(over: window) }
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        }
         rememberPlace()
         isClosing = true
         // Its dialogs go with it, before it lets go of the PC's window: they

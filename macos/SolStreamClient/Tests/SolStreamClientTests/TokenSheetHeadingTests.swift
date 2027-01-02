@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+@testable import AgentChannel
 @testable import SolStreamClient
 
 /// The token sheet's heading wraps to a second line for a long PC name
@@ -55,4 +56,61 @@ final class TokenSheetHeadingTests: XCTestCase {
         XCTAssertEqual(sheet.fieldAccessibilityLabel, "Pairing token")
     }
 
+    /// Closing a picker, connect window, or streamed app window withdraws any
+    /// attached TokenPrompt without invoking its cancel completion, and ends
+    /// any other attached sheet cleanly.
+    func testClosingWindowsWithdrawsOpenTokenPromptWithoutCallingCompletion() throws {
+        _ = NSApplication.shared
+
+        // 1. AppPicker.close()
+        let picker = AppPicker(host: "pc", onChoose: { _ in }, onCancel: {})
+        var pickerCompletions = 0
+        TokenPrompt.present(host: "PC", rejected: false, over: picker.window) { _ in
+            pickerCompletions += 1
+        }
+        XCTAssertNotNil(TokenPrompt.Sheet.showing(over: picker.window))
+        picker.close()
+        XCTAssertNil(TokenPrompt.Sheet.showing(over: picker.window))
+        XCTAssertNil(picker.window.attachedSheet)
+        XCTAssertEqual(pickerCompletions, 0)
+
+        // Generic attached sheet on AppPicker.close()
+        let genericSheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                                    styleMask: [.titled], backing: .buffered, defer: false)
+        picker.window.beginSheet(genericSheet)
+        XCTAssertNotNil(picker.window.attachedSheet)
+        picker.close()
+        XCTAssertNil(picker.window.attachedSheet)
+
+        // 2. ConnectWindow.close()
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("solstream-token-sheet-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: folder.appendingPathComponent("defaults").path))
+        let connect = ConnectWindow(onConnect: { _ in }, readTailscale: { .missing },
+                                    reach: { _ in false }, defaults: defaults)
+        var connectCompletions = 0
+        TokenPrompt.present(host: "PC", rejected: false, over: connect.window) { _ in
+            connectCompletions += 1
+        }
+        XCTAssertNotNil(TokenPrompt.Sheet.showing(over: connect.window))
+        connect.close()
+        XCTAssertNil(TokenPrompt.Sheet.showing(over: connect.window))
+        XCTAssertNil(connect.window.attachedSheet)
+        XCTAssertEqual(connectCompletions, 0)
+
+        // 3. AppWindow.close()
+        let appWindow = AppWindow.unshown(agent: AgentConnection(host: "127.0.0.1"))
+        let parent = try XCTUnwrap(appWindow.window)
+        var appCompletions = 0
+        TokenPrompt.present(host: "PC", rejected: false, over: parent) { _ in
+            appCompletions += 1
+        }
+        XCTAssertNotNil(TokenPrompt.Sheet.showing(over: parent))
+        appWindow.close()
+        XCTAssertNil(TokenPrompt.Sheet.showing(over: parent))
+        XCTAssertNil(parent.attachedSheet)
+        XCTAssertEqual(appCompletions, 0)
+    }
 }
