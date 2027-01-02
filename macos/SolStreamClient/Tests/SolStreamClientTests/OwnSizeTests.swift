@@ -553,18 +553,27 @@ final class OpeningCardTests: XCTestCase {
         let window = AppWindow.unshown()
         defer { window.close() }
         let view = try XCTUnwrap(window.metalView)
-        var frame: CVPixelBuffer?
-        CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA,
-                            [kCVPixelBufferIOSurfacePropertiesKey: [:],
-                             kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &frame)
-        let picture = try XCTUnwrap(frame)
+        // `AppWindow.unshown()` is occluded, so covered drawing commits each
+        // fresh frame to Metal and genuinely exercises the `!holdsStatus` guard.
+        view.setDrawingPaused(true, covered: true)
+        func drawOneFrame() throws {
+            var frame: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA,
+                                [kCVPixelBufferIOSurfacePropertiesKey: [:],
+                                 kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &frame)
+            let before = view.coveredDraws
+            view.displayFrame(try XCTUnwrap(frame))
+            let limit = Date() + 2
+            while view.coveredDraws == before, Date() < limit { RunLoop.main.run(until: Date() + 0.02) }
+            XCTAssertGreaterThan(view.coveredDraws, before, "frame was not drawn")
+        }
+
         window.setStatus("Connecting")
-        view.displayFrame(picture)
-        RunLoop.main.run(until: Date() + 0.2)
+        XCTAssertTrue(view.holdsStatus)
+        try drawOneFrame()
         XCTAssertTrue(view.isShowingBusyStatus, "a picture took it down")
         window.hideStatus()
-        view.displayFrame(picture)
-        RunLoop.main.run(until: Date() + 0.2)
+        try drawOneFrame()
         XCTAssertTrue(view.isShowingBusyStatus)
 
         // No PC is there to answer, which settles it too.
@@ -573,18 +582,12 @@ final class OpeningCardTests: XCTestCase {
         while view.isShowingBusyStatus, Date() < end { RunLoop.main.run(until: Date() + 0.02) }
         XCTAssertFalse(view.isShowingBusyStatus)
         XCTAssertTrue(window.isPlaced)
+        XCTAssertFalse(view.holdsStatus)
 
-        // From then on a picture is enough once the window can draw.
+        // From then on a drawn picture is enough.
         window.setStatus("Reconnecting\u{2026}")
         XCTAssertTrue(view.isShowingBusyStatus)
-        XCTAssertFalse(view.holdsStatus)
-        view.displayFrame(picture)
-        RunLoop.main.run(until: Date() + 0.2)
-        // `AppWindow.unshown()` is occluded, so the frame is stashed until
-        // drawing runs; covered drawing commits the stashed frame and hides it.
-        view.setDrawingPaused(true, covered: true)
-        let drawEnd = Date() + 2
-        while view.isShowingBusyStatus, Date() < drawEnd { RunLoop.main.run(until: Date() + 0.02) }
+        try drawOneFrame()
         XCTAssertFalse(view.isShowingBusyStatus)
     }
 
