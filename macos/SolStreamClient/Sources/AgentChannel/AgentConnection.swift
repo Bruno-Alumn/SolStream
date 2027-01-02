@@ -3198,7 +3198,7 @@ public final class AgentConnection {
         send(["cmd": "canvas", "display": display, "w": width, "h": height]) { result in
             guard case .success(let message) = result,
                   message["ok"] as? Bool == true,
-                  let w = message["w"] as? Int, let h = message["h"] as? Int else {
+                  let w = message.pixels("w"), let h = message.pixels("h") else {
                 completion(nil)
                 return
             }
@@ -3219,7 +3219,7 @@ public final class AgentConnection {
                              completion: @escaping (CanvasLook?) -> Void) {
         send(["cmd": "canvasLook", "display": display, "w": width, "h": height]) { result in
             guard case .success(let message) = result, message["ok"] as? Bool == true,
-                  let w = message["w"] as? Int, let h = message["h"] as? Int else {
+                  let w = message.pixels("w"), let h = message.pixels("h") else {
                 completion(nil)
                 return
             }
@@ -3242,18 +3242,13 @@ public final class AgentConnection {
 
     /// A `window` reply, read. Pure, for the tests.
     static func windowStatus(from message: [String: Any], alive: Bool) -> RemoteWindowStatus {
-        var frame: CGRect?
-        if let x = (message["x"] as? NSNumber)?.intValue, let y = (message["y"] as? NSNumber)?.intValue,
-           let w = (message["w"] as? NSNumber)?.intValue, let h = (message["h"] as? NSNumber)?.intValue {
-            frame = CGRect(x: x, y: y, width: max(0, w), height: max(0, h))
-        }
-        return RemoteWindowStatus(
+        RemoteWindowStatus(
             isAlive: alive,
             isOccluded: message["occluded"] as? Bool ?? false,
-            occludedBy: message["occludedBy"] as? String,
+            occludedBy: message.line("occludedBy"),
             isVisible: message["visible"] as? Bool ?? true,
-            captionInset: message["captionInset"] as? Int,
-            frame: frame,
+            captionInset: message.pixels("captionInset"),
+            frame: message.place,
             isMinimized: message["minimized"] as? Bool ?? false)
     }
 
@@ -3310,27 +3305,25 @@ public final class AgentConnection {
             "w": Int(rect.width), "h": Int(rect.height)
         ]) { result in
             guard case .success(let message) = result,
-                  message["ok"] as? Bool == true,
-                  let x = message["x"] as? Int, let y = message["y"] as? Int,
-                  let w = message["w"] as? Int, let h = message["h"] as? Int else {
+                  message["ok"] as? Bool == true, let frame = message.place else {
                 completion?(nil)
                 return
             }
-            let minimum = CGSize(width: message["minW"] as? Int ?? 0,
-                                 height: message["minH"] as? Int ?? 0)
-            var placement = Placement(frame: CGRect(x: x, y: y, width: w, height: h),
+            let minimum = CGSize(width: message.pixels("minW") ?? 0,
+                                 height: message.pixels("minH") ?? 0)
+            var placement = Placement(frame: frame,
                                       minimumSize: minimum,
-                                      resizeBorder: CGFloat(message["border"] as? Int ?? 0),
+                                      resizeBorder: CGFloat(message.pixels("border") ?? 0),
                                       // Absent on a host that predates the field,
                                       // which reads as "landed exactly" — the same
                                       // thing every such host implicitly claimed.
-                                      missed: message["missed"] as? Int ?? 0)
+                                      missed: message.pixels("missed") ?? 0)
             // Both absent on an older host: no maximum, and resizable, which is
             // what this side assumed before the fields existed.
-            placement.maximumSize = CGSize(width: message["maxW"] as? Int ?? 0,
-                                           height: message["maxH"] as? Int ?? 0)
+            placement.maximumSize = CGSize(width: message.pixels("maxW") ?? 0,
+                                           height: message.pixels("maxH") ?? 0)
             placement.isResizable = message["resizable"] as? Bool ?? true
-            placement.titleBarHeight = CGFloat(max(message["titleBar"] as? Int ?? 0, 0))
+            placement.titleBarHeight = CGFloat(max(message.pixels("titleBar") ?? 0, 0))
             placement.program = message["program"] as? String ?? ""
             completion?(placement)
         }
@@ -4088,14 +4081,14 @@ public final class AgentConnection {
         case "occluded":
             // Unsolicited, and already debounced by the host.
             if let id = (message["id"] as? NSNumber)?.uint64Value {
-                let by = message["by"] as? String ?? ""
+                let by = message.line("by") ?? ""
                 DispatchQueue.main.async { [weak self] in self?.onOccluded?(id, by) }
             }
             return
         case "title":
             // Unsolicited, and at most once a second from the host.
             if let id = (message["id"] as? NSNumber)?.uint64Value,
-               let title = message["title"] as? String, !title.isEmpty {
+               let title = message.line("title"), !title.isEmpty {
                 DispatchQueue.main.async { [weak self] in self?.onWindowTitle?(id, title) }
             }
             return
@@ -4119,7 +4112,7 @@ public final class AgentConnection {
             // Unsolicited, sent only to a Mac that listed it: why input cannot
             // reach the PC now, or "" once it can.
             let reason = message["reason"] as? String ?? ""
-            let app = message["app"] as? String
+            let app = message.line("app")
             DispatchQueue.main.async { [weak self] in
                 self?.onInputBlocked?(reason.isEmpty ? nil : reason, app)
             }
@@ -4127,7 +4120,7 @@ public final class AgentConnection {
         case "keyboardElsewhere":
             // Unsolicited, sent only to a Mac that listed it: which other app
             // on the PC gets what is typed here, or "" once none does.
-            let by = message["by"] as? String ?? ""
+            let by = message.line("by") ?? ""
             DispatchQueue.main.async { [weak self] in
                 self?.onKeyboardElsewhere?(by.isEmpty ? nil : by)
             }
@@ -4143,7 +4136,7 @@ public final class AgentConnection {
         case "resized":
             // Unsolicited, sent only to a Mac that listed it.
             if let id = (message["id"] as? NSNumber)?.uint64Value,
-               let w = message["w"] as? Int, let h = message["h"] as? Int, w > 0, h > 0 {
+               let w = message.pixels("w"), let h = message.pixels("h"), w > 0, h > 0 {
                 DispatchQueue.main.async { [weak self] in
                     self?.onResized?(id, CGSize(width: w, height: h))
                 }
@@ -4297,13 +4290,13 @@ public final class AgentConnection {
               let parent = (message["parent"] as? NSNumber)?.uint64Value, parent != 0 else {
             return nil
         }
-        func int(_ key: String) -> Int { (message[key] as? NSNumber)?.intValue ?? 0 }
+        let place = message.place ?? .zero
         return OpenedWindow(
             id: id, parent: parent,
             pid: (message["pid"] as? NSNumber)?.uint32Value ?? 0,
             owned: (message["owned"] as? Bool) ?? false,
-            x: int("x"), y: int("y"), width: max(0, int("w")), height: max(0, int("h")),
-            title: message["title"] as? String ?? "",
+            x: Int(place.minX), y: Int(place.minY), width: Int(place.width), height: Int(place.height),
+            title: message.line("title") ?? "",
             popup: (message["popup"] as? Bool) ?? false)
     }
 
@@ -4481,12 +4474,12 @@ public final class AgentConnection {
 
     /// nil for a reply that holds no list at all, which is not the same as a
     /// list with nothing in it.
-    private static func parseDisplays(_ message: [String: Any]) -> [RemoteDisplay]? {
+    static func parseDisplays(_ message: [String: Any]) -> [RemoteDisplay]? {
         guard let raw = message["displays"] as? [[String: Any]] else { return nil }
         return raw.compactMap { entry in
             guard let name = entry["name"] as? String,
-                  let x = entry["x"] as? Int, let y = entry["y"] as? Int,
-                  let w = entry["w"] as? Int, let h = entry["h"] as? Int else { return nil }
+                  let x = entry.pixels("x"), let y = entry.pixels("y"),
+                  let w = entry.pixels("w"), let h = entry.pixels("h") else { return nil }
             return RemoteDisplay(name: name,
                                  adapter: entry["adapter"] as? String ?? "",
                                  x: x, y: y, width: w, height: h,
@@ -4495,21 +4488,21 @@ public final class AgentConnection {
         }
     }
 
-    private static func parseWindow(_ entry: [String: Any]) -> RemoteWindow? {
-        guard let id = (entry["id"] as? NSNumber)?.uint64Value,
-              let x = entry["x"] as? Int, let y = entry["y"] as? Int,
-              let w = entry["w"] as? Int, let h = entry["h"] as? Int else { return nil }
+    static func parseWindow(_ entry: [String: Any]) -> RemoteWindow? {
+        guard let id = (entry["id"] as? NSNumber)?.uint64Value, let place = entry.place else { return nil }
         var window = RemoteWindow(id: id,
                                   pid: entry["pid"] as? Int ?? 0,
-                                  title: entry["title"] as? String ?? "",
+                                  title: entry.line("title") ?? "",
                                   className: entry["class"] as? String ?? "",
-                                  x: x, y: y, width: w, height: h,
+                                  x: Int(place.minX), y: Int(place.minY),
+                                  width: Int(place.width), height: Int(place.height),
                                   isOccluded: entry["occluded"] as? Bool ?? false,
-                                  occludedBy: entry["occludedBy"] as? String,
-                                  captionInset: entry["captionInset"] as? Int ?? 0)
-        window.naturalWidth = entry["naturalW"] as? Int ?? 0
+                                  occludedBy: entry.line("occludedBy"),
+                                  captionInset: entry.pixels("captionInset") ?? 0)
+        // Below zero with the width, for a window laid out from right to left.
+        window.naturalWidth = abs(entry.pixels("naturalW") ?? 0)
         window.appPath = entry["app"] as? String
-        window.naturalHeight = entry["naturalH"] as? Int ?? 0
+        window.naturalHeight = entry.pixels("naturalH") ?? 0
         return window
     }
 }

@@ -286,6 +286,39 @@ final class AgentLineTests: XCTestCase {
         }
     }
 
+    /// Sizes and places no desktop has are no answer, and a push with one is
+    /// passed over: each of them stopped the app further on. A title comes on
+    /// one line.
+    func testWhatNoDesktopHasIsNoAnswer() throws {
+        let huge = #""x":0,"y":0,"w":9223372036854775807,"h":900"#
+        let dropped = XCTestExpectation(description: "the connection dropped")
+        dropped.isInverted = true
+        try overLoopback(replies: [
+            "canvas": #"{"type":"resized","id":7,\#(huge)}"# + "\n" + #"{"type":"canvas","ok":true,\#(huge)}"#,
+            "canvasLook": #"{"type":"title","id":7,"title":"\n"}"# + "\n"
+                + #"{"type":"title","id":7,"title":"report.docx -\r\nWord"}"# + "\n"
+                + #"{"type":"canvasLook","ok":true,\#(huge)}"#,
+            "place": #"{"type":"place","ok":true,\#(huge)}"#,
+        ], dropped: dropped) { agent in
+            let answered = expectation(description: "everything was answered")
+            answered.expectedFulfillmentCount = 3
+            agent.setCanvas(display: "D", width: 1920, height: 1080) {
+                XCTAssertNil($0)
+                answered.fulfill()
+            }
+            agent.lookAtCanvas(display: "D", width: 1920, height: 1080) {
+                XCTAssertNil($0)
+                answered.fulfill()
+            }
+            agent.place(windowID: 7, at: CGRect(x: 0, y: 0, width: 640, height: 480)) {
+                XCTAssertNil($0)
+                answered.fulfill()
+            }
+            wait(for: [answered], timeout: 5)
+            wait(for: [dropped], timeout: 0.5)
+        }
+    }
+
     /// A push the host cut short, with the reply it wrote next run on behind
     /// it in the same line. Passing over that line would lose the reply and
     /// hand the next one to the wrong request; the connection has to go.

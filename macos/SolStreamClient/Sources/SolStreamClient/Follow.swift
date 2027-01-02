@@ -10,6 +10,9 @@ import AgentChannel
 /// colour picker -- and one that came to the front just after this Mac's
 /// click into a streamed window, a sign-in page in the browser, say.
 enum Follow {
+    /// The most dialogs shown or kept at once. A host stops at 32; one gone
+    /// wrong could fill the Mac's screen with windows that do not close.
+    static let mostDialogs = 64
 
     /// Windows the PC reported while no stream could take them, in order.
     struct Missed {
@@ -18,7 +21,7 @@ enum Follow {
         /// The newest word of a window is the one kept.
         mutating func add(_ window: OpenedWindow) {
             closed(window.id)
-            windows.append(window)
+            if windows.count < mostDialogs { windows.append(window) }
         }
 
         mutating func closed(_ id: UInt64) { windows.removeAll { $0.id == id } }
@@ -71,6 +74,9 @@ enum Follow {
         }
         guard onCaptureDisplay(frame(of: opened), display: display) else {
             return .tile("its dialog is not on the capture display")
+        }
+        guard mirrored.count < mostDialogs else {
+            return .ignore("\(mostDialogs) dialogs are shown here already")
         }
         return .mirror
     }

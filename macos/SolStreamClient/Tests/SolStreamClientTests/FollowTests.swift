@@ -45,6 +45,21 @@ final class FollowTests: XCTestCase {
         XCTAssertEqual(missed.takeAll().map(\.id), [904])
     }
 
+    /// A host stops at 32 dialogs. One gone wrong is stopped here, before its
+    /// dialogs fill the Mac's screen or what is kept for later.
+    func testDialogsWithoutEndAreNotAllShown() {
+        let shown = Set((1000..<1000 + UInt64(Follow.mostDialogs)).map { $0 })
+        XCTAssertEqual(decide(opened(), mirrored: shown), .ignore("64 dialogs are shown here already"))
+        XCTAssertEqual(decide(opened(), mirrored: shown.subtracting([1000])), .mirror)
+
+        var missed = Follow.Missed()
+        for id in 1...1000 as ClosedRange<UInt64> { missed.add(opened(id: id)) }
+        // The newest word of one that is kept still takes the place of the last.
+        missed.add(opened(id: 1, title: "Save changes?"))
+        XCTAssertEqual(missed.windows.count, Follow.mostDialogs)
+        XCTAssertEqual(missed.windows.last?.title, "Save changes?")
+    }
+
     /// In the app: refused while nothing streams, and kept.
     @MainActor
     func testTheAppKeepsWhatItCouldNotFollow() {
