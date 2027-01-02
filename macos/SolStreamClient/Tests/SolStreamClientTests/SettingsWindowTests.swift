@@ -976,9 +976,22 @@ final class SettingsWindowTests: XCTestCase {
         settingsWindow.fit(to: shortScreen)
         XCTAssertEqual(scroll.contentView.bounds.minY, 20, accuracy: 0.5)
 
-        // Moving back to a tall screen restores the un-scrolled pane inside the visible frame.
+        // Moving back to a tall screen restores the un-scrolled pane inside the visible frame,
+        // even if the intermediate resize triggers a synchronous re-entrant fit(to:) for the
+        // shorter display.
+        var reentered = false
+        let resizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: nil
+        ) { _ in
+            guard !reentered else { return }
+            reentered = true
+            settingsWindow.fit(to: shortScreen)
+        }
+        defer { NotificationCenter.default.removeObserver(resizeObserver) }
         settingsWindow.fit(to: mainScreen)
-        XCTAssertTrue(window.contentView === settingsWindow.pane)
+        XCTAssertTrue(reentered)
+        XCTAssertTrue(window.contentView === settingsWindow.pane,
+                      "re-entrant fit(to:) corrupted the outer display transition")
         XCTAssertTrue(mainScreen.insetBy(dx: -0.5, dy: -0.5).contains(window.frame))
     }
 

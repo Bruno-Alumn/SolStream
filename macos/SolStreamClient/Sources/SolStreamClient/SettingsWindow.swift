@@ -19,6 +19,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     /// Made the first time a screen is too short for the pane; see `fit`.
     private var scroller: NSScrollView?
     private var screenObserver: NSObjectProtocol?
+    /// Guards against synchronous `windowDidChangeScreen` re-entrancy while
+    /// `fit(to:)` resizes and clamps the window frame.
+    private var isFitting = false
 
     /// - Parameter updater: for the Updates card; the tests pass their own.
     init(updater: Updater = .shared) {
@@ -92,7 +95,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     }
 
     private func screenParametersChanged() {
-        guard window.isVisible else { return }
+        guard window.isVisible, !isFitting else { return }
         let screens = NSScreen.screens.map(\.visibleFrame)
         if ensureReachable(on: screens), let first = screens.first {
             fit(to: first)
@@ -119,7 +122,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     /// Fit to `visibleFrame`, keeping the top edge anchored when height
     /// changes and clamping the frame inside `visibleFrame`.
     func fit(to visibleFrame: NSRect) {
-        guard visibleFrame.width > 0, visibleFrame.height > 0 else { return }
+        guard !isFitting, visibleFrame.width > 0, visibleFrame.height > 0 else { return }
+        isFitting = true
+        defer { isFitting = false }
         let top = window.frame.maxY
         fit(height: visibleFrame.height)
         var frame = window.frame
