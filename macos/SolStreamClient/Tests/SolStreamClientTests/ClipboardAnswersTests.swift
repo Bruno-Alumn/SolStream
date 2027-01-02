@@ -66,15 +66,18 @@ final class ClipboardAnswersTests: XCTestCase {
         board.clearContents(); board.setString(t, forType: .string)
         if pw { board.setString("", forType: .init("org.nspasteboard.ConcealedType")) }
     }
-    func macPicture(wide: Int = 2) {
+    private static func tinyPNG(wide: Int) -> Data {
         let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: wide, pixelsHigh: 2, bitsPerSample: 8,
                                      samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        return image.representation(using: .png, properties: [:])!
+    }
+    func macPicture(wide: Int = 2) {
         board.clearContents()
-        board.setData(image.representation(using: .png, properties: [:])!, forType: .png)
+        board.setData(Self.tinyPNG(wide: wide), forType: .png)
         board.setString("beside it", forType: .init("com.example.layers"))
     }
-    let q = Data([1, 2, 3])
+    let q = ClipboardAnswersTests.tinyPNG(wide: 1)
     var macText: String? { board.string(forType: .string) }
 
     /// A taken, its answer lost with the connection; B copied while down.
@@ -265,13 +268,15 @@ final class ClipboardAnswersTests: XCTestCase {
     func testAPictureAfterOneThatCannotBeReadComes() {
         pc.marks = true; pc.copy("words"); open()
         pc.copyPicture(q); pc.unreadable = true; sync(4)
-        pc.copyPicture(Data([4, 5, 6])); pc.unreadable = false; pc.left = true; sync(4)
-        XCTAssertEqual(board.data(forType: .png), Data([4, 5, 6, 0]))
+        let second = Self.tinyPNG(wide: 4)
+        pc.copyPicture(second); pc.unreadable = false; pc.left = true; sync(4)
+        XCTAssertEqual(board.data(forType: .png), second + Data([0]))
         // Nor can the next stream.
         pc.copyPicture(q); pc.unreadable = true; sync(4)
         open()
-        pc.copyPicture(Data([7, 8, 9])); pc.unreadable = false; pc.left = true; sync(4)
-        XCTAssertEqual(board.data(forType: .png), Data([7, 8, 9, 0]))
+        let third = Self.tinyPNG(wide: 5)
+        pc.copyPicture(third); pc.unreadable = false; pc.left = true; sync(4)
+        XCTAssertEqual(board.data(forType: .png), third + Data([0]))
     }
 
     /// The same picture as sync is turned off and on: it was there before.
@@ -434,7 +439,7 @@ final class ClipboardAnswersTests: XCTestCase {
         for marks in [false, true] {
             pc = PC(); pc.marks = marks; pc.copyPicture(q); open()
             pc.refuses = true; macPicture(); sync(5)
-            let new = Data([4, 5, 6])
+            let new = Self.tinyPNG(wide: 4)
             pc.copyPicture(new); sync(4)
             XCTAssertEqual(board.data(forType: .png), new + Data([0]), "the PC's new picture never came")
             pc.refuses = false; bridge.hostCameBack(); sync(3)
@@ -539,8 +544,9 @@ final class ClipboardAnswersTests: XCTestCase {
         } }
         pc = PC(); pc.copyPicture(q); open(); pc.refuses = true; mac("X"); sync(4)
         bridge.markPause = { _ in 0 }
-        pc.copyPicture(Data([7])); pc.busy = 1000; sync(30)
-        XCTAssertEqual(board.data(forType: .png), Data([7, 0]))
+        let other = Self.tinyPNG(wide: 6)
+        pc.copyPicture(other); pc.busy = 1000; sync(30)
+        XCTAssertEqual(board.data(forType: .png), other + Data([0]))
     }
 
     /// The Mac's picture is on a PC that does not say whose it is, and the
