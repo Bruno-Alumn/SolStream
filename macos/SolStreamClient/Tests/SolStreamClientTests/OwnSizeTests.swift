@@ -574,11 +574,17 @@ final class OpeningCardTests: XCTestCase {
         XCTAssertFalse(view.isShowingBusyStatus)
         XCTAssertTrue(window.isPlaced)
 
-        // From then on a picture is enough.
+        // From then on a picture is enough once the window can draw.
         window.setStatus("Reconnecting\u{2026}")
         XCTAssertTrue(view.isShowingBusyStatus)
+        XCTAssertFalse(view.holdsStatus)
         view.displayFrame(picture)
         RunLoop.main.run(until: Date() + 0.2)
+        // `AppWindow.unshown()` is occluded, so the frame is stashed until
+        // drawing runs; covered drawing commits the stashed frame and hides it.
+        view.setDrawingPaused(true, covered: true)
+        let drawEnd = Date() + 2
+        while view.isShowingBusyStatus, Date() < drawEnd { RunLoop.main.run(until: Date() + 0.02) }
         XCTAssertFalse(view.isShowingBusyStatus)
     }
 
