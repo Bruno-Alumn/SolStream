@@ -1917,6 +1917,72 @@ final class AgentReconnectLoopbackTests: XCTestCase {
     // MARK: - Helpers
 
     /// Connect, and wait for the host's first display list.
+    // MARK: - Restarting a stream
+
+    /// A stream over, as the PC's answer to its restart is on the way, or
+    /// while its next try is waited for: the stream opened since is left alone.
+    @MainActor
+    func testARestartThePCAnswersLateLeavesTheNextStreamAlone() throws {
+        for refusedFirst in [false, true] {
+            let asked = Observations()
+            let answer = DispatchSemaphore(value: 0)
+            let host = ScriptedHost { _, connection in
+                guard let greeting = connection.greetAndAuthenticate(token: Self.token) else { return }
+                while let record = connection.readRecord(timeout: 10),
+                      let plain = try? greeting.channel.openAsHost(record) {
+                    let request = ScriptedHost.json(String(decoding: plain, as: UTF8.self))
+                    let command = request?["cmd"] as? String ?? ""
+                    guard command == "media", request?["op"] as? String == "open" else {
+                        // Answered, or the next answer is taken for this one's.
+                        connection.sendRecord(#"{"type":"\#(command)","ok":true}"#,
+                                              sealedBy: greeting.channel)
+                        continue
+                    }
+                    asked.append("opens", "open")
+                    _ = answer.wait(timeout: .now() + 10)
+                    connection.sendRecord(#"{"type":"media","ok":false,"message":"not now"}"#,
+                                          sealedBy: greeting.channel)
+                }
+            }
+            let port = try host.start()
+            defer { host.stop() }
+            let first = AgentConnection(host: "::1", port: port, token: Self.token)
+            connectAndWaitForGreeting(first)
+            let display = try XCTUnwrap(first.displays.first)
+
+            _ = NSApplication.shared
+            let app = AppDelegate()
+            func stream(from agent: AgentConnection) -> AppWindow {
+                app.agent = agent
+                app.mediaRequest = .init()
+                app.streamConfig = StreamConfig(audio: false)
+                app.streamDisplay = display
+                let window = AppWindow.unshown(agent: agent)
+                app.appWindows = [window]
+                return window
+            }
+            _ = stream(from: first)
+            app.recoverMedia(host: "::1", agent: first)
+            waitUntil("the PC is asked") { asked.get("opens") != nil }
+            if refusedFirst {
+                answer.signal()
+                waitUntil("the refusal is heard") { !app.recoveringMedia }
+            }
+            app.leaveHost()
+
+            let window = stream(from: AgentConnection(host: "::1", port: 9))
+            window.metalView?.hideStatus()
+            answer.signal()
+            // The first stream's next try was due two seconds after the refusal.
+            RunLoop.main.run(until: Date().addingTimeInterval(refusedFirst ? 2.5 : 0.5))
+            XCTAssertEqual(window.metalView?.isShowingStatus, false,
+                           "the first stream's trouble was put over the second, refused: \(refusedFirst)")
+            XCTAssertFalse(app.recoveringMedia, "the second was restarted, refused: \(refusedFirst)")
+            withExtendedLifetime(first) {}
+            app.leaveHost()
+        }
+    }
+
     // MARK: - Pictures and files in chunks
 
     /// A file goes a chunk per request, each at the offset the host has, and
