@@ -549,4 +549,29 @@ final class QualityPillTests: XCTestCase {
         XCTAssertEqual(modes.selectedSegment, 0)
     }
 
+    /// External changes from Settings or ⌃⌘K keep the open popover's video
+    /// quality menu, sound quality menu, notes and volume slider in sync.
+    func testExternalSettingsChangesSyncVideoSoundQualityAndVolumeSlider() throws {
+        let detail = detail()
+        let video = try XCTUnwrap(Self.videoMenu(in: detail))
+        let sound = try XCTUnwrap(Self.soundMenu(in: detail))
+        let slider = try XCTUnwrap(Self.all(NSSlider.self, in: detail).first)
+
+        StreamSettings.shared.videoQuality = .dataSaver
+        StreamSettings.shared.soundQuality = .dataSaver
+        StreamSettings.shared.volume = 0.25
+
+        XCTAssertEqual(video.titleOfSelectedItem, StreamSettings.VideoQuality.dataSaver.title)
+        XCTAssertTrue(Self.words(in: detail).contains { $0.contains("8 Mbps") })
+        XCTAssertEqual(sound.titleOfSelectedItem, StreamSettings.SoundQuality.dataSaver.title)
+        XCTAssertTrue(Self.words(in: detail).contains { $0.contains("64 kbps") })
+        XCTAssertEqual(slider.doubleValue, 25, accuracy: 0.01)
+
+        // Unmuting from 0% via ⌃⌘K bumps volume to 50% and must move the thumb.
+        StreamSettings.shared.volume = 0
+        StreamSettings.shared.isMuted = true
+        StreamSettings.shared.toggleMute()
+        XCTAssertEqual(slider.doubleValue, 50, accuracy: 0.01)
+    }
+
 }

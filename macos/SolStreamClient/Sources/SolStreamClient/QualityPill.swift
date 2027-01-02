@@ -339,6 +339,7 @@ final class QualityPill: DS.Box {
         quality.action = #selector(qualityChosen(_:))
         quality.isEnabled = !pinned
         quality.setAccessibilityLabel("Video quality")
+        self.qualityMenu = quality
         let qualityNote = note(Self.qualityNote(settings.videoQuality, pinned: pinned))
         self.qualityNote = qualityNote
 
@@ -453,12 +454,18 @@ final class QualityPill: DS.Box {
     private func refreshDetail() {
         guard detailStack != nil else { return }
         showFigures()
-        let hint = Self.pointerHint(StreamSettings.shared.pointerMode, followsGame: followsGame)
-        modes?.selectedSegment = StreamSettings.shared.pointerMode == .gaming ? 1 : 0
-        // Either note growing a line moves the link, so both are asked.
-        let soundMoved = showSound(movingSlider: false)
+        let settings = StreamSettings.shared
+        let hint = Self.pointerHint(settings.pointerMode, followsGame: followsGame)
+        modes?.selectedSegment = settings.pointerMode == .gaming ? 1 : 0
+        let videoPinned = Self.commandLineOverrides.contains(.bitrate)
+        qualityMenu?.select(settings.videoQuality)
+        qualityMenu?.isEnabled = !videoPinned
+        let videoMoved = Self.show(Self.qualityNote(settings.videoQuality, pinned: videoPinned),
+                                   in: qualityNote)
+        // Any note growing a line moves the link, so all are asked.
+        let soundMoved = showSound(movingSlider: !isWritingVolume)
         let hintMoved = Self.show(hint, in: mouseHint)
-        if soundMoved || hintMoved { refitDetail() }
+        if soundMoved || hintMoved || videoMoved { refitDetail() }
     }
 
     /// A rate in Mbps, with a decimal below 10: a still window sends a few
@@ -493,9 +500,14 @@ final class QualityPill: DS.Box {
     /// Desktop or Gaming, set again when the mode changes elsewhere -- the
     /// PC menu's ⌃⌘G with the popover open.
     private weak var modes: SolarSegments?
+    private weak var qualityMenu: NSPopUpButton?
     private weak var qualityNote: NSTextField?
     private weak var muteButton: NSButton?
     private weak var volumeSlider: NSSlider?
+    /// True while this popover's slider itself is writing the volume, so
+    /// `refreshDetail` does not snap the thumb back mid-drag while still
+    /// syncing external volume changes (Settings or ⌃⌘K).
+    private var isWritingVolume = false
 
     /// Whether gaming mode is following the game's own cursor: the setting,
     /// and a host that has been seen reporting it. The setting alone does
@@ -521,6 +533,8 @@ final class QualityPill: DS.Box {
     }
 
     @objc private func volumeMoved(_ sender: NSSlider) {
+        isWritingVolume = true
+        defer { isWritingVolume = false }
         StreamSettings.shared.setVolume(fromSlider: sender.doubleValue)
         if showSound(movingSlider: false) { refitDetail() }
         showAccessibilityValue()
@@ -575,6 +589,7 @@ final class QualityPill: DS.Box {
         let pinned = Self.commandLineOverrides.contains(.soundQuality)
         // Nor when the PC sends what it always has whatever is chosen: a
         // choice there only restarted the picture for nothing.
+        soundQualityMenu?.select(settings.soundQuality)
         soundQualityMenu?.isEnabled = !off && !pinned && !stats.hostIgnoresSoundQuality
         let qualityText = Self.soundQualityNote(settings.soundQuality, pinned: pinned,
                                                 ignored: stats.hostIgnoresSoundQuality)

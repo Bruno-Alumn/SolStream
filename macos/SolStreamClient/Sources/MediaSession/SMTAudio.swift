@@ -55,14 +55,15 @@ public struct SMTAudioPacket: Equatable, Sendable {
     public init?(plaintext: Data) {
         guard plaintext.count > Self.headerBytes else { return nil }
         let b = [UInt8](plaintext.prefix(Self.headerBytes))
-        guard b[0] == SMT.typeAudio, let format = Format(rawValue: b[3]), b[2] > 0 else {
+        let sampleRate = UInt32(SMTPacket.readBE(b[12..<16]))
+        guard b[0] == SMT.typeAudio, let format = Format(rawValue: b[3]), b[2] > 0, sampleRate > 0 else {
             return nil
         }
         self.format = format
         channels = Int(b[2])
         sequence = UInt32(SMTPacket.readBE(b[4..<8]))
         timestampMicros = UInt32(SMTPacket.readBE(b[8..<12]))
-        sampleRate = UInt32(SMTPacket.readBE(b[12..<16]))
+        self.sampleRate = sampleRate
         payload = Data(plaintext.dropFirst(Self.headerBytes))
     }
 

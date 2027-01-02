@@ -447,6 +447,13 @@ public final class MetalView: NSView {
         }
     }
 
+    /// Whether a frame is waiting to be drawn; for the tests.
+    var hasPendingFrame: Bool {
+        pendingLock.lock()
+        defer { pendingLock.unlock() }
+        return pendingPixelBuffer != nil
+    }
+
     /// Draw the frame waiting, if there is one. Main thread.
     private func presentPending() {
         pendingLock.lock()
@@ -472,14 +479,12 @@ public final class MetalView: NSView {
             return
         }
         let next = pendingPixelBuffer
+        let epoch = pendingEpoch
         pendingPixelBuffer = nil
         presentScheduled = false
-        // A frame from before the card went up is drawn under it, and the
-        // card stays: it says why that picture is the last one.
-        let afterCard = pendingEpoch == statusEpoch
         pendingLock.unlock()
 
-        if let next { present(next, hidesStatus: afterCard) }
+        if let next { present(next, epoch: epoch) }
     }
 
     /// Nothing came of a drawable the kept frame waited for, perhaps.
@@ -569,14 +574,14 @@ public final class MetalView: NSView {
     private func drawCovered() {
         pendingLock.lock()
         let next = pendingPixelBuffer
-        let afterCard = pendingEpoch == statusEpoch
+        let epoch = pendingEpoch
         pendingLock.unlock()
         guard let next, next !== drawnCovered,
               CACurrentMediaTime() >= coveredRestsUntil else { return }
         drawnCovered = next
         coveredDraws += 1
         let began = CACurrentMediaTime()
-        present(next, hidesStatus: afterCard, covered: true)
+        present(next, epoch: epoch, covered: true)
         // With the display asleep, say. The picture is kept meanwhile.
         let now = CACurrentMediaTime()
         coveredRest = Self.coveredRest(after: now - began, last: coveredRest)
@@ -594,14 +599,20 @@ public final class MetalView: NSView {
     /// takes it away: the owner has a reason to wait. Main thread.
     public var holdsStatus = false
 
-    private func present(_ pixelBuffer: CVPixelBuffer, hidesStatus: Bool, covered: Bool = false) {
-        if hidesStatus && !showingError && !holdsStatus { overlay.setHidden(true) }
-
+    private func present(_ pixelBuffer: CVPixelBuffer, epoch: Int, covered: Bool = false) {
         guard let metalLayer = layer as? CAMetalLayer, let textureCache else { return }
-        // Nothing to see: minimised, on another Space, or covered. The newest
-        // frame is the only one kept, so the first one after it shows again
-        // is current, and none of the copies meanwhile cost anything.
-        if !covered, let window, !window.occlusionState.contains(.visible) { return }
+        // Nothing to see: minimised, on another Space, or covered. Keep the
+        // newest frame so resuming draws it at once instead of leaving the
+        // window blank or stale until the PC emits another frame.
+        if !covered, let window, !window.occlusionState.contains(.visible) {
+            pendingLock.lock()
+            if pendingPixelBuffer == nil {
+                pendingPixelBuffer = pixelBuffer
+                pendingEpoch = epoch
+            }
+            pendingLock.unlock()
+            return
+        }
 
         // The cache keeps the surfaces of textures made from it until it is
         // flushed, which nothing did: a rebuilt decoder's pictures -- some tens
@@ -659,6 +670,12 @@ public final class MetalView: NSView {
             withExtendedLifetime(pixelBuffer) {}
         }
         commandBuffer.commit()
+        // Dismiss the card only once a frame from the current epoch has been
+        // committed, never on an early return above an undrawn surface.
+        pendingLock.lock()
+        let afterCard = epoch == statusEpoch
+        pendingLock.unlock()
+        if afterCard && !showingError && !holdsStatus { overlay.setHidden(true) }
     }
 }
 

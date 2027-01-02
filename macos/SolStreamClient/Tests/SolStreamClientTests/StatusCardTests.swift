@@ -37,6 +37,34 @@ final class StatusCardTests: XCTestCase {
         XCTAssertFalse(view.isShowingStatus)
     }
 
+    /// A frame arriving while the window is off-screen/occluded neither hides
+    /// the status card nor drops the frame before the window becomes visible.
+    func testOccludedWindowKeepsFrameAndStatusCard() throws {
+        _ = NSApplication.shared
+        let view = MetalView(frame: CGRect(x: 0, y: 0, width: 64, height: 64))
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        XCTAssertFalse(window.occlusionState.contains(.visible))
+
+        view.setStatus("Waiting for video")
+        view.displayFrame(try pixelBuffer())
+        drainMain()
+        XCTAssertTrue(view.isShowingStatus, "status card dismissed before any frame drew")
+        XCTAssertTrue(view.hasPendingFrame, "pending frame dropped on occlusion race")
+    }
+
+    /// An out-of-bounds crop draws nothing and must leave the status card up.
+    func testEmptyCropDoesNotHideStatusCard() throws {
+        let view = MetalView(frame: CGRect(x: 0, y: 0, width: 64, height: 64))
+        view.sourceRect = CGRect(x: 9999, y: 9999, width: 100, height: 100)
+        view.setStatus("Waiting for video")
+        view.displayFrame(try pixelBuffer())
+        drainMain()
+        XCTAssertTrue(view.isShowingStatus, "empty crop dismissed the status card")
+    }
+
     /// An error says the stream has ended; a frame still arriving does not
     /// take it, or its Try Again, away.
     func testAFrameLeavesAnErrorUp() throws {

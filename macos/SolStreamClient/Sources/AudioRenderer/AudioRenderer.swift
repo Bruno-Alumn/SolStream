@@ -234,6 +234,7 @@ public final class AudioRenderer {
             guard wakesOrPlays(samples) else { return }
             noteLevel(samples)
             lastPacketSamples = usable
+            lastPacketWasOpus = false
             ringBuffer.write(samples)
         }
     }
@@ -246,13 +247,19 @@ public final class AudioRenderer {
     @discardableResult
     public func playOpus(_ packet: Data) -> Bool {
         guard !packet.isEmpty, isRunningOrRetried() else { return false }
-        return opus.decode(packet) { samples in
+        let decoder = opusDecoder ?? {
+            let made = OpusDecoder(sampleRate: sampleRate, channels: Int(channelCount))
+            opusDecoder = made
+            return made
+        }()
+        return decoder.decode(packet) { samples in
             let usable = samples.count - (samples.count % 2)
             guard usable > 0 else { return }
             let whole = UnsafeBufferPointer(rebasing: samples[0..<usable])
             guard wakesOrPlays(whole) else { return }
             noteLevel(whole)
             lastPacketSamples = usable
+            lastPacketWasOpus = true
             ringBuffer.write(whole)
         }
     }
@@ -268,7 +275,7 @@ public final class AudioRenderer {
               !rest.withLock({ $0.isResting }) else { return }
         let cap = Int(sampleRate) * Int(channelCount) * 60 / 1000
         let count = min(packets * lastPacketSamples, cap)
-        Self.fill(count, of: ringBuffer, with: opus)
+        Self.fill(count, of: ringBuffer, with: lastPacketWasOpus ? opusDecoder : nil)
     }
 
     /// `fillGap`, apart from the output so that it can be tested.
@@ -404,7 +411,10 @@ public final class AudioRenderer {
 
     /// Built on the first Opus packet, so a stream of PCM -- from a host that
     /// predates Opus, or chosen as Lossless -- never builds a decoder.
-    private lazy var opus = OpusDecoder(sampleRate: sampleRate, channels: Int(channelCount))
+    var opusDecoder: OpusDecoder?
+    /// Whether the most recent played packet was Opus, so `fillGap` conceals
+    /// with Opus only for Opus streams. Receive thread only.
+    private var lastPacketWasOpus = false
 
     /// Stop audio playback. Not waited for: a headset or an AirPlay speaker
     /// can take its time to start, the stop comes after that, and this is

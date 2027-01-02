@@ -230,6 +230,61 @@ final class AudioCodecTests: XCTestCase {
         XCTAssertGreaterThan(snr, 25, "\(framesPerPacket)-frame packets decode to noise", file: file, line: line)
     }
 
+    /// Audio packets with a zero sample rate are invalid on the wire, and the
+    /// session only plays 48 kHz stereo that matches the renderer.
+    func testUnsupportedAudioFormatsAreRejected() {
+        let zeroRate = SMTAudioPacket(format: .pcm16, channels: 2, sequence: 1,
+                                      sampleRate: 0, payload: Data([1, 2, 3, 4])).plaintext
+        XCTAssertNil(SMTAudioPacket(plaintext: zeroRate))
+        XCTAssertTrue(StreamSession.isSupportedAudioFormat(channels: 2, sampleRate: 48_000))
+        XCTAssertFalse(StreamSession.isSupportedAudioFormat(channels: 1, sampleRate: 48_000))
+        XCTAssertFalse(StreamSession.isSupportedAudioFormat(channels: 6, sampleRate: 48_000))
+        XCTAssertFalse(StreamSession.isSupportedAudioFormat(channels: 2, sampleRate: 44_100))
+        XCTAssertFalse(StreamSession.isSupportedAudioFormat(channels: 2, sampleRate: 96_000))
+        XCTAssertFalse(StreamSession.isSupportedAudioFormat(channels: 2, sampleRate: 0))
+    }
+
+    /// Filling a gap on a PCM stream never allocates an Opus decoder, and
+    /// switching from Opus back to PCM does not inject stale Opus PLC audio.
+    func testPCMGapNeitherAllocatesOpusNorUsesStaleOpusState() throws {
+        let renderer = AudioRenderer()
+        defer { renderer.stop() }
+        if let failure = renderer.failure { throw XCTSkip(failure) }
+        renderer.isMuted = true
+        // Wait until the ring buffer has been read or write a non-silent PCM
+        // packet directly after marking the buffer awake.
+        let pcm = [Int16](repeating: 4_000, count: 960).withUnsafeBytes { Data($0) }
+        let silence = [Int16](repeating: 0, count: 960).withUnsafeBytes { Data($0) }
+        renderer.playAudio(pcm)
+        XCTAssertNil(renderer.opusDecoder)
+        renderer.fillGap(packets: 1)
+        XCTAssertNil(renderer.opusDecoder, "PCM gap must not allocate an Opus decoder")
+
+        // Now feed Opus (which creates the decoder), then switch to silent PCM
+        // and verify fillGap produces silence rather than stale Opus tone.
+        let opusPackets = try Self.packets(Self.libopus128k10ms)
+        for packet in opusPackets.prefix(3) {
+            _ = renderer.playOpus(packet)
+        }
+        XCTAssertNotNil(renderer.opusDecoder)
+        var discard = [Int16](repeating: 0, count: max(1, renderer.ringBuffer.available))
+        discard.withUnsafeMutableBufferPointer {
+            renderer.ringBuffer.read(into: $0.baseAddress!, count: $0.count)
+        }
+        renderer.playAudio(silence)
+        let beforeGap = renderer.ringBuffer.available
+        renderer.fillGap(packets: 1)
+        let afterGap = renderer.ringBuffer.available
+        XCTAssertGreaterThan(afterGap, beforeGap, "PCM gap should write silence samples")
+        var drained = [Int16](repeating: 0, count: afterGap)
+        drained.withUnsafeMutableBufferPointer {
+            renderer.ringBuffer.read(into: $0.baseAddress!, count: $0.count)
+        }
+        let gapSamples = drained.suffix(afterGap - beforeGap)
+        XCTAssertEqual(gapSamples.map { abs(Int($0)) }.max(), 0,
+                       "PCM gap injected non-zero Opus concealment samples")
+    }
+
     // MARK: - Negotiation
 
     /// Lossless asks for nothing new, so a host of any age is sent the same

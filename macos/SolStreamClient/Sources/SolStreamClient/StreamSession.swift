@@ -129,6 +129,13 @@ final class StreamSession {
 
     /// Sound packets in order, once each; the receive thread's alone.
     private var audioSequencer = AudioSequencer()
+    private var warnedUnsupportedAudioFormat = false
+
+    /// The renderer plays 48 kHz stereo; anything else would pitch-shift or
+    /// mis-interleave channels.
+    static func isSupportedAudioFormat(channels: Int, sampleRate: UInt32) -> Bool {
+        channels == 2 && sampleRate == 48_000
+    }
 
     /// Why this Mac cannot play the sound, while it cannot.
     var soundUnavailable: String? {
@@ -337,6 +344,15 @@ final class StreamSession {
             let renderer = self.audioRenderer
             self.audioLock.unlock()
             guard let renderer else { return }
+            guard Self.isSupportedAudioFormat(channels: packet.channels,
+                                              sampleRate: packet.sampleRate) else {
+                if !self.warnedUnsupportedAudioFormat {
+                    self.warnedUnsupportedAudioFormat = true
+                    Log.error("[audio] dropping unsupported audio format: "
+                              + "\(packet.channels) ch @ \(packet.sampleRate) Hz")
+                }
+                return
+            }
             // In order, once each, with silence for what was lost; see
             // AudioSequencer. The receive thread is its only user.
             switch self.audioSequencer.admit(packet.sequence) {
