@@ -104,6 +104,23 @@ final class FileReceiverTests: XCTestCase {
         XCTAssertEqual(FileReceiver.prefix("aé資", units: 4), "aé資")
         // Short names are left as they are.
         XCTAssertEqual(FileReceiver.safeName("資料.pdf"), "資料.pdf")
+        // An extension packed with combining marks or ZWJ emoji is cut by APFS
+        // UTF-16 units too, not by Swift grapheme clusters.
+        let combiningExt = "doc." + String(repeating: "e" + String(repeating: "\u{0301}", count: 14), count: 20)
+        let safeCombining = FileReceiver.safeName(combiningExt)
+        XCTAssertLessThanOrEqual(FileReceiver.units(safeCombining), FileReceiver.maxNameUnits)
+        XCTAssertLessThanOrEqual(FileReceiver.units(safeCombining + " 9999"), 255)
+
+        let zwjExt = "photo." + String(repeating: "👩\u{200D}👩\u{200D}👧\u{200D}👦", count: 20)
+        let safeZWJ = FileReceiver.safeName(zwjExt)
+        XCTAssertLessThanOrEqual(FileReceiver.units(safeZWJ), FileReceiver.maxNameUnits)
+        XCTAssertLessThanOrEqual(FileReceiver.units(safeZWJ + " 9999"), 255)
+
+        // Even the 10,000th-collision UUID fallback stays inside APFS's 255-unit cap.
+        let maxName = FileReceiver.safeName(String(repeating: "a", count: 250) + ".txt")
+        let fallback = FileReceiver.uniqueURL(for: maxName, in: URL(fileURLWithPath: "/tmp/x")) { _ in true }
+        XCTAssertLessThanOrEqual(FileReceiver.units(fallback.lastPathComponent), 255)
+        XCTAssertTrue(fallback.lastPathComponent.hasSuffix(".txt"))
     }
 
     /// Part files a crash left behind are swept; nothing else is.

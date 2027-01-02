@@ -1196,6 +1196,13 @@ final class ClipboardBridge {
     /// fit in 32 MB went over in full, sixty-odd round trips, to be refused.
     static let maxPicturePixels = 7680 * 4320
 
+    /// Positive `width * height`, or nil when non-positive or overflowing `Int`.
+    static func pixelCount(width: Int, height: Int) -> Int? {
+        guard width > 0, height > 0 else { return nil }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        return overflow ? nil : pixels
+    }
+
     /// Its pixel count, from the header alone: nothing is decoded.
     static func pixelCount(of data: Data) -> Int? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -1203,7 +1210,22 @@ final class ClipboardBridge {
                 as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
-        return width * height
+        return pixelCount(width: width, height: height)
+    }
+
+    /// Whether bytes from the PC are a PNG small enough to put on this Mac's
+    /// clipboard without letting a crafted header exhaust memory when pasted.
+    static func isSafeIncomingPNG(_ data: Data) -> Bool {
+        guard !data.isEmpty, data.count <= AgentConnection.maxClipboardImageBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              (CGImageSourceGetType(source) as String?) == "public.png",
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+                as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              let pixels = pixelCount(width: width, height: height),
+              pixels <= maxPicturePixels else { return false }
+        return true
     }
 
     /// A picture copied on the Mac was too big to send, said once per copy:
@@ -1352,7 +1374,10 @@ final class ClipboardBridge {
         // A photo of tens of megapixels took seconds to encode, only for
         // the PNG to come out over the limit and be dropped. Its size is
         // read from the header first, which costs nothing.
-        let pixels = picture.pixelsWide * picture.pixelsHigh
+        guard let pixels = pixelCount(width: picture.pixelsWide, height: picture.pixelsHigh) else {
+            if picture.pixelsWide > 0 && picture.pixelsHigh > 0 { tooLarge = true }
+            return nil
+        }
         guard pixels <= maxPicturePixels else {
             Log.info("[clipboard] a \(picture.pixelsWide)x\(picture.pixelsHigh) picture "
                      + "is too large to send to the host")
@@ -1606,6 +1631,11 @@ final class ClipboardBridge {
                     return
                 }
                 guard self.isRunning else { return }
+                guard Self.isSafeIncomingPNG(png) else {
+                    Log.info("[clipboard] refused a picture from the host (\(png.count) bytes): "
+                             + "not a PNG within the size limit")
+                    return
+                }
                 if self.lastRemoteSequence == sequence, case .picture = self.held {
                     self.held = .picture(mark: AgentConnection.pictureMark(of: png))
                 }

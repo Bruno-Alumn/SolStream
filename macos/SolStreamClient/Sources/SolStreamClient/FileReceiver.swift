@@ -645,7 +645,8 @@ final class FileReceiver {
             // APFS counts a name in UTF-16 units of its decomposed form, at
             // most 255: 251 kanji fit, 128 emoji don't, and 100 Ǖ -- 200
             // bytes -- don't either. Cut to leave room for " 9999".
-            let ext = String((cleaned as NSString).pathExtension.prefix(20))
+            let ext = prefix((cleaned as NSString).pathExtension, units: 20)
+                .trimmingCharacters(in: .whitespaces)
             let room = ext.isEmpty ? maxNameUnits : maxNameUnits - units(ext) - 1
             var stem = prefix((cleaned as NSString).deletingPathExtension, units: room)
             stem = withoutLeadingDots(stem)
@@ -699,6 +700,17 @@ final class FileReceiver {
                 ext.isEmpty ? "\(stem) \(number)" : "\(stem) \(number).\(ext)")
             if !exists(candidate) { return candidate }
         }
-        return folder.appendingPathComponent("\(UUID().uuidString)-\(name)")
+        let tag = UUID().uuidString
+        let limit = 255 - tag.utf16.count - 1
+        let tail: String
+        if units(name) <= limit {
+            tail = name
+        } else {
+            let shortExt = prefix(ext, units: 20).trimmingCharacters(in: .whitespaces)
+            let room = shortExt.isEmpty ? limit : limit - units(shortExt) - 1
+            let cut = prefix(stem, units: room)
+            tail = shortExt.isEmpty ? cut : (cut.isEmpty ? shortExt : "\(cut).\(shortExt)")
+        }
+        return folder.appendingPathComponent(tail.isEmpty ? tag : "\(tag)-\(tail)")
     }
 }

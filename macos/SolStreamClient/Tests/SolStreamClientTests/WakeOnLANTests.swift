@@ -126,4 +126,35 @@ final class WakeOnLANTests: XCTestCase {
         let both = home + [WakeOnLAN.Target(mac: "11:22:33:44:55:66", broadcast: "10.0.0.255")]
         XCTAssertEqual(WakeOnLAN.reaches(both, fromBroadcasts: [inet_addr("10.0.0.255")]), true)
     }
+
+    /// Only valid private or link-local IPv4 broadcasts from the PC are kept or
+    /// sent to; public, loopback, multicast, malformed and off-subnet targets
+    /// are dropped.
+    func testNonLANBroadcastsFromThePCAreDropped() throws {
+        let suite = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wake-lan-\(UUID().uuidString)").path
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+
+        let suspicious = [
+            WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:01", broadcast: "8.8.8.8"),
+            WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:02", broadcast: "203.0.113.255"),
+            WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:03", broadcast: "127.0.0.1"),
+            WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:04", broadcast: "224.0.0.1"),
+            WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:05", broadcast: "not-an-ip"),
+            WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:06", broadcast: "172.16.0.255"),
+            WakeOnLAN.Target(mac: "0A:1B:C2:00:FF:07", broadcast: "169.254.255.255"),
+        ]
+        WakeOnLAN.setTargets(suspicious, for: "pc", in: defaults)
+        let stored = WakeOnLAN.targets(for: "pc", in: defaults)
+        XCTAssertEqual(stored.map(\.broadcast), [nil, nil, nil, nil, nil, "172.16.0.255", "169.254.255.255"])
+
+        XCTAssertEqual(WakeOnLAN.destinations(for: suspicious),
+                       ["255.255.255.255", "172.16.0.255", "169.254.255.255"])
+        // When this Mac's own interface broadcasts are known, a PC-reported
+        // address not matching any of them is not probed.
+        XCTAssertEqual(
+            WakeOnLAN.destinations(for: suspicious, networks: [inet_addr("10.0.0.255")]),
+            ["255.255.255.255", "10.0.0.255"])
+    }
 }

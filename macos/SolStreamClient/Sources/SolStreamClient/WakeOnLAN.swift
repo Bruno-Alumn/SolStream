@@ -52,11 +52,39 @@ enum WakeOnLAN {
         return all[host.lowercased()] ?? []
     }
 
+    /// A dotted IPv4 address for `address`, thread-safely.
+    private static func dotted(_ address: in_addr_t) -> String? {
+        var raw = in_addr(s_addr: address)
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &raw, &buffer, socklen_t(buffer.count)) != nil else { return nil }
+        return String(cString: buffer)
+    }
+
+    /// A PC-reported broadcast address only when it is a valid private or
+    /// link-local IPv4 address (never public, loopback or multicast).
+    static func lanBroadcast(_ text: String?) -> String? {
+        guard let text else { return nil }
+        var addr = in_addr()
+        guard inet_pton(AF_INET, text, &addr) == 1 else { return nil }
+        let ip = UInt32(bigEndian: addr.s_addr)
+        let a = (ip >> 24) & 0xff
+        let b = (ip >> 16) & 0xff
+        let isPrivate = a == 10
+            || (a == 172 && (16...31).contains(b))
+            || (a == 192 && b == 168)
+            || (a == 169 && b == 254)
+        guard isPrivate else { return nil }
+        return dotted(addr.s_addr)
+    }
+
     static func setTargets(_ targets: [Target], for host: String,
                            in defaults: UserDefaults = .solStream) {
         var all = (defaults.data(forKey: key))
             .flatMap { try? JSONDecoder().decode([String: [Target]].self, from: $0) } ?? [:]
-        let valid = targets.filter { bytes(of: $0.mac) != nil }
+        let valid = targets.compactMap { target -> Target? in
+            guard bytes(of: target.mac) != nil else { return nil }
+            return Target(mac: target.mac, broadcast: lanBroadcast(target.broadcast))
+        }
         if valid.isEmpty {
             all.removeValue(forKey: host.lowercased())
         } else {
@@ -127,8 +155,11 @@ enum WakeOnLAN {
     /// from before it said its network, or whose network was renumbered.
     static func destinations(for targets: [Target], networks: [in_addr_t] = []) -> [String] {
         var all = ["255.255.255.255"]
-        let mine = networks.map { String(cString: inet_ntoa(in_addr(s_addr: $0))) }
-        for broadcast in targets.compactMap(\.broadcast) + mine where !all.contains(broadcast) {
+        let mine = networks.compactMap(dotted)
+        let allowed = Set(mine)
+        let reported = targets.compactMap { lanBroadcast($0.broadcast) }
+            .filter { allowed.isEmpty || allowed.contains($0) }
+        for broadcast in reported + mine where !all.contains(broadcast) {
             all.append(broadcast)
         }
         return all

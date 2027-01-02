@@ -1856,6 +1856,9 @@ public final class AgentConnection {
         onFullScreen = nil
         onResized = nil
         onWindowOpened = nil
+        onInputBlocked = nil
+        onKeyboardElsewhere = nil
+        onPushesReset = nil
         onDisplaysChanged = nil
         onOpenLink = nil
         onFileOffer = nil
@@ -2600,26 +2603,40 @@ public final class AgentConnection {
     /// `kMaxClipboardImageBytes`.
     public static let maxClipboardImageBytes = 32 * 1024 * 1024
 
+    /// One validated chunk of a `clipboardImage` reply, or nil when the host's
+    /// numbers do not add up.
+    static func clipboardImagePart(_ message: [String: Any], expectedOffset: Int)
+        -> (data: Data, total: Int)? {
+        guard message["ok"] as? Bool == true,
+              let total = message["total"] as? Int,
+              total > 0, total <= maxClipboardImageBytes,
+              expectedOffset >= 0, expectedOffset <= total,
+              message["offset"] as? Int == expectedOffset,
+              let base64 = message["data"] as? String,
+              let data = Data(base64Encoded: base64), !data.isEmpty,
+              data.count <= total - expectedOffset else {
+            return nil
+        }
+        return (data, total)
+    }
+
     /// The host's clipboard picture, as PNG, for clipboard sequence `sequence`.
     /// Nil if it moved on meanwhile, the host could not read it, or it is from
     /// before pictures crossed.
     public func clipboardImage(sequence: Int, completion: @escaping (Data?) -> Void) {
         var png = Data()
+        var expectedTotal: Int?
         func next() {
             send(["cmd": "clipboardImage", "seq": sequence, "offset": png.count]) { result in
                 guard case .success(let message) = result,
-                      message["ok"] as? Bool == true,
-                      let total = message["total"] as? Int,
-                      total > 0, total <= Self.maxClipboardImageBytes,
-                      message["offset"] as? Int == png.count,
-                      let base64 = message["data"] as? String,
-                      let chunk = Data(base64Encoded: base64), !chunk.isEmpty,
-                      png.count + chunk.count <= total else {
+                      let part = Self.clipboardImagePart(message, expectedOffset: png.count),
+                      expectedTotal == nil || part.total == expectedTotal else {
                     completion(nil)
                     return
                 }
-                png.append(chunk)
-                if png.count < total { next() } else { completion(png) }
+                expectedTotal = part.total
+                png.append(part.data)
+                if png.count < part.total { next() } else { completion(png) }
             }
         }
         next()
@@ -2631,13 +2648,11 @@ public final class AgentConnection {
     public func clipboardImageMark(sequence: Int, completion: @escaping (String?) -> Void) {
         func part(at offset: Int, _ done: @escaping (Data, Int) -> Void) {
             send(["cmd": "clipboardImage", "seq": sequence, "offset": offset]) { result in
-                guard case .success(let message) = result, message["ok"] as? Bool == true,
-                      let total = message["total"] as? Int, message["offset"] as? Int == offset,
-                      let base64 = message["data"] as? String,
-                      let data = Data(base64Encoded: base64), !data.isEmpty else {
+                guard case .success(let message) = result,
+                      let part = Self.clipboardImagePart(message, expectedOffset: offset) else {
                     return completion(nil)
                 }
-                done(data, total)
+                done(part.data, part.total)
             }
         }
         part(at: 0) { start, total in

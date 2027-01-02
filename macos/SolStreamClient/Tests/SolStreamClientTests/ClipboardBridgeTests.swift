@@ -2371,6 +2371,58 @@ final class ClipboardBridgeTests: XCTestCase {
         settle()
         XCTAssertEqual(pasteboard.string(forType: .string), "first\0second")
     }
+
+    /// Overflowing or non-positive image dimensions never trap or pass as small.
+    func testPixelCountGuardsOverflowAndNonPositiveDimensions() {
+        XCTAssertEqual(ClipboardBridge.pixelCount(width: 100, height: 200), 20_000)
+        XCTAssertNil(ClipboardBridge.pixelCount(width: 0, height: 100))
+        XCTAssertNil(ClipboardBridge.pixelCount(width: -4, height: 100))
+        XCTAssertNil(ClipboardBridge.pixelCount(width: Int.max, height: 2))
+    }
+
+    /// Bytes from the PC must be a real PNG within the pixel limit before they
+    /// ever touch the Mac's clipboard.
+    func testIncomingNonPNGOrOversizedPictureIsRefusedWithoutClobberingClipboard() {
+        XCTAssertTrue(ClipboardBridge.isSafeIncomingPNG(png(4)))
+        XCTAssertFalse(ClipboardBridge.isSafeIncomingPNG(Data()))
+        XCTAssertFalse(ClipboardBridge.isSafeIncomingPNG(Data("not a png".utf8)))
+        let huge = blankPNG(width: 8000, height: 5000)
+        XCTAssertFalse(ClipboardBridge.isSafeIncomingPNG(huge))
+
+        // Build a valid JPEG to prove non-PNG image formats are also refused.
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let jpeg = rep.representation(using: .jpeg, properties: [:])!
+        XCTAssertFalse(ClipboardBridge.isSafeIncomingPNG(jpeg))
+
+        // Receiving a bad or oversized payload leaves the Mac's clipboard intact.
+        copyOnTheMac("keep me")
+        bridge.start(resuming: true)
+        bridge.syncNow()
+        fake.answerRead(sequence: 1)
+        settle()
+
+        bridge.syncNow()
+        fake.answerRead(sequence: 2, hasImage: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [2])
+        fake.answerImageRead(huge)
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "keep me")
+        XCTAssertNil(pasteboard.data(forType: .png))
+
+        bridge.syncNow()
+        XCTAssertEqual(fake.reads.last, 2, "an oversized picture is not fetched again")
+        fake.answerRead(sequence: 3, hasImage: true)
+        settle()
+        XCTAssertEqual(fake.imageReads, [2, 3])
+        fake.answerImageRead(Data("spoofed".utf8))
+        settle()
+        XCTAssertEqual(pasteboard.string(forType: .string), "keep me")
+        XCTAssertNil(pasteboard.data(forType: .png))
+    }
 }
 
 /// A dropped link or alias is sent as the file it stands for.

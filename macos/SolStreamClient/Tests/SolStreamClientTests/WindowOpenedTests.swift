@@ -74,8 +74,93 @@ final class WindowOpenedTests: XCTestCase {
 
     func testResettingTheCallbacksLetsGoOfIt() {
         let agent = AgentConnection(host: "::1", port: 1)
+        agent.onState = { _ in }
+        agent.onDisplays = { _ in }
+        agent.onCursorShape = { _ in }
+        agent.onWindowClosed = { _ in }
+        agent.onReconnected = {}
+        agent.onMoved = { _ in }
+        agent.onWindowsChanged = {}
+        agent.onWindowTitle = { _, _ in }
+        agent.onAttention = { _ in }
+        agent.onFullScreen = { _, _ in }
+        agent.onResized = { _, _ in }
         agent.onWindowOpened = { _ in }
+        agent.onInputBlocked = { _, _ in }
+        agent.onKeyboardElsewhere = { _ in }
+        agent.onPushesReset = {}
+        agent.onDisplaysChanged = {}
+        agent.onOpenLink = { _ in }
+        agent.onFileOffer = { _, _, _ in }
+        agent.onOccluded = { _, _ in }
         agent.resetCallbacks()
+        XCTAssertNil(agent.onState)
+        XCTAssertNil(agent.onDisplays)
+        XCTAssertNil(agent.onCursorShape)
+        XCTAssertNil(agent.onWindowClosed)
+        XCTAssertNil(agent.onReconnected)
+        XCTAssertNil(agent.onMoved)
+        XCTAssertNil(agent.onWindowsChanged)
+        XCTAssertNil(agent.onWindowTitle)
+        XCTAssertNil(agent.onAttention)
+        XCTAssertNil(agent.onFullScreen)
+        XCTAssertNil(agent.onResized)
         XCTAssertNil(agent.onWindowOpened)
+        XCTAssertNil(agent.onInputBlocked)
+        XCTAssertNil(agent.onKeyboardElsewhere)
+        XCTAssertNil(agent.onPushesReset)
+        XCTAssertNil(agent.onDisplaysChanged)
+        XCTAssertNil(agent.onOpenLink)
+        XCTAssertNil(agent.onFileOffer)
+        XCTAssertNil(agent.onOccluded)
+    }
+
+    /// `disconnect()` breaks any closure retain cycle, including on the newer
+    /// input-block and reconnect-reset push callbacks.
+    func testDisconnectBreaksCallbackRetainCycles() {
+        weak var weakAgent: AgentConnection?
+        autoreleasepool {
+            let agent = AgentConnection(host: "::1", port: 1)
+            weakAgent = agent
+            agent.onInputBlocked = { _, _ in _ = agent }
+            agent.onKeyboardElsewhere = { _ in _ = agent }
+            agent.onPushesReset = { _ = agent }
+            agent.disconnect()
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while weakAgent != nil, Date() < deadline { usleep(10_000) }
+        XCTAssertNil(weakAgent)
+    }
+
+    /// Clipboard picture replies with out-of-range totals or offsets are
+    /// refused before any arithmetic can overflow.
+    func testClipboardImagePartRefusesOutOfRangeTotalsAndOffsets() {
+        let validChunk = Data("abc".utf8).base64EncodedString()
+        let bigChunk = Data(repeating: 0x41, count: 80).base64EncodedString()
+
+        XCTAssertNotNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": 3, "offset": 0, "data": validChunk], expectedOffset: 0))
+        XCTAssertNotNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": 100, "offset": 20, "data": bigChunk], expectedOffset: 20))
+
+        // Int.max total + >64-byte chunk used to trap on `offset + end.count`.
+        XCTAssertNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": Int.max, "offset": 0, "data": validChunk], expectedOffset: 0))
+        XCTAssertNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": Int.max, "offset": Int.max - 64, "data": bigChunk],
+            expectedOffset: Int.max - 64))
+        XCTAssertNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": AgentConnection.maxClipboardImageBytes + 1, "offset": 0, "data": validChunk],
+            expectedOffset: 0))
+        XCTAssertNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": 0, "offset": 0, "data": validChunk], expectedOffset: 0))
+        XCTAssertNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": -1, "offset": 0, "data": validChunk], expectedOffset: 0))
+        XCTAssertNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": 2, "offset": 0, "data": validChunk], expectedOffset: 0))
+        XCTAssertNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": 10, "offset": 8, "data": validChunk], expectedOffset: 8))
+        XCTAssertNil(AgentConnection.clipboardImagePart(
+            ["ok": true, "total": 10, "offset": -1, "data": validChunk], expectedOffset: -1))
     }
 }

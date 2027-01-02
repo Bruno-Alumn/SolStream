@@ -1501,13 +1501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         agent.onInputBlocked = { [weak self] reason, app in self?.inputBlocked(reason, app: app) }
         agent.onKeyboardElsewhere = { [weak self] in self?.keyboardElsewhere($0) }
-        agent.onPushesReset = { [weak self] in
-            guard let self else { return }
-            self.inputBlockedReset()
-            self.keyboardElsewhere(nil)
-            self.appWindows.forEach { $0.forgetOcclusion() }
-            self.missedOpens.reconnected()
-        }
+        agent.onPushesReset = { [weak self] in self?.resetPushes() }
         agent.onFileOffer = { [weak self, weak agent] id, name, size in
             guard let self, let agent else { return }
             self.receiveFile(FileReceiver.Offer(id: id, name: name, size: size), from: agent)
@@ -2356,6 +2350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agent.onOpenLink = { [weak self] in self?.openLinkFromPC($0) }
         agent.onInputBlocked = { [weak self] reason, app in self?.inputBlocked(reason, app: app) }
         agent.onKeyboardElsewhere = { [weak self] in self?.keyboardElsewhere($0) }
+        agent.onPushesReset = { [weak self] in self?.resetPushes() }
         agent.onFileOffer = { [weak self, weak agent] id, name, size in
             guard let self, let agent else { return }
             self.receiveFile(FileReceiver.Offer(id: id, name: name, size: size), from: agent)
@@ -5489,6 +5484,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         inputBlockedShort = nil
         blockedWindow = nil
         appWindows.forEach { $0.setInputBlocked(nil); $0.withdrawHeld() }
+    }
+
+    /// Reconnect cleared whatever the old socket had pushed.
+    private func resetPushes() {
+        inputBlockedReset()
+        keyboardElsewhere(nil)
+        appWindows.forEach { $0.forgetOcclusion() }
+        missedOpens.reconnected()
     }
 
     static func inputBlockedNote(_ reason: String?, app: String?) -> String? {
