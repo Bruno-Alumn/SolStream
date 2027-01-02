@@ -194,4 +194,21 @@ final class AppLauncherTests: XCTestCase {
         // And each is found again as its own.
         XCTAssertEqual(try AppLauncher.make(other, icon: nil, opener: "x", in: folder), second)
     }
+
+    /// Precomposed Unicode that expands under APFS's NFD decomposition stays
+    /// within the 255 UTF-16 unit limit even when both app and host names are long.
+    func testDecomposedUnicodeAppAndHostNamesFitAPFS() throws {
+        let longApp = String(repeating: "\u{01D5}", count: 80)
+        let longHost = String(repeating: "\u{1F9F}", count: 80)
+        XCTAssertLessThanOrEqual(FileReceiver.units(AppLauncher.fileName(longApp)), 120)
+        XCTAssertLessThanOrEqual(FileReceiver.units(AppLauncher.fileName(longHost)), 120)
+
+        let firstLink = AppLink(host: "pc-a", name: longApp, path: #"C:\App\a.exe"#)
+        let secondLink = AppLink(host: longHost, name: longApp, path: #"C:\App\b.exe"#)
+        let first = try AppLauncher.make(firstLink, icon: nil, opener: "x", in: folder)
+        let second = try AppLauncher.make(secondLink, icon: nil, opener: "x", in: folder)
+        XCTAssertLessThanOrEqual(FileReceiver.units(first.lastPathComponent), 255)
+        XCTAssertLessThanOrEqual(FileReceiver.units(second.lastPathComponent), 255)
+        XCTAssertNotEqual(first.lastPathComponent, second.lastPathComponent)
+    }
 }

@@ -181,9 +181,12 @@ enum AppLauncher {
             }.map { $0 == "/" || $0 == ":" ? "-" : $0 }))
         cleaned = FileReceiver.withoutLeadingDots(cleaned)
         var cut = ""
+        var units = 0
         for character in cleaned {
-            if cut.utf8.count + character.utf8.count > 120 { break }
+            let nextUnits = FileReceiver.units(String(character))
+            if cut.utf8.count + character.utf8.count > 120 || units + nextUnits > 120 { break }
             cut.append(character)
+            units += nextUnits
         }
         cleaned = cut.trimmingCharacters(in: .whitespaces)
         return cleaned.isEmpty ? "App" : cleaned

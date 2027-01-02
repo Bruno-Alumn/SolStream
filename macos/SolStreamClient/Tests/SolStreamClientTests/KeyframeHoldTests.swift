@@ -402,4 +402,17 @@ final class VideoRecoveryPipelineTests: XCTestCase {
         XCTAssertEqual(pipe.decoded, [1, 2, 5, 6])
         XCTAssertEqual(pipe.asks, 0)
     }
+
+    /// A second `holdUntilKeyframe()` inside the burst window must not leave
+    /// `needKeyframe` armed for the next 50 ms feedback tick.
+    func testHoldUntilKeyframeRespectsBurstSuppression() throws {
+        let host = try MediaLoopbackHost()
+        let client = MediaClient(keys: host.keys, host: "127.0.0.1", port: host.port)
+        client.holdUntilKeyframe()
+        XCTAssertFalse(client.hasPendingKeyframeRequest,
+                       "first ask is consumed by immediate sendFeedback")
+        client.holdUntilKeyframe()
+        XCTAssertFalse(client.hasPendingKeyframeRequest,
+                       "suppressed burst call must not leave needKeyframe armed")
+    }
 }

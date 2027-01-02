@@ -510,10 +510,17 @@ public final class MediaClient {
     /// `requestKeyframe` used to be all it had. That set a flag for the next
     /// feedback tick and held nothing back, so every P-frame until the IDR went
     /// on into a decoder that could only fail on it.
+    /// Whether a keyframe request is queued for the next feedback packet; for tests.
+    var hasPendingKeyframeRequest: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return needKeyframe
+    }
+
     public func holdUntilKeyframe() {
         stateLock.lock()
         let verdict = hold.lostReference(now: DispatchTime.now().uptimeNanoseconds)
-        needKeyframe = true
+        if verdict == .holdAndAsk { needKeyframe = true }
         stateLock.unlock()
         if verdict == .holdAndAsk { sendFeedback() }
     }

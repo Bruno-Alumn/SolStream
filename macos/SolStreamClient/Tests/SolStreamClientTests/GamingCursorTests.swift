@@ -1053,6 +1053,39 @@ final class GamingCursorTests: XCTestCase {
             .appendingPathComponent("solstream-capture-hint.png")
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: url)
     }
+
+    /// Locking the screen or letting the display sleep while a game has the
+    /// mouse captured releases the cursor until the next click and lets go of
+    /// held keys and buttons.
+    func testScreenLockReleasesCapturedGamingCursorAndHeldInput() {
+        InputCapture.pointerMode = .gaming
+        InputCapture.followsHostCursor = true
+        let mouse = Mouse()
+        mouse.capture.hostReportsCursorVisibility = true
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        XCTAssertTrue(mouse.locked)
+        XCTAssertTrue(mouse.capture.isPointerCaptured)
+
+        mouse.press()
+        mouse.keyDown(code: 0x00)   // 'a'
+        mouse.packets.removeAll()
+        mouse.withKeys.removeAll()
+
+        mouse.capture.sessionLockedOrSlept()
+        XCTAssertFalse(mouse.locked, "gaming cursor stayed locked across screen lock")
+        XCTAssertFalse(mouse.capture.isPointerCaptured)
+        XCTAssertTrue(mouse.packets.contains(.release(1)), "held mouse button was not released")
+        XCTAssertTrue(mouse.withKeys.contains { if case .key(_, false) = $0 { return true }; return false },
+                      "held key was not released")
+
+        // Moving the mouse after unlock must not immediately recapture until a click.
+        mouse.move(by: CGPoint(x: 5, y: 0))
+        XCTAssertFalse(mouse.locked, "moving after unlock recaptured before a click")
+
+        // A click recaptures as expected.
+        mouse.click()
+        XCTAssertTrue(mouse.locked)
+    }
 }
 
 /// A capture in a window that is never shown, fed real `NSEvent`s, with its

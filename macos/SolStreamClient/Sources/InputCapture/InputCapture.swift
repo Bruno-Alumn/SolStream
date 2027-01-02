@@ -684,9 +684,10 @@ public final class InputCapture {
         if lockObservers.isEmpty {
             // The screen locking or the session switching away leaves the
             // window key, and the releases of whatever was held then go to the
-            // lock screen. Let go of everything on the PC as it happens.
+            // lock screen. Release any captured gaming cursor and let go of
+            // everything on the PC as it happens.
             let release: (Notification) -> Void = { [weak self] _ in
-                self?.releaseHeldInput()
+                self?.sessionLockedOrSlept()
             }
             lockObservers.append(DistributedNotificationCenter.default().addObserver(
                 forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil,
@@ -704,6 +705,15 @@ public final class InputCapture {
         // pointer is over the picture. Never after ⌃⌥, until a click.
         apply(policy.wantsCapture(after: .reconsider, moment(pointerInside: pointerCanBeTaken())),
               because: "the window became key with the PC's cursor hidden")
+    }
+
+    /// The screen locked, slept, or switched away while this window stayed key:
+    /// give back any captured gaming cursor until clicked and release held input.
+    func sessionLockedOrSlept() {
+        if isCapturing, isPointerCaptured {
+            releasePointerUntilClick("the screen locked or slept")
+        }
+        releaseHeldInput()
     }
 
     private func readMouseSettings() {
@@ -2324,18 +2334,28 @@ public final class InputCapture {
     /// ⌃ or by ⌘, which the PC has as Ctrl -- and let go straight after, so
     /// nothing else typed meanwhile is a Ctrl chord.
     private func sendPinch(_ event: NSEvent) {
+        sendPinch(magnification: event.magnification, phase: event.phase,
+                  modifierFlags: event.modifierFlags)
+    }
+
+    /// Pinch-to-zoom body, factored out so tests can feed magnification and
+    /// modifier state directly without a live trackpad event.
+    func sendPinch(magnification: CGFloat, phase: NSEvent.Phase,
+                   modifierFlags: NSEvent.ModifierFlags) {
         // A new pinch starts from nothing: what the last one left, whether
         // its end was seen here or not, is not this one's.
-        if event.phase.contains(.began) { pinchResidual = 0 }
-        let pinch = Self.pinchUnits(magnification: event.magnification, residual: pinchResidual)
-        pinchResidual = event.phase.contains(.ended) || event.phase.contains(.cancelled)
+        if phase.contains(.began) { pinchResidual = 0 }
+        let pinch = Self.pinchUnits(magnification: magnification, residual: pinchResidual)
+        pinchResidual = phase.contains(.ended) || phase.contains(.cancelled)
             ? 0 : pinch.residual
         guard pinch.units != 0 else { return }
+        settleComposition(under: modifierFlags)
+        syncModifiers(to: modifierFlags)
         let control = Self.modifierKeys[2].hostKey
         let held = lastDeviceFlags & Self.controlOrCommandBits != 0
         // With the Mac's Caps Lock as it is: a host that takes scan codes
         // sets its own Caps Lock to match every press, Ctrl's included.
-        let modifiers = Self.modifiers(from: event.modifierFlags)
+        let modifiers = Self.modifiers(from: modifierFlags)
         // One notch per wheel message, for the applications that zoom a step
         // per message whatever its size.
         let step = pinch.units > 0 ? 120 : -120
