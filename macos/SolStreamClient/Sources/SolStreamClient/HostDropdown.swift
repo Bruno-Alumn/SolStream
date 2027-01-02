@@ -89,6 +89,11 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
     private var highlighted: Int = 0
     private var monitor: Any?
     private var dismissObservers: [NSObjectProtocol] = []
+    /// The `leftMouseDown` on this control that the local click monitor let
+    /// through, and the one that already closed the list by making the parent
+    /// window key, so `mouseDown(with:)` does not immediately reopen it.
+    private weak var pendingOwnClick: NSEvent?
+    private weak var dismissedByEvent: NSEvent?
     private var typeAhead = ""
     /// The same keys as typed, case and all, for the field they may go to.
     private var typedAhead = ""
@@ -214,6 +219,12 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
     override func mouseExited(with event: NSEvent) { stroke = DS.hairline }
 
     override func mouseDown(with event: NSEvent) {
+        pendingOwnClick = nil
+        if dismissedByEvent === event {
+            dismissedByEvent = nil
+            return
+        }
+        dismissedByEvent = nil
         isOpen ? closeList(commit: false) : openList()
     }
 
@@ -316,6 +327,8 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
 
     private func openList() {
         guard let window else { return }
+        pendingOwnClick = nil
+        dismissedByEvent = nil
         rebuildRows()
 
         // A floating surface: `surface` with an `edge` rather than a hairline,
@@ -620,6 +633,7 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
     private func closeList(commit: Bool) {
         removeMonitor()
         removeDismissObservers()
+        pendingOwnClick = nil
         typeAhead = ""
         typedAhead = ""
         if let panel {
@@ -643,7 +657,13 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
             NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
             ) { [weak self] _ in
-                self?.closeList(commit: false)
+                guard let self else { return }
+                if let own = self.pendingOwnClick {
+                    self.dismissedByEvent = own
+                } else if let event = NSApp.currentEvent, event.type == .leftMouseDown {
+                    self.dismissedByEvent = event
+                }
+                self.closeList(commit: false)
             },
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
@@ -676,7 +696,11 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
         guard let panel, event.window !== panel else { return }
         let isOwn = event.type == .leftMouseDown && event.window === window
             && bounds.contains(convert(event.locationInWindow, from: nil))
-        if !isOwn { closeList(commit: false) }
+        if isOwn {
+            pendingOwnClick = event
+        } else {
+            closeList(commit: false)
+        }
     }
 
     private func removeMonitor() {

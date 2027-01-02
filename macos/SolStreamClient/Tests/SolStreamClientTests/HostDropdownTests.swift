@@ -354,6 +354,35 @@ final class HostDropdownTests: XCTestCase {
         XCTAssertNil(connect.dropdownListWindowForTesting)
     }
 
+    /// Clicking the closed control while the panel is open makes ConnectWindow
+    /// key (posting didResignKey for the panel) before mouseDown arrives at
+    /// HostDropdown; that same click must not immediately reopen the list.
+    func testSecondClickThatResignsPanelKeyDoesNotReopenList() throws {
+        let (dropdown, window) = makeDropdown()
+        dropdown.openForTesting()
+        let panel = try XCTUnwrap(dropdown.listWindow)
+
+        let clickPoint = dropdown.convert(NSPoint(x: dropdown.bounds.midX, y: dropdown.bounds.midY), to: nil)
+        let firstClick = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: clickPoint, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+
+        // Real AppKit dispatch sequence: local monitor -> window key change -> view mouseDown.
+        dropdown.clicked(firstClick)
+        XCTAssertNotNil(dropdown.listWindow, "monitor leaves closing to mouseDown / resign-key")
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+        XCTAssertNil(dropdown.listWindow)
+        dropdown.mouseDown(with: firstClick)
+        XCTAssertNil(dropdown.listWindow, "the same click must not reopen the list it just closed")
+
+        // A subsequent fresh click opens the list normally.
+        let secondClick = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: clickPoint, modifierFlags: [], timestamp: 1,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1))
+        dropdown.mouseDown(with: secondClick)
+        XCTAssertNotNil(dropdown.listWindow)
+    }
+
     /// Inside the open list, ⌃⌘K must not hijack Mute Sound, while ⌘K with
     /// Caps Lock still focuses the address field.
     func testOpenListShortcutHonorsCapsLockCommandKAndPassesControlCommandK() throws {
