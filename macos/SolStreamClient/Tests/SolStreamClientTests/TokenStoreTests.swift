@@ -238,6 +238,7 @@ final class TokenStoreTests: XCTestCase {
         let legacyKey = "SolStream.agentToken.pc-3.local"
         let third = String(repeating: "c", count: 32)
         UserDefaults.solStream.set(third, forKey: legacyKey)
+        defer { UserDefaults.solStream.removeObject(forKey: legacyKey) }
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
         TokenStore.directoryOverride = directory
