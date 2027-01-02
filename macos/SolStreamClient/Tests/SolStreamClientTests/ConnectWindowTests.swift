@@ -431,6 +431,31 @@ final class ConnectWindowTests: XCTestCase {
         XCTAssertNil(connect.wakeCall)
     }
 
+    /// The update notice is read whole with every button there is, and costs
+    /// the window no height.
+    func testTheUpdateNoticeHasRoomBesideAnyButtons() throws {
+        let (connect, window) = try makeWindow(World(tailscale: .missing, answering: []))
+        let content = try XCTUnwrap(window.contentView)
+        window.layoutIfNeeded()
+        let height = content.fittingSize.height
+        connect.wakeButton.isHidden = false
+        connect.connectButton.title = "Pair & Connect"
+        connect.showUpdate("12.10.10")
+        window.layoutIfNeeded()
+        let notice = connect.updateNotice
+        XCTAssertFalse(notice.isHidden)
+        XCTAssertGreaterThanOrEqual(notice.frame.width, notice.intrinsicContentSize.width.rounded(.down))
+        func place(_ view: NSView) -> NSRect { view.convert(view.bounds, to: content) }
+        XCTAssertTrue(content.bounds.contains(place(notice)))
+        for button in [connect.settingsButton, connect.wakeButton, connect.connectButton] {
+            XCTAssertFalse(place(button).intersects(place(notice)))
+        }
+        XCTAssertEqual(content.fittingSize.height, height)
+        XCTAssertTrue(window.initialFirstResponder is HostDropdown, "the keyboard starts at the notice")
+        connect.showUpdate(nil)
+        XCTAssertTrue(notice.isHidden)
+    }
+
     /// Connect pressed while the PC may still be waking says that it may.
     func testConnectSaysThePCMayBeWaking() throws {
         WakeOnLAN.setTargets([.init(mac: "0A:1B:C2:00:FF:09", broadcast: "192.168.1.255")],

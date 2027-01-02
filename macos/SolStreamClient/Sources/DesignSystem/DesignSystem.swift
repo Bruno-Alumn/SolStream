@@ -437,6 +437,9 @@ public enum DS {
             label.textColor = DS.textSecondary
             label.alignment = .center
             label.translatesAutoresizingMaskIntoConstraints = false
+            // A stand-in for a picture: the name itself is beside it.
+            label.setAccessibilityElement(false)
+            label.cell?.setAccessibilityElement(false)
             addSubview(label)
 
             NSLayoutConstraint.activate([
@@ -558,6 +561,13 @@ public enum DS {
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        /// On the cell as well: that is what VoiceOver comes to, and it read
+        /// no name there.
+        public override func setAccessibilityLabel(_ label: String?) {
+            super.setAccessibilityLabel(label)
+            cell?.setAccessibilityLabel(label)
+        }
 
         private func applyPlaceholder() {
             placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [

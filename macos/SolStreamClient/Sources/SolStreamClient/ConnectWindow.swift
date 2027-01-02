@@ -70,10 +70,10 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     private var wakeElsewhere = false
     /// This Mac's networks' broadcasts; a test's own.
     var interfaceBroadcasts: () -> [in_addr_t] = HostBrowser.interfaceBroadcasts
-    /// "Update 1.1.0 available", in the corner the buttons leave free. Not an
+    /// "Update 1.1.0 available", in the corner across from the icon. Not an
     /// alert and not the accent: the one thing this window is for is the PC,
     /// and the update waits in Settings until somebody wants it.
-    private let updateNotice = NSButton(title: "", target: nil, action: nil)
+    let updateNotice = NSButton(title: "", target: nil, action: nil)
     /// Settings, from the first window, rather than only from a menu.
     let settingsButton = NSButton(title: "", target: nil, action: nil)
     private var updateObserver: NSObjectProtocol?
@@ -286,10 +286,9 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         updateNotice.imagePosition = .imageLeading
         updateNotice.imageHugsTitle = true
         updateNotice.contentTintColor = DS.textMuted
-        updateNotice.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         updateNotice.isHidden = true
 
-        // A gear at the leading end, quiet like the update notice beside it:
+        // A gear at the leading end, quiet like the update notice above:
         // a way to Settings before connecting, where the codec, sound and
         // mouse are chosen, without hunting for the menu.
         settingsButton.target = self
@@ -305,23 +304,30 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         settingsButton.setContentHuggingPriority(.required, for: .horizontal)
 
         // Both buttons trailing, the primary last, the way every Mac dialog puts
-        // them: the eye ends where the way forward is. Settings, and the update
-        // notice when there is one, take the leading end of the same line, so
-        // they cost the window no height.
+        // them: the eye ends where the way forward is. Settings takes the
+        // leading end of the same line, so it costs the window no height.
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [settingsButton, updateNotice, spacer, wakeButton,
+        let buttons = NSStackView(views: [settingsButton, spacer, wakeButton,
                                           quitButton, connectButton])
         buttons.orientation = .horizontal
         buttons.spacing = DS.Space.x3
 
-        let stack = NSStackView(views: [mark, heading, subheading, guide, hostDropdown,
+        // The update notice beside the icon, which costs no height either. On
+        // the buttons' line it was cut to "Upda…" once Wake PC was there.
+        let topSpacer = NSView()
+        topSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let top = NSStackView(views: [mark, topSpacer, updateNotice])
+        top.orientation = .horizontal
+        top.alignment = .centerY
+
+        let stack = NSStackView(views: [top, heading, subheading, guide, hostDropdown,
                                         hintLabel, tailscaleRow, buttons])
         self.stack = stack
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = DS.Space.x2
-        stack.setCustomSpacing(DS.Space.x4, after: mark)
+        stack.setCustomSpacing(DS.Space.x4, after: top)
         stack.setCustomSpacing(DS.Space.x1, after: heading)
         stack.setCustomSpacing(DS.Space.x6, after: subheading)
         // A hidden view is taken out of the stack along with the spacing
@@ -350,6 +356,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             mark.widthAnchor.constraint(equalToConstant: DS.Space.x12),
             mark.heightAnchor.constraint(equalToConstant: DS.Space.x12),
+            top.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -inset * 2),
             subheading.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -inset * 2),
             hostDropdown.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -inset * 2),
             buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -inset * 2),
@@ -363,6 +370,8 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         ])
 
         window.contentView = content
+        // With Keyboard Navigation on, the PC, not the update notice above it.
+        window.initialFirstResponder = hostDropdown
         window.setContentSize(content.fittingSize)
     }
 
@@ -1284,7 +1293,12 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
     }
 
     private func refreshUpdateNotice() {
-        guard let version = MainActor.assumeIsolated({ Updater.shared.announcedVersion }) else {
+        showUpdate(MainActor.assumeIsolated { Updater.shared.announcedVersion })
+    }
+
+    /// Not private, for the tests.
+    func showUpdate(_ version: String?) {
+        guard let version else {
             updateNotice.isHidden = true
             return
         }

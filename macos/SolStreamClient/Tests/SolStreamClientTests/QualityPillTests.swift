@@ -49,6 +49,16 @@ final class QualityPillTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Below the pill, over the stream: an edge is named by the way up the
+    /// view counts, and this one counts from the bottom.
+    func testThePopoverHangsBelowThePill() {
+        let pill = QualityPill()
+        XCTAssertEqual(pill.popoverEdge, pill.isFlipped ? .maxY : .minY)
+        XCTAssertFalse(pill.isFlipped)
+        XCTAssertTrue(QualityPill.animatesPopover(reducesMotion: false))
+        XCTAssertFalse(QualityPill.animatesPopover(reducesMotion: true))
+    }
+
     func testThePopoverOffersItsControlsAndFitsThem() throws {
         let detail = detail()
 

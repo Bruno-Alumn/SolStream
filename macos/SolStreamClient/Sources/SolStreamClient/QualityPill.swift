@@ -193,9 +193,19 @@ final class QualityPill: DS.Box {
         popover.contentViewController = content
         popover.behavior = .transient
         popover.appearance = NSAppearance(named: .darkAqua)
+        popover.animates = Self.animatesPopover()
         self.popover = popover
-        popover.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
+        popover.show(relativeTo: bounds, of: self, preferredEdge: popoverEdge)
     }
+
+    /// The pill's lower edge, so that the popover hangs over the stream it
+    /// is about. Which edge that is depends on which way up the view counts:
+    /// the wrong one opened it above the window wherever there was room.
+    var popoverEdge: NSRectEdge { isFlipped ? .maxY : .minY }
+
+    static func animatesPopover(
+        reducesMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ) -> Bool { !reducesMotion }
 
     // MARK: - The popover
 

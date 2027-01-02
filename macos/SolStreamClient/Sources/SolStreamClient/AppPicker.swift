@@ -137,6 +137,10 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         window.titlebarAppearsTransparent = true
         window.backgroundColor = DS.ground
         window.minSize = NSSize(width: 440, height: 440)
+        // Add App's comes up over the stream, on whichever Space that is, as
+        // Settings does: otherwise a full-screen stream was left for the
+        // desktop to show it, and not gone back to.
+        if adding { window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace] }
 
         super.init()
         pickerWindow.onEscape = { [weak self] isRepeat in self?.handleEscape(isRepeat: isRepeat) }
@@ -159,6 +163,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         subheading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         searchField.placeholder = "Search"
+        searchField.setAccessibilityLabel("Search apps and windows")
         searchField.target = self
         searchField.action = #selector(searchChanged)
         // Filter as it is typed rather than on Return: the list is the answer,
@@ -173,6 +178,8 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                                                    accessibilityDescription: nil) ?? NSImage())
         magnifier.symbolConfiguration = .init(pointSize: 13, weight: .medium)
         magnifier.contentTintColor = DS.textMuted
+        magnifier.setAccessibilityElement(false)
+        magnifier.cell?.setAccessibilityElement(false)
         let searchBox = DS.FieldBox(field: searchField, leading: magnifier)
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("app"))
@@ -1358,6 +1365,28 @@ private final class PickerRowView: NSTableRowView {
     }
 }
 
+/// A row's title, which VoiceOver may be told more of than is drawn.
+///
+/// In place of the text rather than as a label: a text with a label is read
+/// as both, and the app's name came twice.
+private final class PickerTitle: NSTextField {
+    private final class Cell: NSTextFieldCell {
+        var spoken: String?
+        override func accessibilityValue() -> Any? { spoken ?? super.accessibilityValue() }
+    }
+
+    override class var cellClass: AnyClass? {
+        get { Cell.self }
+        set {}
+    }
+
+    /// What is read in place of the text; nil for the text itself.
+    var spoken: String? {
+        get { (cell as? Cell)?.spoken }
+        set { (cell as? Cell)?.spoken = newValue }
+    }
+}
+
 /// One row's contents: the tile, the title, a second line with the live dot,
 /// and — on the selected or hovered row only — the verb.
 ///
@@ -1368,7 +1397,7 @@ private final class PickerCell: NSTableCellView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("PickerCell")
 
     let tile = DS.Monogram(name: "")
-    private let titleLabel = DS.label("")
+    private let titleLabel = PickerTitle(labelWithString: "")
     private let subtitleLabel = DS.label("", font: DS.caption, colour: DS.textMuted)
     private let actionLabel = DS.label("", font: DS.caption, colour: DS.textMuted)
     private let dotView = DS.Dot()
@@ -1395,6 +1424,8 @@ private final class PickerCell: NSTableCellView {
         secondLine = NSStackView(views: [dotView, subtitleLabel])
         super.init(frame: .zero)
         identifier = Self.reuseIdentifier
+        titleLabel.font = DS.body
+        titleLabel.textColor = DS.text
         // Windows titles end with the app's name: the middle goes first.
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1455,6 +1486,9 @@ private final class PickerCell: NSTableCellView {
         dotView.isHidden = dot == nil
         if let dot { dotView.state = dot }
         setAccessibilityLabel("\(title), \(subtitle)")
+        // VoiceOver reads the texts in the row, not the row: with the second
+        // line hidden, the first says it as well.
+        titleLabel.spoken = dot == nil ? "\(title), \(subtitle)" : nil
         // The row view sets the real state when the cell lands in it, which one
         // reloaded in place -- its icon came -- never leaves.
         setState(selected: selected, hovered: hovered)

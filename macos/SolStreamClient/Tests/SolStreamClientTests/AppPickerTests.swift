@@ -82,6 +82,46 @@ final class AppPickerTests: XCTestCase {
         XCTAssertTrue(table.rows(in: table.visibleRect).contains(0))
     }
 
+    /// Add App's list comes up over a stream in full screen, rather than
+    /// leaving it for the desktop.
+    func testAddAppComesUpOverAFullScreenStream() {
+        func behavior(adding: Bool) -> NSWindow.CollectionBehavior {
+            AppPicker(host: "pc", adding: adding, onChoose: { _ in }, onCancel: {})
+                .window.collectionBehavior
+        }
+        XCTAssertTrue(behavior(adding: true).isSuperset(of: [.fullScreenAuxiliary, .moveToActiveSpace]))
+        XCTAssertFalse(behavior(adding: false).contains(.fullScreenAuxiliary))
+    }
+
+    /// What VoiceOver comes to in each row: the app and what the row is, once
+    /// each, and no initials before them. Nor an image beside the search.
+    func testVoiceOverIsToldTheAppAndWhatTheRowIs() throws {
+        let picker = makePicker()
+        picker.present(windows: [RemoteWindow(id: 1, pid: 1, title: "Calculator", className: "A",
+                                              x: 0, y: 0, width: 800, height: 600,
+                                              isOccluded: false, occludedBy: nil, captionInset: 0)],
+                       apps: [RemoteApp(name: "Notepad", path: "C:\\Notepad.lnk")])
+        let window = try XCTUnwrap(picker.window)
+        window.layoutIfNeeded()
+        let table = try XCTUnwrap(find(NSTableView.self, in: window.contentView))
+        func heard(_ element: Any) -> [String] {
+            guard let element = element as? NSAccessibilityProtocol else { return [] }
+            if element.isAccessibilityElement(), element.accessibilityRole() != .row {
+                // Both: a text with a label is read as the label and the text.
+                return [element.accessibilityLabel(), element.accessibilityValue() as? String]
+                    .compactMap { $0 }.filter { !$0.isEmpty }
+            }
+            return (element.accessibilityChildren() ?? []).flatMap(heard)
+        }
+        let rows = try (0..<table.numberOfRows).map {
+            heard(try XCTUnwrap(table.rowView(atRow: $0, makeIfNecessary: true)))
+        }
+        XCTAssertTrue(rows.contains(["Calculator", "Open window"]), "\(rows)")
+        XCTAssertTrue(rows.contains(["Notepad, Installed app"]), "\(rows)")
+        let box = try XCTUnwrap(find(DS.FieldBox.self, in: window.contentView))
+        XCTAssertEqual(heard(box), ["Search apps and windows"])
+    }
+
     /// A search carried over to the list that takes this one's place goes on
     /// where it was: the next key adds to it.
     func testASearchCarriedOverIsNotReplacedByTheNextKey() throws {

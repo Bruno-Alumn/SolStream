@@ -222,8 +222,9 @@ enum TokenPrompt {
         /// For the tests: Connect.
         func connect() { accept() }
 
-        /// For the tests: what VoiceOver calls the token field.
-        var fieldAccessibilityLabel: String? { field.accessibilityLabel() }
+        /// For the tests: what VoiceOver calls the token field. It comes to the
+        /// cell, not the field.
+        var fieldAccessibilityLabel: String? { field.cell?.accessibilityLabel() }
 
         func withdraw() {
             completion = { _ in }
