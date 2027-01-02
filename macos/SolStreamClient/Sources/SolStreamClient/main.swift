@@ -2555,6 +2555,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appWindow.onShownChange = { [weak self] in
             self?.refreshHiddenRate()
         }
+        appWindow.onDeferredOwnedReady = { [weak self] waiting in
+            self?.followDeferred(waiting)
+        }
         appWindow.onClose = { [weak self, weak appWindow] in
             guard let self else { return }
             let host = self.streamHost ?? host
@@ -4572,6 +4575,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    /// A minimized window returned from the Dock with dialogs that opened while
+    /// it was away: route them through `missedOpens` and `followMissed()` so
+    /// transient disconnects, error cards, and off-display moves all follow
+    /// the same rules.
+    func followDeferred(_ waiting: [OpenedWindow]) {
+        for opened in waiting { missedOpens.add(opened) }
+        followMissed()
     }
 
     /// The picture is back: what opened meanwhile, where it is by now.

@@ -179,6 +179,48 @@ final class DroppedFilesTests: XCTestCase {
         wait(for: [done], timeout: 10)
     }
 
+    /// A valid Finder Alias resolves to its target file under the alias's name;
+    /// a broken Finder Alias (or an alias to a folder) is refused rather than
+    /// uploading the raw macOS bookmark blob.
+    func testFinderAliasResolvesTargetAndBrokenOrDirectoryAliasIsRejected() throws {
+        let target = folder.appendingPathComponent("report-target.txt")
+        try Data("hello".utf8).write(to: target)
+        let alias = folder.appendingPathComponent("Report.txt")
+        let bookmark = try target.bookmarkData(options: .suitableForBookmarkFile,
+                                               includingResourceValuesForKeys: nil,
+                                               relativeTo: nil)
+        try URL.writeBookmarkData(bookmark, to: alias)
+
+        let valid = try XCTUnwrap(AppWindow.DroppedFile(alias))
+        XCTAssertEqual(valid.name, "Report.txt")
+        XCTAssertEqual(valid.url.resolvingSymlinksInPath().path, target.resolvingSymlinksInPath().path)
+        XCTAssertEqual(valid.size, 5)
+
+        // Delete target: the alias file itself is still an APFS regular file
+        // with kIsAlias set, and must now be rejected.
+        try FileManager.default.removeItem(at: target)
+        XCTAssertNil(AppWindow.resolvingAlias(alias))
+        XCTAssertNil(AppWindow.DroppedFile(alias))
+        let looked = expectation(description: "looked at broken alias")
+        AppWindow.look(at: [alias], isStopped: { false }, slow: {}) { files in
+            XCTAssertEqual(files?.count, 0)
+            looked.fulfill()
+        }
+        wait(for: [looked], timeout: 10)
+
+        // An alias to a directory is rejected whether the directory exists or not.
+        let sub = folder.appendingPathComponent("subdir", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let dirAlias = folder.appendingPathComponent("Subdir Alias")
+        let dirBookmark = try sub.bookmarkData(options: .suitableForBookmarkFile,
+                                               includingResourceValuesForKeys: nil,
+                                               relativeTo: nil)
+        try URL.writeBookmarkData(dirBookmark, to: dirAlias)
+        XCTAssertNil(AppWindow.DroppedFile(dirAlias))
+        try FileManager.default.removeItem(at: sub)
+        XCTAssertNil(AppWindow.DroppedFile(dirAlias))
+    }
+
     // MARK: - Files promised
 
     /// Writes "attachment" for each promise, or fails, as an app dragged from.

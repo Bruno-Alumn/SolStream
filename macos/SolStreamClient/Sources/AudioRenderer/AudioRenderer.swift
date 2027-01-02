@@ -143,15 +143,21 @@ public final class AudioRenderer {
     /// Receive thread.
     private func wakesOrPlays(_ samples: UnsafeBufferPointer<Int16>) -> Bool {
         let sound = samples.contains { $0 > Self.silence || $0 < -Self.silence }
-        switch rest.withLock({ $0.packet(isSound: sound, at: DispatchTime.now().uptimeNanoseconds) }) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let decision = rest.withLock { state -> OutputRest.Packet in
+            let packet = state.packet(isSound: sound, at: now)
+            if packet == .wake { prepareWake(at: now) }
+            return packet
+        }
+        switch decision {
         // Nor silence ahead of the first sound for an output just started: it
         // would only make that sound late.
         case .play: return sound || !ringBuffer.awaitsSound
         case .drop: return false
-        case .wake: break
+        case .wake:
+            startAgain()
+            return true
         }
-        startAgain()
-        return true
     }
 
     /// Whether the output may rest: not while the Mac is kept awake anyway.
@@ -159,8 +165,13 @@ public final class AudioRenderer {
     public var mayRest: Bool {
         get { rest.withLock { $0.isAllowed } }
         set {
-            guard rest.withLock({ $0.allow(newValue) }) else { return }
-            startAgain()
+            let now = DispatchTime.now().uptimeNanoseconds
+            let woke = rest.withLock { state -> Bool in
+                guard state.allow(newValue, at: now) else { return false }
+                prepareWake(at: now)
+                return true
+            }
+            if woke { startAgain() }
         }
     }
 
@@ -174,17 +185,25 @@ public final class AudioRenderer {
         return wake.withLock { $0.failed(asked: asked, at: DispatchTime.now().uptimeNanoseconds) }
     }
 
-    /// Start the output after a rest, for a sound that has come or a stream
-    /// that is watched again.
-    private func startAgain() {
+    /// Reset the ring buffer, gain ramp, and wake watchdog while `rest` is
+    /// still locked so no concurrent receive-thread packet sees
+    /// `isResting == false` against stale pre-rest state or has its samples
+    /// cleared by `startOver()`.
+    private func prepareWake(at now: UInt64) {
         let asked = ringBuffer.wasAsked
         // First, so that a packet in between does not see what the output
         // asked for before the rest and take it for awake.
         ringBuffer.startOver()
         gain.startOver()
-        wake.withLock { $0.started(asked: asked, at: DispatchTime.now().uptimeNanoseconds) }
+        wake.withLock { $0.started(asked: asked, at: now) }
+    }
+
+    /// Start the output after a rest, for a sound that has come or a stream
+    /// that is watched again.
+    private func startAgain() {
         retryQueue.async { [weak self] in
-            guard let self, self.isRunning, let audioUnit = self.audioUnit else { return }
+            guard let self, self.isRunning, let audioUnit = self.audioUnit,
+                  !self.rest.withLock({ $0.isResting }) else { return }
             let status = AudioOutputUnitStart(audioUnit)
             guard status != noErr else { return }
             // Built again by the next packet, as after any failed start.

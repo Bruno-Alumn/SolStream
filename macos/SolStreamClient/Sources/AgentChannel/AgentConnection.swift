@@ -1532,8 +1532,7 @@ public final class AgentConnection {
                 // Nil it, or `connect()` early-returns on a dead NWConnection
                 // for the rest of this object's life and no reconnect — manual
                 // or automatic — can ever succeed.
-                self.connection?.cancel()
-                self.connection = nil
+                self.cancelCurrentConnection()
                 self.stopHeartbeat()
                 self.scheduleReconnect()
             case .waiting(let error):
@@ -1542,6 +1541,7 @@ public final class AgentConnection {
                 guard self.connection === connection else { return }
                 self.connectionDidWait(error)
             case .cancelled:
+                guard self.connection === connection else { return }
                 self.report(.disconnected)
             default:
                 break
@@ -1551,6 +1551,15 @@ public final class AgentConnection {
         // a connection without a word, and the log then ended at its banner.
         Log.info("[agent] connecting to \(host):\(port)")
         connection.start(queue: queue)
+    }
+
+    /// Cancel and detach the current socket so its asynchronous `.cancelled`
+    /// callback cannot fire after a replacement socket has started or emit a
+    /// duplicate `.disconnected`.
+    private func cancelCurrentConnection() {
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        connection = nil
     }
 
     func connectionDidWait(_ error: NWError) {
@@ -1574,8 +1583,7 @@ public final class AgentConnection {
         // came back. Treat it as the failure it is and back off.
         if reconnectAttempt > 0 {
             failPending(error)
-            connection?.cancel()
-            connection = nil
+            cancelCurrentConnection()
             stopHeartbeat()
             scheduleReconnect()
         }
@@ -1888,8 +1896,7 @@ public final class AgentConnection {
             self.stateLock.unlock()
             self.stopHeartbeat()
             self.endPathWatch()
-            self.connection?.cancel()
-            self.connection = nil
+            self.cancelCurrentConnection()
             self.failPending(AgentError.disconnected)
         }
         // Not in resetCallbacks: handing the connection to the picker keeps it,
@@ -3670,8 +3677,7 @@ public final class AgentConnection {
                                 after delay: TimeInterval? = nil) {
         if !reconnect { wantsConnection = false }
         noteConnectionLost()
-        connection?.cancel()
-        connection = nil
+        cancelCurrentConnection()
         buffer.removeAll()
         stopHeartbeat()
         failPending(error)

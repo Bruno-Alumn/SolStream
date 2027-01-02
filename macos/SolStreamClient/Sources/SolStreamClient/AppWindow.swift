@@ -779,17 +779,41 @@ final class AppWindow: NSObject, NSWindowDelegate {
         shownChanged()
     }
 
+    /// Called when this window returns from the Dock with dialogs that opened
+    /// while it was minimized, so the delegate can route them through
+    /// `missedOpens` and `followMissed()`.
+    var onDeferredOwnedReady: (([OpenedWindow]) -> Void)?
+
+    /// Enqueue a deferred dialog without miniaturizing the window; for tests.
+    func deferOwnedForTesting(_ opened: OpenedWindow) {
+        if !deferredOwned.contains(where: { $0.id == opened.id }) {
+            deferredOwned.append(opened)
+        }
+    }
+
     func windowDidDeminiaturize(_ notification: Notification) {
         shownChanged()
         let waiting = deferredOwned
         deferredOwned.removeAll()
+        guard !waiting.isEmpty else { return }
+        if let onDeferredOwnedReady {
+            onDeferredOwnedReady(waiting)
+            return
+        }
+        // Standalone fallback when no AppDelegate owns this window.
         for opened in waiting {
             // Where it is now, and whether it still is: it may have moved or
             // gone while this window was away.
             agent.windowStatus(id: opened.id) { [weak self] status in
                 DispatchQueue.main.async {
-                    guard let self, let status, status.isAlive, status.isVisible,
-                          !status.isMinimized else {
+                    guard let self, !self.isClosing, self.metalView?.isShowingError != true else { return }
+                    guard let status else {
+                        if !self.deferredOwned.contains(where: { $0.id == opened.id }) {
+                            self.deferredOwned.append(opened)
+                        }
+                        return
+                    }
+                    guard status.isAlive, status.isVisible, !status.isMinimized else {
                         Log.info("[follow] not showing \(Follow.describe(opened)): it went "
                                  + "while its window was in the Dock")
                         return
@@ -824,10 +848,10 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     /// Show `opened`, a dialog the application opened over this window, as a
-    /// child of it. Nil when this window is on its way out.
+    /// child of it. Nil when this window is on its way out or showing an error.
     @discardableResult
     func mirror(_ opened: OpenedWindow) -> OwnedWindow? {
-        guard !isClosing, let window else { return nil }
+        guard !isClosing, let window, metalView?.isShowingError != true else { return nil }
         // Not over a window in the Dock: a child window there would sit on
         // the desktop with nothing under it. Shown when it comes back.
         if window.isMiniaturized {
@@ -2141,12 +2165,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
         /// they point at, but under the name that was dropped: an alias of a
         /// file is that file, not the little bookmark that stands for it.
         init?(_ dropped: URL) {
-            url = AppWindow.resolvingAlias(dropped)
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true else { return nil }
+            guard let resolved = AppWindow.resolvingAlias(dropped),
+                  let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey,
+                                                                      .isAliasFileKey,
+                                                                      .fileSizeKey]),
+                  values.isRegularFile == true, values.isAliasFile != true else { return nil }
+            url = resolved
             name = dropped.lastPathComponent
             size = Int64(values.fileSize ?? 0)
-            isElsewhere = AppWindow.isElsewhere(url)
+            isElsewhere = AppWindow.isElsewhere(resolved)
         }
     }
 
@@ -2389,10 +2416,14 @@ final class AppWindow: NSObject, NSWindowDelegate {
         next(0)
     }
 
-    /// What a dropped alias or link points at; the item itself otherwise.
-    static func resolvingAlias(_ url: URL) -> URL {
-        (try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]))
-            ?? url.resolvingSymlinksInPath()
+    /// What a dropped alias or link points at; the item itself for an ordinary
+    /// file, or nil when a Finder Alias or symlink cannot be resolved.
+    static func resolvingAlias(_ url: URL) -> URL? {
+        let flags = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey])
+        if flags?.isAliasFile == true || flags?.isSymbolicLink == true {
+            return try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting])
+        }
+        return url.resolvingSymlinksInPath()
     }
 
     /// Whether what is in the file has still to come from iCloud or the like:

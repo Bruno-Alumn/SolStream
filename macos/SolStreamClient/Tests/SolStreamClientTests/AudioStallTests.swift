@@ -151,4 +151,41 @@ final class AudioStallTests: XCTestCase {
         }
         XCTAssertLessThan(renderer.ringBuffer.available, 48000 * 2 / 2, "half a second")
     }
+
+    /// A queued `startAgain()` must not call `AudioOutputUnitStart` if the
+    /// output returned to resting before the block ran on `retryQueue`.
+    func testQueuedStartAgainSkipsStartWhenOutputRestedAgain() throws {
+        let renderer = try output()
+        defer { renderer.stop() }
+        let unit = try XCTUnwrap(renderer.audioUnit)
+
+        // Put the output cleanly into the resting state (HAL stopped + isResting == true).
+        renderer.retryQueue.sync {
+            AudioOutputUnitStop(unit)
+            renderer.rest.withLock { state in
+                _ = state.allow(true)
+                _ = state.rests(at: DispatchTime.now().uptimeNanoseconds + OutputRest.quiet + 1)
+            }
+        }
+        XCTAssertTrue(renderer.rest.withLock { $0.isResting })
+
+        // Hold retryQueue while waking via `mayRest = false` (enqueuing startAgain),
+        // then return to resting before releasing retryQueue.
+        let gate = DispatchSemaphore(value: 0)
+        renderer.retryQueue.async { gate.wait() }
+        renderer.mayRest = false
+        renderer.rest.withLock { state in
+            _ = state.allow(true)
+            _ = state.rests(at: DispatchTime.now().uptimeNanoseconds + OutputRest.quiet + 1)
+        }
+        gate.signal()
+        renderer.retryQueue.sync {}
+
+        var running: UInt32 = 1
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_IsRunning,
+                                          kAudioUnitScope_Global, 0, &running, &size)
+        XCTAssertEqual(status, noErr)
+        XCTAssertEqual(running, 0, "stale startAgain started the HAL unit while isResting == true")
+    }
 }

@@ -2463,9 +2463,9 @@ final class DroppedAliasTests: XCTestCase {
         try Data("x".utf8).write(to: target)
         let link = folder.appendingPathComponent("latest.log")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-        XCTAssertEqual(AppWindow.resolvingAlias(link).resolvingSymlinksInPath().path,
+        XCTAssertEqual(try XCTUnwrap(AppWindow.resolvingAlias(link)).resolvingSymlinksInPath().path,
                        target.resolvingSymlinksInPath().path)
         // A plain file is itself.
-        XCTAssertEqual(AppWindow.resolvingAlias(target).lastPathComponent, "log-2026-11-03.log")
+        XCTAssertEqual(AppWindow.resolvingAlias(target)?.lastPathComponent, "log-2026-11-03.log")
     }
 }

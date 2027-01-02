@@ -74,6 +74,18 @@ final class OutputRestTests: XCTestCase {
         XCTAssertFalse(rest.isResting)
         XCTAssertFalse(rest.allow(false))
     }
+
+    /// Waking via `allow(false, at:)` updates `lastSound` so re-allowing rest
+    /// right afterward does not immediately re-rest off a stale timestamp.
+    func testWakingViaAllowFalseResetsQuietClock() {
+        var rest = OutputRest(startedAt: 0, allowed: true)
+        XCTAssertTrue(rest.rests(at: 20 * second))
+        XCTAssertTrue(rest.allow(false, at: 100 * second))
+        XCTAssertFalse(rest.isResting)
+        XCTAssertFalse(rest.allow(true, at: 100 * second))
+        XCTAssertFalse(rest.rests(at: 114 * second))
+        XCTAssertTrue(rest.rests(at: 115 * second))
+    }
 }
 
 /// An output started after a rest, on a device that may never come back.

@@ -49,10 +49,11 @@ struct OutputRest: Equatable {
     }
 
     /// True when the output has to start again at once: resting is over.
-    mutating func allow(_ allowed: Bool) -> Bool {
+    mutating func allow(_ allowed: Bool, at now: UInt64 = 0) -> Bool {
         isAllowed = allowed
         guard isResting, !allowed else { return false }
         isResting = false
+        if now > 0 { lastSound = max(lastSound, now) }
         return true
     }
 

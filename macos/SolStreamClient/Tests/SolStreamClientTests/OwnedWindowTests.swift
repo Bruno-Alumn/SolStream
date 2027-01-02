@@ -133,4 +133,76 @@ final class OwnedWindowTests: XCTestCase {
         XCTAssertEqual(on.frame, CGRect(x: 100, y: 100, width: 400, height: 300))
         on.close()
     }
+
+    /// Restoring a minimized window routes deferred dialogs through the
+    /// delegate's `missedOpens` / `followMissed` path so a transient disconnect
+    /// (`status == nil`) keeps them instead of permanently discarding them.
+    @MainActor
+    func testDeminiaturizeRoutesDeferredDialogsThroughDelegateAndPreservesOnDisconnect() {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        let agent = AgentConnection(host: "::1", port: 9)
+        let parent = AppWindow.unshown(agent: agent)
+        defer { app.appWindows = []; parent.close() }
+        app.appWindows = [parent]
+        app.agent = agent
+        parent.onDeferredOwnedReady = { [weak app] waiting in
+            app?.followDeferred(waiting)
+        }
+
+        let deferred = OpenedWindow(id: 777, parent: parent.remoteWindowID, pid: 10,
+                                    owned: true, x: 100, y: 100, width: 400, height: 300,
+                                    title: "Save?")
+        parent.deferOwnedForTesting(deferred)
+        parent.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification))
+
+        // Wait for disconnected windowStatus(id:) -> nil to re-add to missedOpens.
+        let end = Date().addingTimeInterval(5)
+        while app.missedOpens.windows.isEmpty, Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(app.missedOpens.windows.map(\.id), [777],
+                       "deferred dialog was discarded on transient disconnect")
+    }
+
+    /// Neither `mirror(_:)` nor an in-flight `windowDidDeminiaturize` reply
+    /// may attach a live `OwnedWindow` on top of a stream error card.
+    func testMirrorAndDeminiaturizeDoNotAttachDialogOverErrorCard() throws {
+        let release = DispatchSemaphore(value: 0)
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            while let request = ScriptedHost.json(connection.readLine(timeout: 5)) {
+                switch request["cmd"] as? String {
+                case "window":
+                    _ = release.wait(timeout: .now() + 5)
+                    connection.send(#"{"type":"window","ok":true,"alive":true,"visible":true,"minimized":false,"x":100,"y":100,"w":400,"h":300}"#)
+                default:
+                    connection.send(#"{"type":"pong"}"#)
+                }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        agent.connect()
+        waitUntil("connected") { agent.isSessionUp }
+
+        let parent = AppWindow.unshown(agent: agent)
+        defer { parent.close() }
+        let deferred = OpenedWindow(id: 778, parent: parent.remoteWindowID, pid: 10,
+                                    owned: true, x: 100, y: 100, width: 400, height: 300,
+                                    title: "Save?")
+        parent.deferOwnedForTesting(deferred)
+        parent.windowDidDeminiaturize(Notification(name: NSWindow.didDeminiaturizeNotification))
+
+        // Error card goes up while windowStatus is still in flight.
+        parent.setError("Lost the connection")
+        XCTAssertNil(parent.mirror(deferred), "mirror must refuse while error card is shown")
+
+        release.signal()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(parent.ownedWindows.isEmpty,
+                      "in-flight deminiaturize reply attached a dialog over the error card")
+    }
 }

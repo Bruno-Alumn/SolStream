@@ -2394,6 +2394,63 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         XCTAssertEqual(new.connections, 1, "and it is not asked twice")
     }
 
+    /// Cancelling a dropped socket must not let its asynchronous `.cancelled`
+    /// callback emit a duplicate `.disconnected` or overwrite the replacement
+    /// socket's `.connecting` / `.connected` state.
+    func testStaleCancelledSocketDoesNotEmitSpuriousDisconnectedOverReplacement() throws {
+        let host = ScriptedHost { index, connection in
+            guard let (_, channel) = connection.greetAndAuthenticate(token: Self.token) else { return }
+            while let record = connection.readRecord(timeout: 5),
+                  let plain = try? channel.openAsHost(record),
+                  let request = ScriptedHost.json(String(decoding: plain, as: UTF8.self)) {
+                if index == 0, request["cmd"] as? String == "window" {
+                    // Hold the first socket unanswered so dropIfUnanswered drops it.
+                    Thread.sleep(forTimeInterval: 2)
+                    return
+                }
+                connection.sendRecord(#"{"type":"pong"}"#, sealedBy: channel)
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        TokenStore.set(Self.token, for: "::1")
+        let agent = AgentConnection(host: "::1", port: port, token: Self.token)
+        defer { agent.disconnect() }
+
+        let states = StateRecord(agent)
+        connectAndWaitForGreeting(agent)
+
+        // Put one quick request in flight that the first socket leaves unanswered.
+        agent.windowStatus(id: 1) { _ in }
+        var dropped = false
+        let dropDone = expectation(description: "dropIfUnanswered")
+        agent.dropIfUnanswered(for: 0) {
+            dropped = $0
+            dropDone.fulfill()
+        }
+        wait(for: [dropDone], timeout: 5)
+        XCTAssertTrue(dropped)
+
+        waitUntil("reconnected on replacement socket") {
+            host.connections >= 2 && {
+                if case .connected = states.states.last { return true }
+                return false
+            }()
+        }
+        // Let any asynchronous `.cancelled` callback from the first socket settle.
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+
+        let disconnectedCount = states.states.filter {
+            if case .disconnected = $0 { return true }
+            return false
+        }.count
+        XCTAssertEqual(disconnectedCount, 1,
+                       "expected exactly one .disconnected from dropConnection: \(states.states)")
+        if case .connected = states.states.last {} else {
+            XCTFail("stale .cancelled overwrote live connection: \(states.states)")
+        }
+    }
+
     private func connectAndWaitForGreeting(_ agent: AgentConnection) {
         let greeted = expectation(description: "first greeting")
         greeted.assertForOverFulfill = false
