@@ -1,4 +1,5 @@
 import Foundation
+import SolStreamLogging
 
 /// Keeps the Mac's display on while a stream is open.
 ///
@@ -41,10 +42,9 @@ final class StayAwake {
     private var isSeen = true
 
     init(begin: @escaping (String) -> NSObjectProtocol = {
-             ProcessInfo.processInfo.beginActivity(
-                 options: [.idleDisplaySleepDisabled, .userInitiated], reason: $0)
+             beginActivity([.idleDisplaySleepDisabled, .userInitiated], $0)
          },
-         end: @escaping (NSObjectProtocol) -> Void = { ProcessInfo.processInfo.endActivity($0) },
+         end: @escaping (NSObjectProtocol) -> Void = endActivity,
          after: @escaping (TimeInterval, @escaping () -> Void) -> () -> Void = { delay, block in
              let item = DispatchWorkItem(block: block)
              DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
@@ -124,6 +124,16 @@ final class StayAwake {
     deinit { release() }
 }
 
+/// What keeps the Mac awake, and nothing in a test run on somebody's.
+private func beginActivity(_ options: ProcessInfo.ActivityOptions, _ reason: String) -> NSObjectProtocol {
+    TestRun.mayUseTheMac ? ProcessInfo.processInfo.beginActivity(options: options, reason: reason)
+                         : NSObject()
+}
+
+private func endActivity(_ activity: NSObjectProtocol) {
+    if TestRun.mayUseTheMac { ProcessInfo.processInfo.endActivity(activity) }
+}
+
 /// Keeps the Mac from sleeping by itself while files are crossing, either
 /// way. The display may sleep: nobody need watch.
 ///
@@ -139,10 +149,9 @@ final class TransferHold {
     private var activity: NSObjectProtocol?
 
     init(begin: @escaping () -> NSObjectProtocol = {
-             ProcessInfo.processInfo.beginActivity(options: .userInitiated,
-                                                   reason: "Copying files to or from the PC")
+             beginActivity(.userInitiated, "Copying files to or from the PC")
          },
-         end: @escaping (NSObjectProtocol) -> Void = { ProcessInfo.processInfo.endActivity($0) }) {
+         end: @escaping (NSObjectProtocol) -> Void = endActivity) {
         self.begin = begin
         self.end = end
     }

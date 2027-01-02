@@ -456,7 +456,10 @@ public final class AudioRenderer {
         // Describe the audio unit.
         var componentDesc = AudioComponentDescription(
             componentType: kAudioUnitType_Output,
-            componentSubType: kAudioUnitSubType_DefaultOutput,
+            // The other one is the same without a device. Even silence takes a
+            // headset away from the phone it plays for.
+            componentSubType: TestRun.mayUseTheMac ? kAudioUnitSubType_DefaultOutput
+                                                   : kAudioUnitSubType_GenericOutput,
             componentManufacturer: kAudioUnitManufacturer_Apple,
             componentFlags: 0,
             componentFlagsMask: 0

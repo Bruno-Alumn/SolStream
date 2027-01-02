@@ -91,7 +91,7 @@ enum AppLauncher {
         }
         // So Spotlight, Launchpad and the Dock see the new icon now rather
         // than whenever Launch Services next looks.
-        if !TestRun.isOn { LSRegisterURL(bundle as CFURL, true) }
+        if TestRun.mayUseTheMac { LSRegisterURL(bundle as CFURL, true) }
         Log.info("[launcher] wrote \(bundle.lastPathComponent) for \"\(link.name)\"")
         NotificationCenter.default.post(name: didChange, object: nil)
         return bundle

@@ -504,9 +504,10 @@ public enum TokenStore {
 
     /// Whether the keychain has an item matching an attributes-only query.
     /// Replaceable so the tests can have it fail the way a locked keychain
-    /// does.
+    /// does. Not looked into by them: what it holds is this person's, and an
+    /// old item there made a Mac with no PC look paired to a test.
     static var keychainLookup: ([String: Any]) -> OSStatus = { query in
-        SecItemCopyMatching(query as CFDictionary, nil)
+        runningTests ? errSecItemNotFound : SecItemCopyMatching(query as CFDictionary, nil)
     }
 
     private static func legacyDefault(_ host: String) -> String? {

@@ -507,9 +507,9 @@ final class AgentReconnectLoopbackTests: XCTestCase {
     /// the address dialled decides, and only this machine's own loopback may
     /// go without a token.
     func testAHostOnTheNetworkThatAsksForNoTokenIsRefused() throws {
-        guard let address = ownNetworkAddress() else {
-            throw XCTSkip("no network address on this Mac")
-        }
+        // Not loopback to the rule, and out of the network's reach all the same:
+        // the loopback interface's own address beside ::1.
+        let address = "fe80::1%lo0"
         let seen = Observations()
         let host = ScriptedHost { _, connection in
             connection.send(#"{"type":"hello","version":2,"host":"localhost","needsAuth":false}"#)
@@ -525,11 +525,7 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         record.onFailure = { _ in refused.fulfill() }
         agent.connect()
         agent.windows { _ in }
-        let outcome = XCTWaiter().wait(for: [refused], timeout: 8)
-        if outcome != .completed, host.connections == 0 {
-            throw XCTSkip("this test runner can't reach its own network address "
-                          + "(macOS Local Network access); the decision is tested on its own")
-        }
+        wait(for: [refused], timeout: 8)
         XCTAssertTrue(record.failures.first?.contains("didn't ask for a pairing token") == true,
                       "\(record.failures)")
         XCTAssertTrue(record.failures.first?.hasPrefix(address) == true,
@@ -2406,29 +2402,6 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         wait(for: [greeted], timeout: 5)
         agent.onDisplays = nil
     }
-}
-
-/// An IPv4 address of this Mac's that is not loopback, to reach a local
-/// listener by a route `isThisMachine` doesn't recognise -- as a PC on the
-/// network would be. Nil on a Mac with no network up.
-private func ownNetworkAddress() -> String? {
-    var list: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&list) == 0, let head = list else { return nil }
-    defer { freeifaddrs(list) }
-    var entry: UnsafeMutablePointer<ifaddrs>? = head
-    while let current = entry {
-        entry = current.pointee.ifa_next
-        let flags = Int32(current.pointee.ifa_flags)
-        guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
-              let address = current.pointee.ifa_addr,
-              address.pointee.sa_family == sa_family_t(AF_INET) else { continue }
-        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        var raw = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-        if inet_ntop(AF_INET, &raw, &text, socklen_t(INET_ADDRSTRLEN)) != nil {
-            return String(cString: text)
-        }
-    }
-    return nil
 }
 
 /// What a connection reported, in order. Its callbacks arrive on the main

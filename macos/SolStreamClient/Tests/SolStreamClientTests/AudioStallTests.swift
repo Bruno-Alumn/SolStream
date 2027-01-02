@@ -54,12 +54,20 @@ final class AudioStallTests: XCTestCase {
                                since: &since, last: &last))
     }
 
-    // MARK: - On this Mac's own output, muted
+    // MARK: - On an output, muted
+
+    private var speaker: StandInSpeaker?
+
+    override func tearDown() {
+        speaker = nil
+        super.tearDown()
+    }
 
     private func output() throws -> AudioRenderer {
         let renderer = AudioRenderer()
         renderer.isMuted = true
         if let failure = renderer.failure { throw XCTSkip("no sound output here: \(failure)") }
+        speaker = StandInSpeaker(for: renderer)
         let end = Date().addingTimeInterval(5)
         while !renderer.ringBuffer.wasAsked, Date() < end { usleep(10_000) }
         guard renderer.ringBuffer.wasAsked else {
@@ -75,7 +83,7 @@ final class AudioStallTests: XCTestCase {
         let built = Date()
         let renderer = try output()
         defer { renderer.stop() }
-        AudioOutputUnitStop(try XCTUnwrap(renderer.audioUnit))
+        try renderer.deviceGoes()
         renderer.ringBuffer.forgetPlayed()
         let packet = [Int16](repeating: 200, count: 960).withUnsafeBytes { Data($0) }
         let start = Date()
@@ -93,7 +101,7 @@ final class AudioStallTests: XCTestCase {
         let renderer = try output()
         defer { renderer.stop() }
         let unit = renderer.audioUnit
-        renderer.rebuild()
+        renderer.retryQueue.sync { renderer.rebuild() }
         XCTAssertEqual(renderer.audioUnit, unit)
     }
 
@@ -122,11 +130,11 @@ final class AudioStallTests: XCTestCase {
     func testWhatWaitedAsTheOutputDiedIsNotPlayedByTheNext() throws {
         let renderer = try output()
         defer { renderer.stop() }
-        AudioOutputUnitStop(try XCTUnwrap(renderer.audioUnit))
+        try renderer.deviceGoes()
         [Int16](repeating: 200, count: 9600).withUnsafeBufferPointer { renderer.ringBuffer.write($0) }
         XCTAssertGreaterThan(renderer.ringBuffer.available, 4800, "precondition")
         renderer.state.withLock { $0.running = false }
-        renderer.rebuild()
+        renderer.retryQueue.sync { renderer.rebuild() }
         XCTAssertEqual(renderer.ringBuffer.available, 0)
     }
 
@@ -136,8 +144,8 @@ final class AudioStallTests: XCTestCase {
         let renderer = try output()
         defer { renderer.stop() }
         renderer.state.withLock { $0.running = false }
-        renderer.rebuild()
-        AudioOutputUnitStop(try XCTUnwrap(renderer.audioUnit))
+        renderer.retryQueue.sync { renderer.rebuild() }
+        try renderer.deviceGoes()
         for _ in 0..<150 {
             [Int16](repeating: 200, count: 960).withUnsafeBufferPointer { renderer.ringBuffer.write($0) }
         }

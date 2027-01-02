@@ -92,11 +92,12 @@ final class MutedFromTheStartTests: XCTestCase {
             for _ in 0..<10 where stopped == nil {
                 let one = AudioRenderer()
                 if let failure = one.failure { throw XCTSkip(failure) }
-                AudioOutputUnitStop(try XCTUnwrap(one.audioUnit))
+                try one.deviceGoes()
                 if one.ringBuffer.wasAsked { one.stop() } else { stopped = one }
             }
             guard let renderer = stopped else { throw XCTSkip("it asks before it can be stopped") }
             defer { renderer.stop() }
+            let speaker = StandInSpeaker(for: renderer)
             renderer.isMuted = muted
             let unit = try XCTUnwrap(renderer.audioUnit)
             let tap = Tap()
@@ -107,6 +108,8 @@ final class MutedFromTheStartTests: XCTestCase {
                 usleep(10_000)
             }
             renderer.stop()
+            renderer.retryQueue.sync {}   // the tap is heard for the last time
+            withExtendedLifetime(speaker) {}
             try XCTSkipIf(tap.buffers == 0, "no output here")
             if muted {
                 XCTAssertEqual(tap.peak, 0, "heard, with the sound muted")

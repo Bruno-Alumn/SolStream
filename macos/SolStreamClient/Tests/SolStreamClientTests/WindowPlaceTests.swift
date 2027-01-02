@@ -270,11 +270,7 @@ final class StreamWindowPlaceTests: XCTestCase {
         kept.corner = CGPoint(x: 90_000, y: 90_000)
         StreamPlaces.keep(kept, for: "app", in: defaults)
         XCTAssertFalse(window.restorePlace(others: []))
-        // On screen, and out of sight of whoever is at this Mac.
-        window.window?.alphaValue = 0
-        window.window?.ignoresMouseEvents = true
-        window.show(quietly: true)
-        defer { window.window?.orderOut(nil) }
+        window.arrange()
         settle()
         window.window?.setContentSize(NSSize(width: 620, height: 380))
         window.rememberPlace()

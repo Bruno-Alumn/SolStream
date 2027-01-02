@@ -433,9 +433,11 @@ final class FileReceiver {
                     return self.done("Couldn't save \(name) in Downloads › SolStream.")
                 }
                 // The Downloads stack in the Dock bounces, as for any download.
-                DistributedNotificationCenter.default().post(
-                    name: Notification.Name("com.apple.DownloadFileFinished"),
-                    object: saved.path)
+                if TestRun.mayUseTheMac {
+                    DistributedNotificationCenter.default().post(
+                        name: Notification.Name("com.apple.DownloadFileFinished"),
+                        object: saved.path)
+                }
                 Log.info("[files] saved a file from the PC")
                 self.onSaved?(saved)
                 self.done("\(saved.lastPathComponent) arrived from the PC. It's in "
@@ -585,6 +587,13 @@ final class FileReceiver {
     /// before it runs, which a script or an app from the PC must not skip --
     /// all it takes to offer one is a program running on the PC.
     static func markDownloaded(_ url: URL) {
+        // The mark alone. Set as below, macOS also enters the file in this
+        // account's record of downloads, and keeps it there.
+        guard TestRun.mayUseTheMac else {
+            let mark = "0081;0;SolStream;"
+            setxattr(url.path, "com.apple.quarantine", mark, mark.utf8.count, 0, 0)
+            return
+        }
         var values = URLResourceValues()
         values.quarantineProperties = [
             kLSQuarantineAgentNameKey as String: "SolStream",

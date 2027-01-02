@@ -1,5 +1,9 @@
+import AudioToolbox
+import IOKit.pwr_mgt
 import XCTest
 import SolStreamLogging
+@testable import AgentChannel
+@testable import AudioRenderer
 @testable import InputCapture
 @testable import SolStreamClient
 
@@ -64,5 +68,62 @@ final class TestRunTests: XCTestCase {
         XCTAssertFalse(home.hasPrefix(NSHomeDirectory()))
         XCTAssertTrue(AppLauncher.folder.path.hasPrefix(home))
         XCTAssertTrue(FileReceiver.folder.path.hasPrefix(home))
+    }
+
+    /// An old token in it is this person's, and no test may come out otherwise
+    /// for it.
+    func testTheKeychainIsNotLookedInto() {
+        let anything: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                       kSecReturnAttributes as String: true,
+                                       kSecMatchLimit as String: kSecMatchLimitOne]
+        XCTAssertEqual(TokenStore.keychainLookup(anything), errSecItemNotFound)
+    }
+
+    // The next three hold the other way round on GitHub's Macs, where the real
+    // thing is tested.
+    private let isOnGitHub = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
+
+    /// Nothing plays through the speakers or the headset in use, silence
+    /// included.
+    func testSoundGoesToNoDevice() throws {
+        let renderer = AudioRenderer()
+        defer { renderer.stop() }
+        XCTAssertNil(renderer.failure)
+        let unit = try XCTUnwrap(renderer.audioUnit)
+        var output = AudioComponentDescription()
+        AudioComponentGetDescription(AudioComponentInstanceGetComponent(unit), &output)
+        XCTAssertEqual(output.componentSubType,
+                       isOnGitHub ? kAudioUnitSubType_DefaultOutput : kAudioUnitSubType_GenericOutput)
+    }
+
+    /// Files cross and streams play in the tests, and the Mac may sleep.
+    func testNothingKeepsTheMacAwake() {
+        let files = TransferHold(), stream = StayAwake()
+        files.set(true, for: "a file")
+        stream.hold()
+        defer {
+            files.set(false, for: "a file")
+            stream.release()
+        }
+        XCTAssertTrue(files.isHeld && stream.isHeld)
+        var holds: Unmanaged<CFDictionary>?
+        IOPMCopyAssertionsByProcess(&holds)
+        let all = holds?.takeRetainedValue() as? [NSNumber: Any]
+        let own = all?[NSNumber(value: ProcessInfo.processInfo.processIdentifier)]
+        XCTAssertEqual(own != nil, isOnGitHub)
+    }
+
+    /// The id macOS gives a file as it enters it in the record of what this
+    /// account has downloaded is the last thing in the file's mark.
+    func testNoFileIsEnteredInTheRecordOfDownloads() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("hi".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        FileReceiver.markDownloaded(file)
+        var mark = [UInt8](repeating: 0, count: 200)
+        let length = getxattr(file.path, "com.apple.quarantine", &mark, mark.count, 0, 0)
+        let fields = String(decoding: mark.prefix(max(length, 0)), as: UTF8.self).components(separatedBy: ";")
+        XCTAssertEqual(fields.count, 4, "\(fields)")
+        XCTAssertEqual(fields.last?.isEmpty, !isOnGitHub)
     }
 }

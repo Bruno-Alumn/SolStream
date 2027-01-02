@@ -136,15 +136,14 @@ final class TokenStoreTests: XCTestCase {
     }
 
     /// Whether this Mac has paired with anything at all, which decides the
-    /// connect window's first-run guide. Measured against what is there
-    /// before the test, rather than asserted false: a Mac that ran a keychain
-    /// build may still hold an old item, and that rightly counts.
+    /// connect window's first-run guide. An item of a keychain build counts
+    /// too, and the one this Mac may hold is not this test's.
     func testAnyTokenAtAllCounts() {
-        let before = TokenStore.hasAnyToken
+        XCTAssertFalse(TokenStore.hasAnyToken)
         TokenStore.set("00112233445566778899aabbccddeeff", for: host)
         XCTAssertTrue(TokenStore.hasAnyToken)
         TokenStore.remove(for: host)
-        XCTAssertEqual(TokenStore.hasAnyToken, before)
+        XCTAssertFalse(TokenStore.hasAnyToken)
     }
 
     func testAnOlderBuildsTokenInPreferencesCounts() {
@@ -157,8 +156,9 @@ final class TokenStoreTests: XCTestCase {
     /// asked again next time; only one that says "none" is taken at its word.
     func testOnlyANoFromTheKeychainIsRemembered() {
         var status = errSecInteractionNotAllowed
+        let lookup = TokenStore.keychainLookup
         TokenStore.keychainLookup = { _ in status }
-        defer { TokenStore.keychainLookup = { SecItemCopyMatching($0 as CFDictionary, nil) } }
+        defer { TokenStore.keychainLookup = lookup }
 
         XCTAssertFalse(TokenStore.hasToken(for: host))
         XCTAssertFalse(TokenStore.hasAnyToken)

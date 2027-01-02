@@ -17,10 +17,10 @@ The other half of stream_test.py, which plays the Mac to the real host. What
 neither shows is the two real ends together: a real PC's encoder and its
 timing, a real network, or a person's own screen.
 
-Needs `cryptography` and `av`, and a logged-in Mac. The app keeps its token in
-a folder of the test's, leaves the keychain alone, looks for no update and,
-without --clipboard, leaves the clipboard alone. It does read this account's
-SolStream settings, and it needs the host's ports to itself.
+Needs `cryptography` and `av`, and a logged-in Mac. The app keeps its token and
+its settings in folders of the test's, leaves the keychain alone, looks for no
+update, plays no sound but on GitHub's runners (see TestRun.swift) and, without
+--clipboard, leaves the clipboard alone. It needs the host's ports to itself.
 """
 
 import argparse

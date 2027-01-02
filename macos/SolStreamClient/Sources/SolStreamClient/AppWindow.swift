@@ -493,26 +493,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
             revealWhenPlaced = true
             window?.alphaValue = 0
         }
-        if let window {
-            if restorePlace(others: others) {
-                // Where it was last put.
-            } else if let previous, previous.isVisible, !previous.isMiniaturized,
-               !previous.styleMask.contains(.fullScreen) {
-                window.setFrameTopLeftPoint(NSPoint(x: previous.frame.minX, y: previous.frame.maxY))
-                // From zero the window stays put and the step is returned.
-                window.cascadeTopLeft(from: window.cascadeTopLeft(from: .zero))
-            } else {
-                // The window is built at origin (0,0), which in macOS is the
-                // BOTTOM-left of the screen. That went unnoticed while every
-                // streamed window was very nearly screen-sized — it had nowhere
-                // to sit but roughly where it belonged. Opening applications at
-                // their own size made it plain: Character Map appeared in the
-                // bottom-left corner, half of it below the edge of the display.
-                window.center()
-            }
-            noteOwnFrame()
-            watchDisplays()
-        }
+        arrange(after: previous, others: others)
         if beside, let previous, previous.isVisible {
             window?.order(.below, relativeTo: previous.windowNumber)
             return
@@ -523,6 +504,29 @@ final class AppWindow: NSObject, NSWindowDelegate {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Put the window where `show` shows it.
+    func arrange(after previous: NSWindow? = nil, others: [NSWindow] = []) {
+        guard let window else { return }
+        if restorePlace(others: others) {
+            // Where it was last put.
+        } else if let previous, previous.isVisible, !previous.isMiniaturized,
+           !previous.styleMask.contains(.fullScreen) {
+            window.setFrameTopLeftPoint(NSPoint(x: previous.frame.minX, y: previous.frame.maxY))
+            // From zero the window stays put and the step is returned.
+            window.cascadeTopLeft(from: window.cascadeTopLeft(from: .zero))
+        } else {
+            // The window is built at origin (0,0), which in macOS is the
+            // BOTTOM-left of the screen. That went unnoticed while every
+            // streamed window was very nearly screen-sized — it had nowhere
+            // to sit but roughly where it belonged. Opening applications at
+            // their own size made it plain: Character Map appeared in the
+            // bottom-left corner, half of it below the edge of the display.
+            window.center()
+        }
+        noteOwnFrame()
+        watchDisplays()
     }
 
     // MARK: - Its place on the Mac

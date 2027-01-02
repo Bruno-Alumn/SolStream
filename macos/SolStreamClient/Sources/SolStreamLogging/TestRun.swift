@@ -16,6 +16,13 @@ public enum TestRun {
         ? FileManager.default.temporaryDirectory
             .appendingPathComponent("SolStreamTests/\(UUID().uuidString)", isDirectory: true)
         : nil
+
+    /// Whether this process may use the Mac as the app does: play through its
+    /// speakers, keep it awake, enter a file in its record of downloads. Of the
+    /// test runs only those on GitHub, whose Macs are nobody's, and where the
+    /// real thing is tested.
+    public static let mayUseTheMac = !isOn
+        || ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
 }
 
 public extension UserDefaults {
