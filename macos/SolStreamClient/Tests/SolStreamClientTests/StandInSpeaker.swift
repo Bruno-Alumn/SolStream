@@ -17,7 +17,8 @@ final class StandInSpeaker {
         timer = DispatchSource.makeTimerSource(queue: renderer.retryQueue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(10))
         timer.setEventHandler { [weak renderer] in
-            if let unit = renderer?.audioUnit { Self.ask(unit) }
+            guard let renderer, let unit = renderer.audioUnit else { return }
+            withExtendedLifetime(renderer) { Self.ask(unit) }
         }
         timer.resume()
     }
@@ -49,7 +50,8 @@ final class StandInSpeaker {
 extension AudioRenderer {
     /// As when the device goes: it has asked for the last time once this returns.
     func deviceGoes() throws {
-        AudioOutputUnitStop(try XCTUnwrap(audioUnit))
-        retryQueue.sync {}
+        try retryQueue.sync {
+            _ = AudioOutputUnitStop(try XCTUnwrap(audioUnit))
+        }
     }
 }

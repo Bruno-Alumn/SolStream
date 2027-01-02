@@ -97,13 +97,18 @@ final class MutedFromTheStartTests: XCTestCase {
             }
             guard let renderer = stopped else { throw XCTSkip("it asks before it can be stopped") }
             defer { renderer.stop() }
-            let speaker = StandInSpeaker(for: renderer)
             renderer.isMuted = muted
-            let unit = try XCTUnwrap(renderer.audioUnit)
             let tap = Tap()
-            AudioUnitAddRenderNotify(unit, Tap.proc, Unmanaged.passUnretained(tap).toOpaque())
+            let unit: AudioUnit = try renderer.retryQueue.sync {
+                let unit = try XCTUnwrap(renderer.audioUnit)
+                AudioUnitAddRenderNotify(unit, Tap.proc, Unmanaged.passUnretained(tap).toOpaque())
+                return unit
+            }
+            let speaker = StandInSpeaker(for: renderer)
             for i in 0..<60 {
-                if i == 30 { AudioOutputUnitStart(unit) }
+                if i == 30 {
+                    _ = renderer.retryQueue.sync { AudioOutputUnitStart(unit) }
+                }
                 renderer.playAudio(packet)
                 usleep(10_000)
             }
