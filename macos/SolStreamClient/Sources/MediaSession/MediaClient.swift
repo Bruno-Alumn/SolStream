@@ -503,13 +503,6 @@ public final class MediaClient {
         stateLock.unlock()
     }
 
-    /// The decoder can do nothing until an IDR: it has no parameter sets, or a
-    /// failure took its reference pictures with it. Hold P-frames back from it
-    /// as for damage, and ask now.
-    ///
-    /// `requestKeyframe` used to be all it had. That set a flag for the next
-    /// feedback tick and held nothing back, so every P-frame until the IDR went
-    /// on into a decoder that could only fail on it.
     /// Whether a keyframe request is queued for the next feedback packet; for tests.
     var hasPendingKeyframeRequest: Bool {
         stateLock.lock()
@@ -517,6 +510,13 @@ public final class MediaClient {
         return needKeyframe
     }
 
+    /// The decoder can do nothing until an IDR: it has no parameter sets, or a
+    /// failure took its reference pictures with it. Hold P-frames back from it
+    /// as for damage, and ask now.
+    ///
+    /// `requestKeyframe` used to be all it had. That set a flag for the next
+    /// feedback tick and held nothing back, so every P-frame until the IDR went
+    /// on into a decoder that could only fail on it.
     public func holdUntilKeyframe() {
         stateLock.lock()
         let verdict = hold.lostReference(now: DispatchTime.now().uptimeNanoseconds)

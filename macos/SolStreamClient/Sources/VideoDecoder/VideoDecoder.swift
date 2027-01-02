@@ -149,12 +149,7 @@ public final class VideoDecoder {
         // which case the `session == nil` test further down rebuilds it from
         // this frame's parameter sets -- if this frame is an IDR, which is then
         // the repair rather than a reason to ask for another one.
-        failureLock.lock()
-        let asyncFailure = pendingAsyncFailure
-        pendingAsyncFailure = noErr
-        let decoded = decodedSinceLastLook
-        decodedSinceLastLook = false
-        failureLock.unlock()
+        let (asyncFailure, decoded) = takeAsyncState()
         if decoded {
             recovery.pictureDecoded()
         }
@@ -315,18 +310,39 @@ public final class VideoDecoder {
     /// session rebuild on the thread that owns the session, which is where
     /// invalidating a session VideoToolbox is currently standing inside of
     /// belongs anyway.
-    private func noteAsyncDecodeFailure(_ status: OSStatus) {
+    func noteAsyncDecodeFailure(_ status: OSStatus) {
         failureLock.lock()
         pendingAsyncFailure = status
         failureLock.unlock()
     }
 
     /// A picture came out of the session; `decode()` tells `recovery`, which
-    /// is guarded by `lock` and so out of the callback's reach.
-    private func noteAsyncPicture() {
+    /// is guarded by `lock` and so out of the callback's reach. Any earlier
+    /// async failure has already been overtaken by this decoded picture and
+    /// must not tear down the recovered session on the next `decode()`.
+    func noteAsyncPicture() {
         failureLock.lock()
         decodedSinceLastLook = true
+        pendingAsyncFailure = noErr
         failureLock.unlock()
+    }
+
+    /// Read and clear the pending async callback state.
+    func takeAsyncState() -> (failure: OSStatus, decoded: Bool) {
+        failureLock.lock()
+        let failure = pendingAsyncFailure
+        pendingAsyncFailure = noErr
+        let decoded = decodedSinceLastLook
+        decodedSinceLastLook = false
+        failureLock.unlock()
+        return (failure, decoded)
+    }
+
+    /// Whether a dropped session is currently waiting for an IDR; for tests.
+    var isAwaitingIdr: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return recovery.awaitingIdr
     }
 
     /// Deal with a decode failure, rebuilding the session for the errors Apple

@@ -310,6 +310,97 @@ final class VideoReassemblyTests: XCTestCase {
         XCTAssertGreaterThan(reassembler.assemblingCount, 0)
     }
 
+    /// Even a tiny fragment at offset 0 takes a 512 KiB initial buffer without
+    /// hitting the growth branch; when existing assemblies already fill
+    /// `maxBufferedBytes`, room is made before installing it.
+    func testInitialBufferAllocationRespectsMaxBufferedBytes() {
+        let reassembler = VideoReassembler()
+        let payload = Data(repeating: 4, count: 100)
+        let farEnd = (16 << 20) - payload.count
+        // Six 16 MiB assemblies fill the exact 96 MiB cap.
+        for id in UInt32(1)...6 {
+            reassembler.ingest(fragment(frameId: id, offset: farEnd, payload: payload,
+                                        start: false, end: false))
+        }
+        XCTAssertEqual(reassembler.bufferedBytes, VideoReassembler.maxBufferedBytes)
+
+        // Frame 7 needs only 100 bytes at offset 0, so it never grows past
+        // its initial 512 KiB buffer.
+        reassembler.ingest(fragment(frameId: 7, offset: 0, payload: payload,
+                                    start: true, end: false))
+        XCTAssertLessThanOrEqual(reassembler.bufferedBytes, VideoReassembler.maxBufferedBytes)
+    }
+
+    /// A recycled 16 MiB `spare` buffer taken by a small new frame is also
+    /// budgeted against `maxBufferedBytes`.
+    func testRecycledSixteenMegabyteSpareRespectsMaxBufferedBytes() {
+        var now: UInt64 = 1_000_000_000
+        let reassembler = VideoReassembler()
+        reassembler.clock = { now }
+        let payload = Data(repeating: 4, count: 100)
+
+        // Frame 1 at t=0 allocates 16 MiB (16 MiB total).
+        reassembler.ingest(fragment(frameId: 1, offset: (16 << 20) - payload.count, payload: payload,
+                                    start: false, end: false))
+        // At t=10 ms: four 16 MiB + 8 + 4 + 2 + 1 + 0.5 MiB = 79.5 MiB (95.5 MiB total).
+        now += 10_000_000
+        for id in UInt32(2)...5 {
+            reassembler.ingest(fragment(frameId: id, offset: (16 << 20) - payload.count, payload: payload,
+                                        start: false, end: false))
+        }
+        reassembler.ingest(fragment(frameId: 6, offset: (8 << 20) - payload.count, payload: payload,
+                                    start: false, end: false))
+        reassembler.ingest(fragment(frameId: 7, offset: (4 << 20) - payload.count, payload: payload,
+                                    start: false, end: false))
+        reassembler.ingest(fragment(frameId: 8, offset: (2 << 20) - payload.count, payload: payload,
+                                    start: false, end: false))
+        reassembler.ingest(fragment(frameId: 9, offset: (1 << 20) - payload.count, payload: payload,
+                                    start: false, end: false))
+        reassembler.ingest(fragment(frameId: 10, offset: 0, payload: payload,
+                                    start: true, end: false))
+
+        // At t=30 ms, only frame 1 times out (> 25 ms), recycling its 16 MiB
+        // buffer into `spare` while 79.5 MiB remain buffered.
+        now += 20_000_000
+        reassembler.tick()
+        XCTAssertEqual(reassembler.bufferedBytes, (79 << 20) + (512 << 10))
+
+        // Grow existing frame 10 from 512 KiB to 4 MiB without touching `spare`
+        // (total 83 MiB buffered, 16 MiB still sitting in `spare`).
+        reassembler.ingest(fragment(frameId: 10, offset: (4 << 20) - payload.count, payload: payload,
+                                    start: false, end: false))
+        XCTAssertEqual(reassembler.bufferedBytes, 83 << 20)
+
+        // Frame 11 takes the 16 MiB `spare`; without budgeting `takeBuffer()`,
+        // bufferedBytes would jump to 99 MiB.
+        reassembler.ingest(fragment(frameId: 11, offset: 0, payload: payload,
+                                    start: true, end: false))
+        XCTAssertLessThanOrEqual(reassembler.bufferedBytes, VideoReassembler.maxBufferedBytes)
+    }
+
+    /// With `repairs` enabled, filling an empty gap placeholder stays within
+    /// `maxBufferedBytes` even if making room triggers `startOver()` and
+    /// retires the placeholder itself.
+    func testPlaceholderAssemblyInRepairsModeRespectsMaxBufferedBytes() {
+        let reassembler = VideoReassembler(repairs: true)
+        let payload = Data(repeating: 4, count: 100)
+        let farEnd = (1 << 24) - 200
+
+        // Complete an IDR so `nextDue = 2` and missing frame 2 becomes an empty
+        // placeholder when frame 3 arrives.
+        reassembler.ingest(fragment(frameId: 1, offset: 0, payload: payload,
+                                    start: true, end: true, idr: true), counter: 1)
+        for id in UInt32(3)...8 {
+            reassembler.ingest(fragment(frameId: id, offset: farEnd, payload: payload,
+                                        start: false, end: false), counter: UInt64(id))
+            XCTAssertLessThanOrEqual(reassembler.bufferedBytes, VideoReassembler.maxBufferedBytes)
+        }
+        // Frame 2 arrives as a tiny fragment while the budget is already full.
+        reassembler.ingest(fragment(frameId: 2, offset: 0, payload: payload,
+                                    start: true, end: false), counter: 9)
+        XCTAssertLessThanOrEqual(reassembler.bufferedBytes, VideoReassembler.maxBufferedBytes)
+    }
+
     func testAPictureLostWholeIsReportedDamaged() {
         let reassembler = VideoReassembler()
         var damaged: [UInt32] = []

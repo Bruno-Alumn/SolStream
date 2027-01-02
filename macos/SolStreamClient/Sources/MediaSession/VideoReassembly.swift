@@ -297,7 +297,13 @@ public final class VideoReassembler {
         // A keyframe on its way: from here on pictures are worth repairing.
         if repairs, nextDue == nil, flags & SMT.flagIdr != 0 { nextDue = frameId }
         if building[frameId]?.bytes.isEmpty == true {
-            building[frameId]?.bytes = takeBuffer()
+            let buffer = takeBuffer()
+            makeRoom(forOneMore: false, bytes: buffer.count, besides: frameId)
+            if building[frameId] != nil {
+                building[frameId]?.bytes = buffer
+            } else {
+                recycle(buffer)
+            }
         }
         if let have = building[frameId]?.bytes.count, end > have {
             // Grow rather than give up. The starting 512 KB is twelve times a

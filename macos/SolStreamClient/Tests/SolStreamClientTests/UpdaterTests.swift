@@ -1143,6 +1143,123 @@ final class UpdaterTests: XCTestCase {
             .filter { $0.hasPrefix(UpdateInstaller.replacedPrefix) }.count, 1)
     }
 
+    /// Quitting while an install is already swapping the bundle waits for that
+    /// swap to finish, records the replaced copy for the next launch to tidy
+    /// up, and does not relaunch an app the person just quit.
+    @MainActor
+    func testQuittingMidInstallWaitsForTheSwapWithoutRelaunching() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+        XCTAssertEqual(updater.state, .ready("1.1.0"))
+
+        let started = DispatchSemaphore(value: 0)
+        let proceed = DispatchSemaphore(value: 0)
+        updater.installBundle = { zip, sha256, version, target in
+            started.signal()
+            proceed.wait()
+            return try UpdateInstaller.install(zip: zip, sha256: sha256, version: version, replacing: target)
+        }
+
+        // makeUpdater's relaunch and terminate fail the test if called.
+        updater.installAndRelaunch()
+        XCTAssertEqual(updater.state, .installing("1.1.0"))
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+
+        // Unblock the swap shortly after installBeforeQuit begins waiting.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {
+            proceed.signal()
+        }
+        var letGo = 0
+        updater.installBeforeQuit { letGo += 1 }
+        XCTAssertEqual(letGo, 1, "the PC is let go before waiting for the swap")
+        XCTAssertEqual(try installedVersion(target), "1.1.0")
+        XCTAssertEqual(updater.state, .installed("1.1.0"))
+        XCTAssertNil(updater.downloaded)
+
+        // Let the background Task continuation resume on @MainActor; it must
+        // neither relaunch nor overwrite the installed state.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(updater.state, .installed("1.1.0"))
+
+        let folder = target.deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { $0.hasPrefix(UpdateInstaller.replacedPrefix) }.count, 1)
+        let next = makeUpdater(version: "1.1.0", target: target, key: release.publicKey)
+        next.cleanUpAfterUpdate()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["SolStream.app"])
+    }
+
+    /// If a mid-install quit times out waiting, it returns promptly without
+    /// hanging logout, and once the worker finishes it still records the
+    /// replaced bundle for the next launch without relaunching.
+    @MainActor
+    func testQuittingMidInstallTimesOutCleanlyAndStillRecordsReplacedBundle() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+
+        let started = DispatchSemaphore(value: 0)
+        let proceed = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        updater.installBundle = { zip, sha256, version, target in
+            started.signal()
+            proceed.wait()
+            defer { finished.signal() }
+            return try UpdateInstaller.install(zip: zip, sha256: sha256, version: version, replacing: target)
+        }
+
+        updater.installAndRelaunch()
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+
+        let began = Date()
+        updater.installBeforeQuit(wait: 0.05)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 1.0)
+
+        proceed.signal()
+        XCTAssertEqual(finished.wait(timeout: .now() + 10), .success)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(try installedVersion(target), "1.1.0")
+
+        let folder = target.deletingLastPathComponent()
+        let next = makeUpdater(version: "1.1.0", target: target, key: release.publicKey)
+        next.cleanUpAfterUpdate()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["SolStream.app"])
+    }
+
+    /// A mid-install failure observed while quitting leaves the old copy
+    /// intact and reports the failure without relaunching.
+    @MainActor
+    func testQuittingMidInstallThatFailsLeavesTheOldCopy() async throws {
+        let target = try makeInstalledApp(version: "1.0.0")
+        let release = try publish(version: "1.1.0")
+        let updater = makeUpdater(version: "1.0.0", target: target, key: release.publicKey)
+        await updater.check()
+        let zip = try XCTUnwrap(updater.downloaded?.zip)
+        try Data("not the update".utf8).write(to: zip)
+
+        let started = DispatchSemaphore(value: 0)
+        let proceed = DispatchSemaphore(value: 0)
+        updater.installBundle = { zip, sha256, version, target in
+            started.signal()
+            proceed.wait()
+            return try UpdateInstaller.install(zip: zip, sha256: sha256, version: version, replacing: target)
+        }
+
+        updater.installAndRelaunch()
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {
+            proceed.signal()
+        }
+        updater.installBeforeQuit()
+        XCTAssertEqual(try installedVersion(target), "1.0.0")
+        XCTAssertEqual(updater.state, .failed("The download was damaged. Check again."))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(updater.state, .failed("The download was damaged. Check again."))
+    }
+
     /// A quit that fails to install says so and leaves the app as it was.
     @MainActor
     func testAnInstallThatFailsAtQuitLeavesTheOldCopy() async throws {

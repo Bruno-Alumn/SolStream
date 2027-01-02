@@ -160,6 +160,51 @@ final class Updater {
     var relaunch: (URL) throws -> Void = UpdateInstaller.relaunch
     var terminate: @MainActor () -> Void = { NSApp.terminate(nil) }
     var showInFinder: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+    var installBundle: @Sendable (URL, String, String, URL) throws -> URL = { zip, sha256, version, target in
+        try UpdateInstaller.install(zip: zip, sha256: sha256, version: version, replacing: target)
+    }
+
+    /// One bundle swap in flight on a background thread: `install` awaits it
+    /// and `installBeforeQuit` can wait on it so quitting mid-swap does not
+    /// leave the app bundle half-replaced or the old copy unrecorded.
+    private final class ActiveInstall: @unchecked Sendable {
+        let version: String
+        let zip: URL
+        let target: URL
+        let done = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var result: Result<URL, Error>?
+        private let defaults: UserDefaults
+
+        init(version: String, zip: URL, target: URL, defaults: UserDefaults) {
+            self.version = version
+            self.zip = zip
+            self.target = target
+            self.defaults = defaults
+        }
+
+        var outcome: Result<URL, Error>? {
+            lock.lock()
+            defer { lock.unlock() }
+            return result
+        }
+
+        /// Recorded here, at once, on the installer's own thread: the copy
+        /// that starts next deletes what this names, and a quit wait may have
+        /// given up by the time the install is done.
+        func finish(_ result: Result<URL, Error>, recordingUnder key: String) {
+            if case .success(let replaced) = result { defaults.set(replaced.path, forKey: key) }
+            lock.lock()
+            self.result = result
+            lock.unlock()
+            done.signal()
+        }
+    }
+
+    /// The background bundle swap currently running, cleared once it returns
+    /// to the main actor (before `restart` terminates the app) or once
+    /// `installBeforeQuit` takes ownership of waiting for it.
+    private var activeInstall: ActiveInstall?
 
     private let defaults: UserDefaults
     private let transport: UpdateTransport
@@ -693,17 +738,26 @@ final class Updater {
             return
         }
         state = .installing(version)
+        let active = ActiveInstall(version: version, zip: zip, target: target, defaults: defaults)
+        activeInstall = active
+        let runInstall = installBundle
+        let replacedKey = Key.replacedBundle
+        // Start off the main actor immediately (not inside a main-actor Task):
+        // if the app quits right away, `installBeforeQuit` blocks the main
+        // thread waiting on `active.done`, so a detached task spawned after a
+        // main-actor hop would never begin.
+        let job = Task.detached(priority: .userInitiated) {
+            let outcome = Result { try runInstall(zip, sha256, version, target) }
+            active.finish(outcome, recordingUnder: replacedKey)
+            return outcome
+        }
         Task {
             // ditto and codesign take a second or two; not on the main thread.
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try UpdateInstaller.install(zip: zip, sha256: sha256, version: version,
-                                                     replacing: target) }
-            }.value
+            let result = await job.value
+            if activeInstall === active { activeInstall = nil }
+            guard !quitting else { return }
             switch result {
-            case .success(let replaced):
-                // Deleted by the copy that starts next, once it has started:
-                // until then this one is the way back.
-                defaults.set(replaced.path, forKey: Key.replacedBundle)
+            case .success:
                 removeIfOurs(zip)
                 downloaded = nil
                 Log.info("[update] installed \(version) at \(target.path)")
@@ -747,15 +801,33 @@ final class Updater {
     /// relaunch: the person quit. The copy that starts next is the new one,
     /// and tidies up as after any update.
     ///
-    /// Only for a promise still waiting. An install already under way is the
-    /// updater's own, and its relaunch is what is quitting the app: that
-    /// quit must pass straight through here, or the shell waiting to start
-    /// the new copy would give up on it.
+    /// If a background install is already in flight and the person quits
+    /// before it finishes, the quit waits for that swap to finish too, rather
+    /// than exiting mid-replacement. Once the swap finishes and the updater
+    /// calls `restart`, `activeInstall` is cleared and `isRelaunching` is set,
+    /// so the updater's own quit passes straight through here.
     /// - Parameter beforeInstalling: run once it is known an install
     ///   follows, before the wait.
     func installBeforeQuit(wait: TimeInterval = Updater.quitInstallWait,
                            beforeInstalling: () -> Void = {}) {
+        let wasQuitting = quitting
         quitting = true
+        guard !wasQuitting, !isRelaunching else { return }
+
+        if let active = activeInstall {
+            activeInstall = nil
+            Log.info("[update] quitting while \(active.version) is installing; waiting for it to finish")
+            beforeInstalling()
+            // Bounded: logging out and shutting down come through here too.
+            guard active.done.wait(timeout: .now() + wait) == .success, let result = active.outcome else {
+                Log.error("[update] \(active.version) was still installing after \(Int(wait)) s; quitting without it")
+                Log.flush()
+                return
+            }
+            finishQuitInstall(result, version: active.version, zip: active.zip, target: active.target)
+            return
+        }
+
         guard case .waitingForStream(let version) = state,
               let downloaded, downloaded.version == version, let target = installTarget,
               FileManager.default.fileExists(atPath: downloaded.zip.path) else { return }
@@ -767,44 +839,24 @@ final class Updater {
         // waits on ditto and codesign by turning the run loop, and on this
         // thread that would deliver the stream's and the connection's last
         // reports into an app that is half gone.
-        final class Outcome: @unchecked Sendable {
-            private let lock = NSLock()
-            private var result: Result<URL, Error>?
-            private let defaults: UserDefaults
-            init(defaults: UserDefaults) { self.defaults = defaults }
-
-            var value: Result<URL, Error>? {
-                lock.lock()
-                defer { lock.unlock() }
-                return result
-            }
-
-            /// Recorded here, at once, on the installer's own thread: the
-            /// copy that starts next deletes what this names, and the wait
-            /// may have given up by the time the install is done.
-            func finish(_ result: Result<URL, Error>, recordingUnder key: String) {
-                if case .success(let replaced) = result { defaults.set(replaced.path, forKey: key) }
-                lock.lock()
-                self.result = result
-                lock.unlock()
-            }
-        }
-        let outcome = Outcome(defaults: defaults)
-        let done = DispatchSemaphore(value: 0)
         let zip = downloaded.zip, sha256 = downloaded.sha256
+        let active = ActiveInstall(version: version, zip: zip, target: target, defaults: defaults)
+        let runInstall = installBundle
         let replacedKey = Key.replacedBundle
         DispatchQueue.global(qos: .userInitiated).async {
-            outcome.finish(Result { try UpdateInstaller.install(zip: zip, sha256: sha256, version: version,
-                                                                replacing: target) },
-                           recordingUnder: replacedKey)
-            done.signal()
+            let outcome = Result { try runInstall(zip, sha256, version, target) }
+            active.finish(outcome, recordingUnder: replacedKey)
         }
         // Bounded: logging out and shutting down come through here too.
-        guard done.wait(timeout: .now() + wait) == .success, let result = outcome.value else {
+        guard active.done.wait(timeout: .now() + wait) == .success, let result = active.outcome else {
             Log.error("[update] \(version) was still installing after \(Int(wait)) s; quitting without it")
             Log.flush()
             return
         }
+        finishQuitInstall(result, version: version, zip: zip, target: target)
+    }
+
+    private func finishQuitInstall(_ result: Result<URL, Error>, version: String, zip: URL, target: URL) {
         switch result {
         case .success:
             removeIfOurs(zip)

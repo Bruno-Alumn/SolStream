@@ -170,4 +170,69 @@ final class RecentsAgainstDiscoveryTests: XCTestCase {
                                            characters: 200, bytes: 600))
         XCTAssertNil(HostBrowser.cleanText(" \u{200B} ", characters: 200, bytes: 600))
     }
+
+    /// Launching offline and later joining a network where Local Network
+    /// permission is denied must transition from offline to denied (and back
+    /// again, or to working) without getting stuck behind a single latch.
+    func testAskStateTransitionsBetweenOfflineDeniedAndWorking() {
+        struct Report: Equatable {
+            let canAsk: Bool
+            let denied: Bool
+        }
+        let browser = HostBrowser()
+        var reports: [Report] = []
+        browser.onCanAsk = { [unowned browser] canAsk in
+            reports.append(Report(canAsk: canAsk, denied: browser.askingDenied))
+        }
+
+        func flushMain() {
+            let done = expectation(description: "main queue drained")
+            DispatchQueue.main.async { done.fulfill() }
+            wait(for: [done], timeout: 2)
+        }
+
+        // Start offline: cannot ask, not denied. Repeated offline ticks do not
+        // spam callbacks.
+        browser.recordAskResult(sent: false, hasNetworks: false, errno: ENETUNREACH)
+        browser.recordAskResult(sent: false, hasNetworks: false, errno: ENETUNREACH)
+        flushMain()
+        XCTAssertEqual(reports, [Report(canAsk: false, denied: false)])
+        XCTAssertFalse(browser.askingDenied)
+
+        // Join a network while Local Network access is denied: must notify
+        // again with askingDenied = true.
+        browser.recordAskResult(sent: false, hasNetworks: true, errno: EHOSTUNREACH)
+        browser.recordAskResult(sent: false, hasNetworks: true, errno: EHOSTUNREACH)
+        flushMain()
+        XCTAssertEqual(reports, [
+            Report(canAsk: false, denied: false),
+            Report(canAsk: false, denied: true),
+        ])
+        XCTAssertTrue(browser.askingDenied)
+
+        // Drop offline again: askingDenied clears while still unable to ask.
+        browser.recordAskResult(sent: false, hasNetworks: false, errno: ENETUNREACH)
+        flushMain()
+        XCTAssertEqual(reports, [
+            Report(canAsk: false, denied: false),
+            Report(canAsk: false, denied: true),
+            Report(canAsk: false, denied: false),
+        ])
+        XCTAssertFalse(browser.askingDenied)
+
+        // Denied again, then permission granted: askingDenied clears and
+        // onCanAsk(true) fires once.
+        browser.recordAskResult(sent: false, hasNetworks: true, errno: EHOSTUNREACH)
+        browser.recordAskResult(sent: true, hasNetworks: true)
+        browser.recordAskResult(sent: true, hasNetworks: true)
+        flushMain()
+        XCTAssertEqual(reports, [
+            Report(canAsk: false, denied: false),
+            Report(canAsk: false, denied: true),
+            Report(canAsk: false, denied: false),
+            Report(canAsk: false, denied: true),
+            Report(canAsk: true, denied: false),
+        ])
+        XCTAssertFalse(browser.askingDenied)
+    }
 }

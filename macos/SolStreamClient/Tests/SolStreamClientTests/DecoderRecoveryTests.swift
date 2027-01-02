@@ -162,4 +162,40 @@ final class DecoderRecoveryTests: XCTestCase {
         recovery.pictureDecoded()
         XCTAssertEqual(recovery.frameLost(0.5), 0)
     }
+
+    /// An async failure overtaken by a subsequent decoded picture before the
+    /// next `decode()` must not tear down the recovered session.
+    func testAnAsyncPictureClearsAnEarlierAsyncFailure() {
+        let decoder = VideoDecoder(codec: .h264) { _ in }
+        decoder.noteAsyncDecodeFailure(kVTVideoDecoderBadDataErr)
+        decoder.noteAsyncPicture()
+        let outcome = decoder.takeAsyncState()
+        XCTAssertEqual(outcome.failure, noErr)
+        XCTAssertTrue(outcome.decoded)
+
+        // End-to-end through `decode()` with a non-IDR slice: the recovered
+        // session is not dropped into `awaitingIdr`.
+        let pSlice = Data([0x00, 0x00, 0x00, 0x01, 0x41, 0x9A])
+        decoder.noteAsyncDecodeFailure(kVTVideoDecoderBadDataErr)
+        decoder.noteAsyncPicture()
+        decoder.decode(pSlice, isIDR: false)
+        XCTAssertFalse(decoder.isAwaitingIdr)
+    }
+
+    /// Conversely, a decoded picture followed by an async failure still
+    /// reports the failure and drops the session.
+    func testAnAsyncFailureAfterAPictureStillDropsTheSession() {
+        let decoder = VideoDecoder(codec: .h264) { _ in }
+        decoder.noteAsyncPicture()
+        decoder.noteAsyncDecodeFailure(kVTVideoDecoderMalfunctionErr)
+        let outcome = decoder.takeAsyncState()
+        XCTAssertEqual(outcome.failure, kVTVideoDecoderMalfunctionErr)
+        XCTAssertTrue(outcome.decoded)
+
+        let pSlice = Data([0x00, 0x00, 0x00, 0x01, 0x41, 0x9A])
+        decoder.noteAsyncPicture()
+        decoder.noteAsyncDecodeFailure(kVTVideoDecoderBadDataErr)
+        decoder.decode(pSlice, isIDR: false)
+        XCTAssertTrue(decoder.isAwaitingIdr)
+    }
 }

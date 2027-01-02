@@ -70,7 +70,15 @@ public final class HostBrowser {
     /// on a network and was kept from asking it -- Local Network access off
     /// -- rather than on none. On the main queue.
     public private(set) var askingDenied = false
-    private var toldCannotAsk = false
+
+    enum AskState: Equatable {
+        case canAsk
+        case offline
+        case denied
+    }
+
+    /// Guarded by `lock`.
+    private var askState: AskState = .canAsk
 
     public var isRunning: Bool {
         lock.lock()
@@ -84,9 +92,8 @@ public final class HostBrowser {
 
     public func start() {
         lock.lock()
-        toldCannotAsk = false
+        guard !running else { lock.unlock(); return }
         lock.unlock()
-        guard !isRunning else { return }
         let descriptor = socket(AF_INET, SOCK_DGRAM, 0)
         guard descriptor >= 0 else {
             Log.error("[browse] no UDP socket: \(String(cString: strerror(errno)))")
@@ -106,12 +113,26 @@ public final class HostBrowser {
 
         let done = DispatchSemaphore(value: 0)
         lock.lock()
+        guard !running else {
+            lock.unlock()
+            close(descriptor)
+            return
+        }
         generation += 1
         let run = generation
         running = true
         fd = descriptor
         finished = done
+        askState = .canAsk
         lock.unlock()
+        if Thread.isMainThread {
+            askingDenied = false
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isCurrent(run) else { return }
+                self.askingDenied = false
+            }
+        }
 
         // The descriptor and generation are handed over by value, so a thread
         // slow to retire never reads a socket belonging to a later run.
@@ -186,8 +207,7 @@ public final class HostBrowser {
         // reading from one, and it would put a discovery datagram into whatever
         // socket got the number next.
         lock.lock()
-        defer { lock.unlock() }
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { lock.unlock(); return }
         let payload = Data(Self.question.utf8)
         // Every network this Mac is on, not only the one 255.255.255.255
         // leaves by: a Mac on Ethernet and Wi-Fi at once, or with a VPN
@@ -210,18 +230,46 @@ public final class HostBrowser {
             }
             if result >= 0 { sent = true } else { lastError = errno }
         }
-        if sent, toldCannotAsk {
-            toldCannotAsk = false
+        let next = transitionAskState(sent: sent, hasNetworks: !networks.isEmpty)
+        let run = generation
+        lock.unlock()
+        if let next { deliverAskState(next, errno: lastError, run: run) }
+    }
+
+    /// Record one discovery ask result and notify on the main queue when the
+    /// state changes; used by tests without opening a UDP socket.
+    func recordAskResult(sent: Bool, hasNetworks: Bool, errno: Int32 = 0) {
+        lock.lock()
+        let run = running ? generation : nil
+        let next = transitionAskState(sent: sent, hasNetworks: hasNetworks)
+        lock.unlock()
+        if let next { deliverAskState(next, errno: errno, run: run) }
+    }
+
+    /// Call with `lock` held.
+    private func transitionAskState(sent: Bool, hasNetworks: Bool) -> AskState? {
+        // On a network and still unable to send: macOS keeping SolStream off
+        // it. On none: simply offline, which no setting fixes.
+        let next: AskState = sent ? .canAsk : (hasNetworks ? .denied : .offline)
+        guard next != askState else { return nil }
+        askState = next
+        return next
+    }
+
+    private func deliverAskState(_ next: AskState, errno: Int32, run: Int?) {
+        switch next {
+        case .canAsk:
             Log.info("[browse] asking the local network again")
-            DispatchQueue.main.async { [weak self] in self?.onCanAsk?(true) }
-        } else if !sent, !toldCannotAsk {
-            toldCannotAsk = true
-            // On a network and still unable to send: macOS keeping SolStream
-            // off it. On none: simply offline, which no setting fixes.
-            let denied = !networks.isEmpty
-            DispatchQueue.main.async { [weak self] in self?.askingDenied = denied }
-            Log.error("[browse] could not ask the local network for PCs (errno \(lastError))")
-            DispatchQueue.main.async { [weak self] in self?.onCanAsk?(false) }
+        case .denied:
+            Log.error("[browse] could not ask the local network for PCs (errno \(errno))")
+        case .offline:
+            Log.error("[browse] could not ask for PCs: no network up (errno \(errno))")
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let run, !self.isCurrent(run) { return }
+            self.askingDenied = (next == .denied)
+            self.onCanAsk?(next == .canAsk)
         }
     }
 
