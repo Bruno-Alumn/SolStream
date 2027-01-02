@@ -112,6 +112,18 @@ final class QualityPill: DS.Box {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, bounds.contains(convert(point, from: superview)) else { return nil }
+        return self
+    }
+
+    /// Mute only applies while the PC is actually asked to send sound.
+    private var showsMuted: Bool {
+        StreamSettings.shared.isMuted && !Self.sendsNoSound
+    }
+
     private func refresh(fromSettings: Bool = false) {
         label.stringValue = stats.fps > 0 ? "\(stats.fps)" : "—"
         showAccessibilityValue()
@@ -121,7 +133,7 @@ final class QualityPill: DS.Box {
         // an blue dot there cried wolf on every dialog. A stream that really
         // is in trouble says so in the status card, in words.
         dot.state = stats.fps > 0 ? .live : .idle
-        let muted = StreamSettings.shared.isMuted
+        let muted = showsMuted
         dot.isHidden = muted
         muteMark.isHidden = !muted
         let tip = Self.toolTip(muted: muted)
@@ -153,7 +165,7 @@ final class QualityPill: DS.Box {
         let rate = stats.fps > 0 ? "\(stats.fps) frames per second" : "no frames"
         // Mute is remembered across launches, so a silent stream may be one
         // muted days ago; said here, it is heard without opening the popover.
-        setAccessibilityValue(StreamSettings.shared.isMuted ? rate + ", sound muted" : rate)
+        setAccessibilityValue(showsMuted ? rate + ", sound muted" : rate)
     }
 
     override func mouseDown(with event: NSEvent) {

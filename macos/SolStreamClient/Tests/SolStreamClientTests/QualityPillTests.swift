@@ -580,4 +580,52 @@ final class QualityPillTests: XCTestCase {
         XCTAssertEqual(slider.doubleValue, 73.5, accuracy: 0.001)
     }
 
+    /// Clicking the titlebar pill over its label or dot hits the pill itself
+    /// and never starts a titlebar window drag.
+    func testPillDoesNotDragTitlebarAndHitTestsItself() {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 40))
+        let pill = QualityPill()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(pill)
+        NSLayoutConstraint.activate([
+            pill.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            pill.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+        container.layoutSubtreeIfNeeded()
+        XCTAssertFalse(pill.mouseDownCanMoveWindow)
+        for child in pill.subviews {
+            let center = child.convert(NSPoint(x: child.bounds.midX, y: child.bounds.midY), to: container)
+            XCTAssertTrue(container.hitTest(center) === pill,
+                          "hitTest over \(type(of: child)) must return QualityPill itself")
+        }
+    }
+
+    /// When PC sound streaming is turned off in Settings or via `--no-audio`,
+    /// a persisted `isMuted == true` must not show an un-clearable mute badge,
+    /// tooltip, or VoiceOver suffix on the titlebar pill.
+    func testMuteBadgeTooltipAndVoiceOverHideWhenPCsSoundIsOff() {
+        let pill = QualityPill()
+        pill.stats.fps = 60
+        StreamSettings.shared.isMuted = true
+        XCTAssertTrue(pill.isShowingMute)
+        XCTAssertEqual(pill.toolTip, QualityPill.toolTip(muted: true))
+        XCTAssertTrue((pill.accessibilityValue() as? String ?? "").contains("sound muted"))
+
+        StreamSettings.shared.streamsAudio = false
+        XCTAssertFalse(pill.isShowingMute)
+        XCTAssertEqual(pill.toolTip, QualityPill.toolTip(muted: false))
+        XCTAssertFalse((pill.accessibilityValue() as? String ?? "").contains("muted"))
+
+        StreamSettings.shared.streamsAudio = true
+        XCTAssertTrue(pill.isShowingMute)
+        XCTAssertEqual(pill.toolTip, QualityPill.toolTip(muted: true))
+        XCTAssertTrue((pill.accessibilityValue() as? String ?? "").contains("sound muted"))
+
+        QualityPill.commandLineOverrides = [.audio]
+        pill.stats.fps = 60
+        XCTAssertFalse(pill.isShowingMute)
+        XCTAssertEqual(pill.toolTip, QualityPill.toolTip(muted: false))
+        XCTAssertFalse((pill.accessibilityValue() as? String ?? "").contains("muted"))
+    }
+
 }

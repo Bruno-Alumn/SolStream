@@ -1114,7 +1114,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
         // Over the picture rather than in the title bar: it is about the
         // pointer, which has just vanished from exactly there.
-        view.addSubview(captureHint)
+        view.addOverlayNote(captureHint)
         NSLayoutConstraint.activate([
             captureHint.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             captureHint.topAnchor.constraint(equalTo: view.topAnchor, constant: DS.Space.x4),
@@ -2653,8 +2653,13 @@ final class AppWindow: NSObject, NSWindowDelegate {
     /// - Returns: what keeps `above` clear of a `foot` that runs to several
     ///   lines, to be active only while `foot` is up.
     static func layOutNotes(foot: NSView, above: NSView, in view: NSView) -> NSLayoutConstraint {
-        view.addSubview(foot)
-        view.addSubview(above)
+        if let metal = view as? MetalView {
+            metal.addOverlayNote(foot)
+            metal.addOverlayNote(above)
+        } else {
+            view.addSubview(foot)
+            view.addSubview(above)
+        }
         // A line above the foot, unless `foot` needs more: weaker than a
         // label's hold on its own height. As strong, it won, and squeezed
         // every note at the foot of a narrow window to the one line, with what
@@ -2914,6 +2919,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         closeOwned()
         hideStatusWhenPlaced = false
         endWayOut()
+        metalView?.dropComposition()
         metalView?.setError(title, detail: detail)
         // Said whichever window is in front: a stream that has ended is not
         // news to put off. Once, though every window is given the card.

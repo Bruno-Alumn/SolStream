@@ -125,10 +125,11 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // title is the content's own heading rather than small grey text in a
         // strip. The window still carries its title and subtitle for the Window
         // menu and VoiceOver; it just does not draw them.
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 600),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable,
-                                      .fullSizeContentView],
-                          backing: .buffered, defer: false)
+        let pickerWindow = PickerWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 600),
+                                        styleMask: [.titled, .closable, .miniaturizable, .resizable,
+                                                    .fullSizeContentView],
+                                        backing: .buffered, defer: false)
+        window = pickerWindow
         window.title = host
         window.subtitle = Self.wording(adding: adding).heading
         window.titleVisibility = .hidden
@@ -138,6 +139,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         window.minSize = NSSize(width: 440, height: 440)
 
         super.init()
+        pickerWindow.onEscape = { [weak self] isRepeat in self?.handleEscape(isRepeat: isRepeat) }
         build(host: host)
         window.delegate = self
     }
@@ -187,7 +189,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         // highlight, and Return opens it.
         tableView.action = #selector(rowClicked)
         tableView.onReturn = { [weak self] in self?.openTapped() }
-        tableView.onEscape = { [weak self] isRepeat in self?.backOnEscape(isRepeat: isRepeat) }
+        tableView.onEscape = { [weak self] isRepeat in self?.handleEscape(isRepeat: isRepeat) }
         tableView.onQuit = { [weak self] force in self?.quitSelected(force: force) }
         // Typing with the list focused goes on searching, as it would if the
         // focus had never left the field.
@@ -1062,6 +1064,22 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         onCancel()
     }
 
+    /// Escape clears a non-empty search first (returning focus to the search
+    /// field) regardless of whether focus is in the search field, the list, or
+    /// a button; a fresh Escape on an empty search goes back.
+    private func handleEscape(isRepeat: Bool) {
+        if searchField.stringValue.isEmpty {
+            backOnEscape(isRepeat: isRepeat)
+        } else {
+            searchField.stringValue = ""
+            applyFilter()
+            saySearchResult()
+            if window.firstResponder !== searchField.currentEditor() {
+                window.makeFirstResponder(searchField)
+            }
+        }
+    }
+
     /// Escape that would go back: a fresh press does, the key repeating does
     /// not.
     ///
@@ -1076,7 +1094,7 @@ final class AppPicker: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     /// Whether the key being handled is the keyboard repeating a held key.
     /// Asked of a key event only: anything else raises.
-    private static var keyIsRepeating: Bool {
+    fileprivate static var keyIsRepeating: Bool {
         guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
         return event.isARepeat
     }
@@ -1540,13 +1558,7 @@ extension AppPicker: NSTextFieldDelegate {
             moveSelection(by: -1)
             return true
         case #selector(NSResponder.cancelOperation(_:)):
-            if searchField.stringValue.isEmpty {
-                backOnEscape(isRepeat: Self.keyIsRepeating)
-            } else {
-                searchField.stringValue = ""
-                applyFilter()
-                saySearchResult()
-            }
+            handleEscape(isRepeat: Self.keyIsRepeating)
             return true
         default:
             return false
@@ -1633,6 +1645,38 @@ final class QuitButton: NSButton {
             NSBezierPath(ovalIn: bounds).fill()
         }
         super.draw(dirtyRect)
+    }
+}
+
+/// Escape from focused buttons clears an active search or goes back, and bare
+/// ⌘W closes the picker (since Window › Close is bound to ⌃⌘W for streams).
+private final class PickerWindow: NSWindow {
+    var onEscape: ((_ isRepeat: Bool) -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        guard attachedSheet == nil else { return }
+        onEscape?(AppPicker.keyIsRepeating)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard attachedSheet == nil else { return super.performKeyEquivalent(with: event) }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers == .command, Self.isW(event) {
+            performClose(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// W on any layout: the letter where the layout types Latin ones, and
+    /// otherwise the key W sits on in a US layout (kVK_ANSI_W), as menu
+    /// shortcuts are matched on a Cyrillic or Greek layout.
+    private static func isW(_ event: NSEvent) -> Bool {
+        guard let key = event.charactersIgnoringModifiers?.lowercased(), !key.isEmpty else {
+            return false
+        }
+        if key.unicodeScalars.allSatisfy(\.isASCII) { return key == "w" }
+        return event.keyCode == 13
     }
 }
 

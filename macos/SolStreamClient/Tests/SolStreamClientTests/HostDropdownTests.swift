@@ -332,4 +332,99 @@ final class HostDropdownTests: XCTestCase {
         XCTAssertFalse(dropdown.performKeyEquivalent(with: key("k", .command, in: window)))
         XCTAssertNil(dropdown.listWindow)
     }
+
+    /// Resigning key (e.g. ⌘, for Settings), deactivating the app, or closing
+    /// the ConnectWindow must dismiss an open dropdown so no orphan panel
+    /// floats above other windows.
+    func testOpenListDismissesOnResignKeyResignActiveAndConnectWindowClose() throws {
+        let (dropdown, _) = makeDropdown()
+        dropdown.openForTesting()
+        let firstPanel = try XCTUnwrap(dropdown.listWindow)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: firstPanel)
+        XCTAssertNil(dropdown.listWindow)
+
+        dropdown.openForTesting()
+        XCTAssertNotNil(dropdown.listWindow)
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        XCTAssertNil(dropdown.listWindow)
+
+        let connect = ConnectWindow { _ in }
+        XCTAssertNotNil(connect.openDropdownForTesting())
+        connect.close()
+        XCTAssertNil(connect.dropdownListWindowForTesting)
+    }
+
+    /// Inside the open list, ⌃⌘K must not hijack Mute Sound, while ⌘K with
+    /// Caps Lock still focuses the address field.
+    func testOpenListShortcutHonorsCapsLockCommandKAndPassesControlCommandK() throws {
+        let (dropdown, _) = makeDropdown()
+        dropdown.openForTesting()
+        let panel = try XCTUnwrap(dropdown.listWindow)
+        let field = try XCTUnwrap(find(DS.Field.self, in: panel.contentView))
+
+        panel.contentView?.keyDown(with: key("k", [.command, .control], in: panel))
+        XCTAssertNil(field.currentEditor(), "⌃⌘K must pass through to Mute Sound")
+
+        panel.contentView?.keyDown(with: key("K", [.command, .capsLock], in: panel))
+        XCTAssertNotNil(field.currentEditor(), "⌘K with Caps Lock must focus the address field")
+    }
+
+    /// Moving with arrows or closing the list clears any earlier type-ahead
+    /// prefix so subsequent typing into the manual field is not corrupted.
+    func testArrowMoveAndCloseClearTypeAhead() throws {
+        let (dropdown, _) = makeDropdown()
+        dropdown.items = [
+            HostDropdown.Item(address: "192.168.1.10", name: "DESKTOP",
+                              detail: [.words("Paired")], dotState: .live, kind: .discovered),
+            HostDropdown.Item(address: "192.168.1.20", name: "OFFICE-PC",
+                              detail: [.words("Paired")], dotState: .live, kind: .discovered),
+        ]
+        dropdown.openForTesting()
+        let panel = try XCTUnwrap(dropdown.listWindow)
+        let field = try XCTUnwrap(find(DS.Field.self, in: panel.contentView))
+
+        let dKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                    windowNumber: panel.windowNumber, context: nil, characters: "d",
+                                    charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2)!
+        let downKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                       windowNumber: panel.windowNumber, context: nil, characters: "",
+                                       charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125)!
+        let oneKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                      windowNumber: panel.windowNumber, context: nil, characters: "1",
+                                      charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18)!
+        panel.contentView?.keyDown(with: dKey)
+        panel.contentView?.keyDown(with: downKey)
+        panel.contentView?.keyDown(with: oneKey)
+        XCTAssertEqual(field.stringValue, "1")
+
+        // Close and reopen: stale type-ahead must not survive across sessions.
+        dropdown.closeList()
+        dropdown.openForTesting()
+        let secondPanel = try XCTUnwrap(dropdown.listWindow)
+        let secondField = try XCTUnwrap(find(DS.Field.self, in: secondPanel.contentView))
+        secondPanel.contentView?.keyDown(with: dKey)
+        dropdown.closeList()
+        dropdown.openForTesting()
+        let thirdPanel = try XCTUnwrap(dropdown.listWindow)
+        let thirdField = try XCTUnwrap(find(DS.Field.self, in: thirdPanel.contentView))
+        thirdPanel.contentView?.keyDown(with: oneKey)
+        XCTAssertEqual(secondField.stringValue, "")
+        XCTAssertEqual(thirdField.stringValue, "1")
+    }
+
+    /// Clicking the closed control over its labels or dot hits the control
+    /// itself and never starts a window-background drag.
+    func testClosedControlDoesNotDragWindowAndHitTestsItself() throws {
+        let (dropdown, window) = makeDropdown()
+        dropdown.setSelection(address: "192.168.1.20", name: "DESKTOP",
+                              detail: [.words("Paired")], dotState: .live)
+        let container = try XCTUnwrap(window.contentView)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertFalse(dropdown.mouseDownCanMoveWindow)
+        for child in dropdown.subviews {
+            let center = child.convert(NSPoint(x: child.bounds.midX, y: child.bounds.midY), to: container)
+            XCTAssertTrue(container.hitTest(center) === dropdown,
+                          "hitTest over \(type(of: child)) must return HostDropdown itself")
+        }
+    }
 }

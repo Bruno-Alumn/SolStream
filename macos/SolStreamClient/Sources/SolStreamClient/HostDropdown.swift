@@ -88,6 +88,7 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
     private var manualField: NSTextField?
     private var highlighted: Int = 0
     private var monitor: Any?
+    private var dismissObservers: [NSObjectProtocol] = []
     private var typeAhead = ""
     /// The same keys as typed, case and all, for the field they may go to.
     private var typedAhead = ""
@@ -120,7 +121,17 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    deinit { removeMonitor() }
+    deinit {
+        removeMonitor()
+        removeDismissObservers()
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, bounds.contains(convert(point, from: superview)) else { return nil }
+        return self
+    }
 
     // MARK: - The closed control
 
@@ -388,6 +399,7 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
         panel.makeKey()
 
         installMonitor()
+        installDismissObservers(for: panel)
     }
 
     /// Vertical distance from the top of the list to row `index`, counting the
@@ -601,8 +613,15 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
         }
     }
 
+    func closeList() {
+        closeList(commit: false)
+    }
+
     private func closeList(commit: Bool) {
         removeMonitor()
+        removeDismissObservers()
+        typeAhead = ""
+        typedAhead = ""
         if let panel {
             window?.removeChildWindow(panel)
             panel.orderOut(nil)
@@ -617,6 +636,29 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
     }
 
     // MARK: - Keyboard
+
+    private func installDismissObservers(for panel: NSPanel) {
+        removeDismissObservers()
+        dismissObservers = [
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
+            ) { [weak self] _ in
+                self?.closeList(commit: false)
+            },
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.closeList(commit: false)
+            },
+        ]
+    }
+
+    private func removeDismissObservers() {
+        for observer in dismissObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        dismissObservers.removeAll()
+    }
 
     private func installMonitor() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
@@ -644,8 +686,8 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
 
     /// - Returns: true when the key was consumed.
     private func handle(_ event: NSEvent) -> Bool {
-        // ⌘K, which the manual row has always advertised and never honoured.
-        if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "k" {
+        // ⌘K alone focuses the address field; ⌃⌘K belongs to Mute Sound.
+        if Self.isAddressShortcut(event) {
             if let field = manualField { panel?.makeFirstResponder(field) }
             return true
         }
@@ -689,6 +731,8 @@ final class HostDropdown: DS.Box, NSTextFieldDelegate {
 
     private func move(by delta: Int) {
         guard !rows.isEmpty else { return }
+        typeAhead = ""
+        typedAhead = ""
         highlighted = min(max(highlighted + delta, 0), rows.count - 1)
         applyHighlight()
     }

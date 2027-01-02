@@ -447,6 +447,8 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
         scheduleProbe()
     }
 
+    var dropdownListWindowForTesting: NSWindow? { hostDropdown.listWindow }
+
     func close() {
         WindowPlace.remember(window, as: .connect)
         tearDown()
@@ -459,6 +461,7 @@ final class ConnectWindow: NSObject, NSWindowDelegate {
 
     /// Stop everything that would go on refreshing a window nobody sees.
     private func tearDown() {
+        hostDropdown.closeList()
         removeEscapeToQuit()
         browser.stop()
         stopWatchingNetwork()

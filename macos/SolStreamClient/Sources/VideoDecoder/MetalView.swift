@@ -159,6 +159,12 @@ public final class MetalView: NSView {
 
     public override var isOpaque: Bool { true }
 
+    /// Insert a floating note below the status/error card so recovery UI is
+    /// never obscured by an active toast or composition banner.
+    public func addOverlayNote(_ note: NSView) {
+        addSubview(note, positioned: .below, relativeTo: overlay)
+    }
+
     /// The cursor to show over the video.
     ///
     /// Set from the host's own cursor, so hovering a text field on Windows gives

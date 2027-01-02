@@ -649,4 +649,71 @@ final class AppPickerTests: XCTestCase {
         XCTAssertTrue(AppDelegate.openFailedOffline(host: "pc", reconnecting: true,
                                                     lastFailure: busy).contains("reconnecting"))
     }
+
+    /// Escape while the list has focus clears an active search and returns
+    /// focus to the search field instead of disconnecting immediately; a
+    /// second fresh Escape then goes back.
+    func testEscapeInListClearsSearchFirstAndReturnsFocus() throws {
+        let picker = makePicker()
+        let window = picker.window
+        let field = try XCTUnwrap(find(DS.Field.self, in: window.contentView))
+        let table = try XCTUnwrap(find(NSTableView.self, in: window.contentView))
+        picker.searchText = "ch"
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        XCTAssertEqual(table.numberOfRows, 2)
+
+        window.makeFirstResponder(table)
+        let esc = key("\u{1b}", code: 53, in: window)
+        table.keyDown(with: esc)
+        XCTAssertEqual(cancels, 0, "first Escape must clear the filter instead of disconnecting")
+        XCTAssertEqual(picker.searchText, "")
+        XCTAssertEqual(table.numberOfRows, 4)
+        XCTAssertNotNil(field.currentEditor(), "focus must return to the search field")
+
+        // Second fresh Escape with empty search goes back.
+        window.makeFirstResponder(table)
+        table.keyDown(with: esc)
+        XCTAssertEqual(cancels, 1)
+    }
+
+    /// Escape when focus is on a button (Full Keyboard Access) clears an
+    /// active search first, and goes back on an empty search.
+    func testEscapeOnFocusedButtonClearsSearchThenGoesBack() throws {
+        let picker = makePicker()
+        let window = picker.window
+        let table = try XCTUnwrap(find(NSTableView.self, in: window.contentView))
+        let back = try XCTUnwrap(views(in: window.contentView).compactMap { $0 as? NSButton }.first)
+        picker.searchText = "ch"
+        picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        XCTAssertEqual(table.numberOfRows, 2)
+        window.makeFirstResponder(back)
+
+        let esc = key("\u{1b}", code: 53, in: window)
+        makeCurrent(esc)
+        window.cancelOperation(nil)
+        XCTAssertEqual(cancels, 0)
+        XCTAssertEqual(picker.searchText, "")
+        XCTAssertEqual(table.numberOfRows, 4)
+
+        window.makeFirstResponder(back)
+        makeCurrent(esc)
+        window.cancelOperation(nil)
+        XCTAssertEqual(cancels, 1)
+    }
+
+    /// Bare ⌘W closes the picker window (while ⌃⌘W / ⇧⌘W are left alone).
+    func testCommandWClosesPickerWhileModifiedCommandWDoesNot() {
+        _ = NSApplication.shared
+        var closed = 0
+        let picker = AppPicker(host: "pc", adding: true, onChoose: { _ in }, onCancel: {})
+        picker.onCloseButton = { closed += 1 }
+        let window = picker.window
+
+        XCTAssertFalse(window.performKeyEquivalent(with: key("w", code: 13, modifiers: [.command, .control], in: window)))
+        XCTAssertFalse(window.performKeyEquivalent(with: key("w", code: 13, modifiers: [.command, .shift], in: window)))
+        XCTAssertEqual(closed, 0)
+
+        XCTAssertTrue(window.performKeyEquivalent(with: key("w", code: 13, modifiers: .command, in: window)))
+        XCTAssertEqual(closed, 1)
+    }
 }

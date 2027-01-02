@@ -141,4 +141,28 @@ final class NoteWrapTests: XCTestCase {
         backdrop.layoutSubtreeIfNeeded()
         XCTAssertEqual(hint.frame.height, CaptureHint.lineHeight)
     }
+
+    /// Floating notes (capture hint, transfer toast, composition banner) sit
+    /// below the status/error card so recovery buttons are never obscured, and
+    /// ending the stream in an error drops any active IME composition.
+    func testFloatingNotesStayBelowStatusOverlayAndErrorDropsComposition() throws {
+        let window = AppWindow.unshown()
+        let view = try XCTUnwrap(window.metalView)
+        let hints = view.subviews.compactMap { $0 as? CaptureHint }
+        XCTAssertEqual(hints.count, 3, "captureHint, transferNote, and compositionNote")
+        let overlay = try XCTUnwrap(view.subviews.last)
+        XCTAssertFalse(overlay is CaptureHint, "StatusOverlay must be the topmost subview")
+        let overlayIndex = try XCTUnwrap(view.subviews.firstIndex(of: overlay))
+        for hint in hints {
+            let index = try XCTUnwrap(view.subviews.firstIndex(of: hint))
+            XCTAssertLessThan(index, overlayIndex, "floating note must sit below StatusOverlay")
+        }
+
+        // Active IME composition is cleared when the stream drops into an error.
+        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0),
+                           replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(view.hasMarkedText())
+        window.setError("Lost the connection")
+        XCTAssertFalse(view.hasMarkedText())
+    }
 }
