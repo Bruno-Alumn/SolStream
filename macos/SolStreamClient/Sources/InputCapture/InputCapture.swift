@@ -2753,14 +2753,20 @@ public final class InputCapture {
     }
 
     /// Whether the mouse may be taken where the pointer is now: over the
-    /// picture, and not on the band the window is resized from.
+    /// picture, not over SolStream's own status/error card, and not on the
+    /// band the window is resized from.
     private func pointerCanBeTaken() -> Bool {
-        guard pointerIsOverPicture() else { return false }
-        // A test says where the pointer is in the picture, not in the window.
-        guard pointerStandIn == nil, let view = targetView, let window = view.window else {
-            return true
+        guard let unit = pointerUnitPoint() else { return false }
+        guard let view = targetView else { return true }
+        if pointerStandIn != nil {
+            let viewPoint = NSPoint(x: unit.x * view.bounds.width,
+                                    y: (view.isFlipped ? unit.y : 1 - unit.y) * view.bounds.height)
+            let windowPoint = view.convert(viewPoint, to: nil)
+            return isOverOwnUI?(windowPoint) != true
         }
-        return !isInResizeBand(window.convertPoint(fromScreen: HandsAtMac.pointer), of: view)
+        guard let window = view.window else { return true }
+        let windowPoint = window.convertPoint(fromScreen: HandsAtMac.pointer)
+        return isOverOwnUI?(windowPoint) != true && !isInResizeBand(windowPoint, of: view)
     }
 
     /// Where an event falls in the picture, or nil when it is outside it.

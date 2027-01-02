@@ -235,4 +235,46 @@ final class RecentsAgainstDiscoveryTests: XCTestCase {
         ])
         XCTAssertFalse(browser.askingDenied)
     }
+
+    /// Queued discovery snapshots from a stopped or superseded run must not
+    /// fire `onChange` onto the main queue after `stop()` or into a newer run.
+    func testStaleDiscoverySnapshotsAreDroppedAfterStopAndAcrossRuns() {
+        let browser = HostBrowser()
+        var delivered: [[DiscoveredHost]] = []
+        browser.onChange = { delivered.append($0) }
+
+        func flushMain() {
+            let done = expectation(description: "main queue drained")
+            DispatchQueue.main.async { done.fulfill() }
+            wait(for: [done], timeout: 2)
+        }
+
+        let firstHost = DiscoveredHost(name: "PC-1", address: "192.168.1.10")
+        let secondHost = DiscoveredHost(name: "PC-2", address: "192.168.1.20")
+
+        // While stopped, stale snapshots are dropped.
+        browser.deliverChange([firstHost], run: 1)
+        flushMain()
+        XCTAssertTrue(delivered.isEmpty)
+
+        // Active run delivers normally.
+        let run1 = browser.beginRunForTesting()
+        browser.deliverChange([firstHost], run: run1)
+        flushMain()
+        XCTAssertEqual(delivered, [[firstHost]])
+
+        // Stopping before the main queue drains drops queued snapshots from run1.
+        browser.deliverChange([secondHost], run: run1)
+        browser.endRunForTesting()
+        flushMain()
+        XCTAssertEqual(delivered, [[firstHost]])
+
+        // Starting a newer run drops queued snapshots from the older generation.
+        let run2 = browser.beginRunForTesting()
+        browser.deliverChange([firstHost], run: run1)
+        browser.deliverChange([secondHost], run: run2)
+        flushMain()
+        XCTAssertEqual(delivered, [[firstHost], [secondHost]])
+        browser.endRunForTesting()
+    }
 }

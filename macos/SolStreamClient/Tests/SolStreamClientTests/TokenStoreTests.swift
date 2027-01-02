@@ -210,6 +210,42 @@ final class TokenStoreTests: XCTestCase {
         TokenStore.removeAll()
         XCTAssertNil(TokenStore.token(forPCNamed: "DESKTOP-PC"))
     }
+
+    /// A pre-existing read-only `.pairing-tokens.tmp` cannot hijack `save(_:)`
+    /// into replacing the real store with stale/corrupt bytes, and an
+    /// unwritable directory fails cleanly without removing legacy copies.
+    func testStaleReadOnlyTempFileCannotHijackSaveAndUnwritableDirFailsCleanly() throws {
+        let first = String(repeating: "a", count: 32)
+        let second = String(repeating: "b", count: 32)
+        TokenStore.set(first, for: "pc-1.local")
+
+        // Leave a read-only corrupt `.pairing-tokens.tmp` beside the store.
+        let fixedTemp = directory.appendingPathComponent(".pairing-tokens.tmp")
+        try Data("corrupt".utf8).write(to: fixedTemp)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: fixedTemp.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fixedTemp.path) }
+
+        TokenStore.set(second, for: "pc-2.local")
+        // Reload from disk to verify the real store survived with both tokens.
+        TokenStore.directoryOverride = directory
+        XCTAssertEqual(TokenStore.token(for: "pc-1.local"), first)
+        XCTAssertEqual(TokenStore.token(for: "pc-2.local"), second)
+        let attrs = try FileManager.default.attributesOfItem(atPath: TokenStore.fileURL.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        // With the directory read-only, saving a legacy migration must fail
+        // cleanly and preserve the legacy fallback and existing file intact.
+        let legacyKey = "SolStream.agentToken.pc-3.local"
+        let third = String(repeating: "c", count: 32)
+        UserDefaults.solStream.set(third, forKey: legacyKey)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        TokenStore.directoryOverride = directory
+        XCTAssertEqual(TokenStore.token(for: "pc-3.local"), third)
+        XCTAssertEqual(UserDefaults.solStream.string(forKey: legacyKey),
+                       third,
+                       "legacy token was deleted even though disk write failed")
+    }
 }
 
 /// Names written two ways are one PC to the store and to the recent list.

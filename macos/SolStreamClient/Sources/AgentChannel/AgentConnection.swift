@@ -2894,13 +2894,21 @@ public final class AgentConnection {
         var reading = false
         // The one the PC's part of the file came over, and goes with.
         weak var carrier: NWConnection?
+        let finishLock = NSLock()
+        var finished = false
         func finish(_ path: String?) {
+            let first: Bool = finishLock.withLock {
+                guard !finished else { return false }
+                finished = true
+                return true
+            }
+            guard first else { return }
             reader.close()
             completion(path)
         }
         func stop() {
             Log.info("[transfer] stopped sending \(name)")
-            if offset > 0 { abortUpload() }
+            if offset > 0, connection === carrier { abortUpload() }
             finish(nil)
         }
         // Stopped while the file has still to come: said at once, whenever
@@ -2933,7 +2941,7 @@ public final class AgentConnection {
                         put(read.chunk, encoded: read.encoded)
                     case .failure(let error):
                         Log.error("[transfer] could not read \(file.lastPathComponent): \(error)")
-                        if offset > 0 { self.abortUpload() }
+                        if offset > 0, self.connection === carrier { self.abortUpload() }
                         refused?(Self.unreadableOnMac)
                         finish(nil)
                     }
@@ -2971,7 +2979,10 @@ public final class AgentConnection {
                     // and locked until the next upload or the next
                     // disconnect. A host whose connection is gone has
                     // dropped it already.
-                    if offset > 0 || chunk.count > 0 { self.abortUpload() }
+                    if case .success = result, self.connection === carrier,
+                       offset > 0 || chunk.count > 0 {
+                        self.abortUpload()
+                    }
                     return finish(nil)
                 }
                 offset += chunk.count
@@ -2980,7 +2991,7 @@ public final class AgentConnection {
                     finish(message["path"] as? String)
                 } else if chunk.isEmpty || offset >= size {
                     // The file shrank under us, or the host wants more than it has.
-                    self.abortUpload()
+                    if self.connection === carrier { self.abortUpload() }
                     finish(nil)
                 } else {
                     next()

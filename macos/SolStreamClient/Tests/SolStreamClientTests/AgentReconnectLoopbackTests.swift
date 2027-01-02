@@ -2451,6 +2451,106 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         }
     }
 
+    /// Cancelling an upload blocked on a slow read and then releasing the
+    /// `AgentConnection` must invoke `completion` only once when the read
+    /// finally unblocks.
+    func testCancelledSlowReadInvokesUploadCompletionOnceEvenAfterDealloc() throws {
+        let file = folder.appendingPathComponent("slow-cancel.bin")
+        XCTAssertEqual(mkfifo(file.path, 0o600), 0)
+        let host = ScriptedHost { _, connection in
+            connection.greetWithoutAuth()
+            while let _ = connection.readLine(timeout: 2) {
+                connection.send(#"{"type":"pong"}"#)
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+
+        let countLock = NSLock()
+        var completions = 0
+        let stopped = expectation(description: "upload stopped once")
+        let cancellation = AgentConnection.UploadCancellation()
+        var agent: AgentConnection? = AgentConnection(host: "::1", port: port)
+        connectAndWaitForGreeting(try XCTUnwrap(agent))
+
+        agent?.upload(file, as: "slow-cancel.bin", cancellation: cancellation) { path in
+            XCTAssertNil(path)
+            let count: Int = countLock.withLock {
+                completions += 1
+                return completions
+            }
+            if count == 1 { stopped.fulfill() }
+        }
+        // Let FileReader open the FIFO before cancelling.
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+        cancellation.cancel()
+        wait(for: [stopped], timeout: 3)
+
+        agent?.disconnect()
+        agent = nil
+        // Unblock the FIFO open so reader.next finishes after AgentConnection deallocated.
+        let writer = open(file.path, O_WRONLY | O_NONBLOCK)
+        if writer >= 0 { close(writer) }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        XCTAssertEqual(countLock.withLock { completions }, 1, "completion was invoked twice")
+    }
+
+    /// When a connection drops mid-upload, the replacement connection must not
+    /// receive a stale `{"cmd":"upload","abort":1}` queued from the dead upload.
+    func testMidUploadDropDoesNotSendStaleAbortOnReplacementConnection() throws {
+        let file = folder.appendingPathComponent("two-chunks.bin")
+        try Data(repeating: 0x41, count: AgentConnection.transferChunkBytes + 64).write(to: file)
+        let seen = Observations()
+        let host = ScriptedHost { index, connection in
+            connection.greetWithoutAuth()
+            var received: [[String: Any]] = []
+            while let request = ScriptedHost.json(connection.readLine(timeout: 5)) {
+                if index == 0, request["cmd"] as? String == "upload" {
+                    let offset = request["offset"] as? Int ?? -1
+                    if offset == 0 {
+                        connection.send(#"{"type":"upload","ok":true}"#)
+                    } else {
+                        // Drop socket on chunk 1.
+                        return connection.close()
+                    }
+                } else if index >= 1 {
+                    received.append(request)
+                    seen.set("second", received)
+                    if request["cmd"] as? String == "wakeInfo" {
+                        connection.send(#"{"type":"wakeInfo","ok":true,"adapters":[]}"#)
+                    } else {
+                        connection.send(#"{"type":"pong"}"#)
+                    }
+                } else {
+                    connection.send(#"{"type":"pong"}"#)
+                }
+            }
+        }
+        let port = try host.start()
+        defer { host.stop() }
+        let agent = AgentConnection(host: "::1", port: port)
+        defer { agent.disconnect() }
+        connectAndWaitForGreeting(agent)
+
+        let failed = expectation(description: "upload failed on drop")
+        agent.upload(file, as: "two-chunks.bin") { path in
+            XCTAssertNil(path)
+            failed.fulfill()
+        }
+        wait(for: [failed], timeout: 5)
+
+        waitUntil("reconnected on second socket") { host.connections >= 2 && agent.isSessionUp }
+        let wakeDone = expectation(description: "wakeInfo on second socket")
+        agent.wakeInfo { _ in wakeDone.fulfill() }
+        wait(for: [wakeDone], timeout: 5)
+
+        let secondCommands = (seen.get("second") as? [[String: Any]] ?? [])
+        let sentAbort = secondCommands.contains {
+            $0["cmd"] as? String == "upload" && ($0["abort"] as? Int == 1 || $0["abort"] as? Bool == true)
+        }
+        XCTAssertFalse(sentAbort, "stale upload abort leaked onto the replacement connection: \(secondCommands)")
+    }
+
     private func connectAndWaitForGreeting(_ agent: AgentConnection) {
         let greeted = expectation(description: "first greeting")
         greeted.assertForOverFulfill = false

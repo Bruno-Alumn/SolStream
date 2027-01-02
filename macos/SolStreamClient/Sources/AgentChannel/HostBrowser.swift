@@ -149,7 +149,7 @@ public final class HostBrowser {
         let source = DispatchSource.makeTimerSource(
             queue: DispatchQueue(label: "solstream.discovery.ask"))
         source.schedule(deadline: .now(), repeating: .seconds(2))
-        source.setEventHandler { [weak self] in self?.ask() }
+        source.setEventHandler { [weak self] in self?.ask(run: run) }
         source.resume()
         timer = source
         Log.info("[browse] asking for SolStream hosts on the local network")
@@ -198,8 +198,8 @@ public final class HostBrowser {
         return running && generation == run
     }
 
-    private func ask() {
-        expire()
+    private func ask(run: Int) {
+        expire(run: run)
         // The send goes out under the lock, because `stop()` can be closing this
         // descriptor while this handler is standing here: cancelling a timer
         // does not wait for a handler that has already begun. Sending on a
@@ -207,7 +207,7 @@ public final class HostBrowser {
         // reading from one, and it would put a discovery datagram into whatever
         // socket got the number next.
         lock.lock()
-        guard fd >= 0 else { lock.unlock(); return }
+        guard running, generation == run, fd >= 0 else { lock.unlock(); return }
         let payload = Data(Self.question.utf8)
         // Every network this Mac is on, not only the one 255.255.255.255
         // leaves by: a Mac on Ethernet and Wi-Fi at once, or with a VPN
@@ -231,7 +231,6 @@ public final class HostBrowser {
             if result >= 0 { sent = true } else { lastError = errno }
         }
         let next = transitionAskState(sent: sent, hasNetworks: !networks.isEmpty)
-        let run = generation
         lock.unlock()
         if let next { deliverAskState(next, errno: lastError, run: run) }
     }
@@ -305,9 +304,10 @@ public final class HostBrowser {
     /// down, and choosing it spent the whole connect timeout reaching an address
     /// with nothing behind it — which reads as SolStream being broken rather
     /// than as the PC being off.
-    private func expire() {
+    private func expire(run: Int) {
         let now = DispatchTime.now().uptimeNanoseconds
         lock.lock()
+        guard running, generation == run else { lock.unlock(); return }
         // `&-` because these are unsigned and this is a difference: `now` is
         // never the earlier of the two, but a wrapping subtraction cannot trap
         // if that assumption is ever wrong, and the wrong answer it would give
@@ -318,7 +318,33 @@ public final class HostBrowser {
         let snapshot = sortedSnapshot()
         lock.unlock()
         Log.info("[browse] \(stale.count) host(s) stopped answering; dropping them")
-        DispatchQueue.main.async { [weak self] in self?.onChange?(snapshot) }
+        deliverChange(snapshot, run: run)
+    }
+
+    /// Deliver a host-list snapshot on the main queue only if `run` is still
+    /// the active discovery generation.
+    func deliverChange(_ snapshot: [DiscoveredHost], run: Int) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isCurrent(run) else { return }
+            self.onChange?(snapshot)
+        }
+    }
+
+    /// Advance the discovery run generation without opening a UDP socket; for tests.
+    func beginRunForTesting() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        generation += 1
+        running = true
+        return generation
+    }
+
+    /// End a test-only discovery run without closing a socket.
+    func endRunForTesting() {
+        lock.lock()
+        running = false
+        found.removeAll()
+        lock.unlock()
     }
 
     private func receiveLoop(fd: Int32, run: Int) {
@@ -360,7 +386,7 @@ public final class HostBrowser {
             let snapshot = sortedSnapshot()
             lock.unlock()
             if changed {
-                DispatchQueue.main.async { [weak self] in self?.onChange?(snapshot) }
+                deliverChange(snapshot, run: run)
             }
         }
     }

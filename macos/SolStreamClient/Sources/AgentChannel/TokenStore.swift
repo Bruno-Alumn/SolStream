@@ -472,12 +472,16 @@ public enum TokenStore {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                    attributes: [.posixPermissions: 0o700])
             let data = try JSONEncoder().encode(next)
-            // Written to a 0600 file from the first byte: creating it with the
-            // default umask and tightening it afterwards would leave a moment
-            // in which it is readable by others.
-            let temporary = directory.appendingPathComponent(".pairing-tokens.tmp")
-            fm.createFile(atPath: temporary.path, contents: data,
-                          attributes: [.posixPermissions: 0o600])
+            // Written to a unique 0600 file from the first byte: creating it
+            // with the default umask and tightening it afterwards would leave
+            // a moment in which it is readable by others, and a fixed temp
+            // name could collide with an unwritable leftover.
+            let temporary = directory.appendingPathComponent(".pairing-tokens-\(UUID().uuidString).tmp")
+            defer { try? fm.removeItem(at: temporary) }
+            guard fm.createFile(atPath: temporary.path, contents: data,
+                                attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
             if fm.fileExists(atPath: fileURL.path) {
                 _ = try fm.replaceItemAt(fileURL, withItemAt: temporary)
             } else {

@@ -1086,6 +1086,29 @@ final class GamingCursorTests: XCTestCase {
         mouse.click()
         XCTAssertTrue(mouse.locked)
     }
+
+    /// Gaming mode must never capture and hide the pointer while it is hovering
+    /// over SolStream's own status/error card ("Reconnecting…" / "Try Again").
+    func testGamingModeDoesNotCapturePointerOverOwnStatusCard() {
+        InputCapture.pointerMode = .gaming
+        InputCapture.followsHostCursor = true
+        let mouse = Mouse()
+        mouse.capture.hostReportsCursorVisibility = true
+        var overCard = true
+        mouse.capture.isOverOwnUI = { _ in overCard }
+
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        XCTAssertFalse(mouse.locked, "hidden host cursor captured pointer over status card")
+
+        mouse.capture.disableCapture()
+        mouse.capture.enableCapture()
+        XCTAssertFalse(mouse.locked, "enableCapture captured pointer over status card")
+
+        // Once the card clears (or the pointer leaves it), capture works normally.
+        overCard = false
+        mouse.capture.hostCursorVisibilityChanged(hidden: true)
+        XCTAssertTrue(mouse.locked)
+    }
 }
 
 /// A capture in a window that is never shown, fed real `NSEvent`s, with its
