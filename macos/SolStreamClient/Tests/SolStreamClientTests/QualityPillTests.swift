@@ -572,6 +572,12 @@ final class QualityPillTests: XCTestCase {
         StreamSettings.shared.isMuted = true
         StreamSettings.shared.toggleMute()
         XCTAssertEqual(slider.doubleValue, 50, accuracy: 0.01)
+
+        // A 1 Hz stats tick must not snap the slider thumb back while the user
+        // is mid-drag in `.eventTracking`.
+        slider.doubleValue = 73.5
+        pills.last?.stats.fps = 59
+        XCTAssertEqual(slider.doubleValue, 73.5, accuracy: 0.001)
     }
 
 }

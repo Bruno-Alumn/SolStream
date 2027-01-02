@@ -129,6 +129,7 @@ final class StreamSession {
 
     /// Sound packets in order, once each; the receive thread's alone.
     private var audioSequencer = AudioSequencer()
+    /// Logged once per session on unsupported audio format; receive thread only.
     private var warnedUnsupportedAudioFormat = false
 
     /// The renderer plays 48 kHz stereo; anything else would pitch-shift or

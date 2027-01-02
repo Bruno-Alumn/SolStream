@@ -267,10 +267,15 @@ final class AudioCodecTests: XCTestCase {
             _ = renderer.playOpus(packet)
         }
         XCTAssertNotNil(renderer.opusDecoder)
-        var discard = [Int16](repeating: 0, count: max(1, renderer.ringBuffer.available))
+        let flushAt = mach_absolute_time() + AudioRingBuffer.idleFlushTicks
+        var discard = [Int16](repeating: 0, count: renderer.ringBuffer.available)
         discard.withUnsafeMutableBufferPointer {
-            renderer.ringBuffer.read(into: $0.baseAddress!, count: $0.count)
+            renderer.ringBuffer.read(into: $0.baseAddress!, count: $0.count, now: flushAt)
         }
+        XCTAssertEqual(renderer.ringBuffer.available, 0, "Opus samples were not drained")
+        XCTAssertGreaterThan(discard.map { abs(Int($0)) }.max() ?? 0, 500,
+                             "expected active non-zero Opus audio before switching to PCM")
+
         renderer.playAudio(silence)
         let beforeGap = renderer.ringBuffer.available
         renderer.fillGap(packets: 1)
@@ -278,8 +283,10 @@ final class AudioCodecTests: XCTestCase {
         XCTAssertGreaterThan(afterGap, beforeGap, "PCM gap should write silence samples")
         var drained = [Int16](repeating: 0, count: afterGap)
         drained.withUnsafeMutableBufferPointer {
-            renderer.ringBuffer.read(into: $0.baseAddress!, count: $0.count)
+            renderer.ringBuffer.read(into: $0.baseAddress!, count: $0.count,
+                                     now: mach_absolute_time() + AudioRingBuffer.idleFlushTicks)
         }
+        XCTAssertEqual(renderer.ringBuffer.available, 0, "PCM + gap samples were not drained")
         let gapSamples = drained.suffix(afterGap - beforeGap)
         XCTAssertEqual(gapSamples.map { abs(Int($0)) }.max(), 0,
                        "PCM gap injected non-zero Opus concealment samples")

@@ -53,6 +53,13 @@ final class StatusCardTests: XCTestCase {
         drainMain()
         XCTAssertTrue(view.isShowingStatus, "status card dismissed before any frame drew")
         XCTAssertTrue(view.hasPendingFrame, "pending frame dropped on occlusion race")
+
+        // When the view becomes drawable again, setDrawingPaused(false) must
+        // flush the stashed frame even when drawingPaused was never true.
+        window.contentView = nil
+        view.setDrawingPaused(false)
+        XCTAssertFalse(view.hasPendingFrame, "stashed frame remained stranded after becoming visible")
+        XCTAssertFalse(view.isShowingStatus, "stashed frame should dismiss the status card once drawn")
     }
 
     /// An out-of-bounds crop draws nothing and must leave the status card up.

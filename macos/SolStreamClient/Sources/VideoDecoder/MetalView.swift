@@ -528,6 +528,7 @@ public final class MetalView: NSView {
         pendingLock.lock()
         let changed = drawingPaused != paused
         drawingPaused = paused
+        let hasStashed = !paused && pendingPixelBuffer != nil && !presentScheduled && !retryScheduled
         // Seen again: drawn at once, whatever was on its way before.
         if changed, !paused { gate.open() }
         pendingLock.unlock()
@@ -543,7 +544,7 @@ public final class MetalView: NSView {
         } else {
             stopDrawingCovered()
         }
-        guard changed, !paused else { return }
+        guard !paused, changed || hasStashed else { return }
         presentPending()
     }
 

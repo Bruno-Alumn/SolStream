@@ -101,7 +101,7 @@ final class QualityPill: DS.Box {
         // the next stats tick.
         settingsObserver = NotificationCenter.default.addObserver(
             forName: StreamSettings.didChange, object: nil, queue: .main
-        ) { [weak self] _ in self?.refresh() }
+        ) { [weak self] _ in self?.refresh(fromSettings: true) }
         refresh()
     }
 
@@ -112,7 +112,7 @@ final class QualityPill: DS.Box {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private func refresh() {
+    private func refresh(fromSettings: Bool = false) {
         label.stringValue = stats.fps > 0 ? "\(stats.fps)" : "—"
         showAccessibilityValue()
         // Frames arriving is green, whatever the rate; nothing arriving is the
@@ -126,7 +126,7 @@ final class QualityPill: DS.Box {
         muteMark.isHidden = !muted
         let tip = Self.toolTip(muted: muted)
         if toolTip != tip { toolTip = tip }
-        refreshDetail()
+        refreshDetail(fromSettings: fromSettings)
     }
 
     /// What pointing at the pill says: the sound when it is muted, and that a
@@ -451,19 +451,25 @@ final class QualityPill: DS.Box {
     /// holds controls whose effect shows in those figures -- a new quality
     /// restarts the stream underneath it -- and a bandwidth frozen at the
     /// moment it opened would say the change had done nothing.
-    private func refreshDetail() {
+    private func refreshDetail(fromSettings: Bool = false) {
         guard detailStack != nil else { return }
         showFigures()
         let settings = StreamSettings.shared
         let hint = Self.pointerHint(settings.pointerMode, followsGame: followsGame)
-        modes?.selectedSegment = settings.pointerMode == .gaming ? 1 : 0
         let videoPinned = Self.commandLineOverrides.contains(.bitrate)
-        qualityMenu?.select(settings.videoQuality)
+        if fromSettings {
+            modes?.selectedSegment = settings.pointerMode == .gaming ? 1 : 0
+            qualityMenu?.select(settings.videoQuality)
+        }
         qualityMenu?.isEnabled = !videoPinned
         let videoMoved = Self.show(Self.qualityNote(settings.videoQuality, pinned: videoPinned),
                                    in: qualityNote)
         // Any note growing a line moves the link, so all are asked.
-        let soundMoved = showSound(movingSlider: !isWritingVolume)
+        // Only settings notifications move the slider thumb or re-select popup
+        // menus, so 1 Hz stats ticks in `.common` mode never fight a drag or
+        // an open menu.
+        let soundMoved = showSound(movingSlider: fromSettings && !isWritingVolume,
+                                   syncingMenus: fromSettings)
         let hintMoved = Self.show(hint, in: mouseHint)
         if soundMoved || hintMoved || videoMoved { refitDetail() }
     }
@@ -561,7 +567,7 @@ final class QualityPill: DS.Box {
     /// - Returns: whether the note's words changed, and with them perhaps
     ///   the popover's height.
     @discardableResult
-    private func showSound(movingSlider: Bool = true) -> Bool {
+    private func showSound(movingSlider: Bool = true, syncingMenus: Bool = true) -> Bool {
         let settings = StreamSettings.shared
         let muted = settings.isMuted
         // Nothing to turn up when nothing is sent. Dimmed as a group as well
@@ -589,7 +595,7 @@ final class QualityPill: DS.Box {
         let pinned = Self.commandLineOverrides.contains(.soundQuality)
         // Nor when the PC sends what it always has whatever is chosen: a
         // choice there only restarted the picture for nothing.
-        soundQualityMenu?.select(settings.soundQuality)
+        if syncingMenus { soundQualityMenu?.select(settings.soundQuality) }
         soundQualityMenu?.isEnabled = !off && !pinned && !stats.hostIgnoresSoundQuality
         let qualityText = Self.soundQualityNote(settings.soundQuality, pinned: pinned,
                                                 ignored: stats.hostIgnoresSoundQuality)
