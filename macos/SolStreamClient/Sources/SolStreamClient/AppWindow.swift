@@ -1976,9 +1976,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         alert.addButton(withTitle: "Keep Sending")
         alert.addButton(withTitle: verb)
         alert.buttons.first?.keyEquivalent = "\r"
-        // Or AppKit turns away a shutdown or a logout, without asking the
-        // app, for as long as this waits for an answer.
-        alert.window.preventsApplicationTerminationWhenModal = false
+        alert.letsTheMacShutDown()
         return alert
     }
 

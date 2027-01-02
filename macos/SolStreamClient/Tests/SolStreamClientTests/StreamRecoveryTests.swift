@@ -54,6 +54,64 @@ final class StreamRecoveryTests: XCTestCase {
         XCTAssertFalse(app.recoveringMedia, "the next stream could not be restarted")
     }
 
+    /// A restart still waiting for the PC when its stream ends is the next
+    /// stream's no more: it neither stands in the way of that one's restart,
+    /// nor ends it, nor puts its own trouble over the windows.
+    @MainActor
+    func testARestartOfAStreamThatEndedLeavesTheNextAlone() throws {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        func startStreaming() -> (AgentConnection, AppWindow) {
+            let agent = AgentConnection(host: "::1", port: 9)
+            app.agent = agent
+            app.mediaRequest = .init()
+            app.streamConfig = StreamConfig(audio: false)
+            app.streamDisplay = RemoteDisplay(name: "D", adapter: "Virtual Display Driver",
+                                              x: 0, y: 0, width: 3600, height: 2338,
+                                              isPrimary: true, isCaptured: true)
+            let window = AppWindow.unshown(agent: agent)
+            app.appWindows = [window]
+            return (agent, window)
+        }
+        let (first, _) = startStreaming()
+        app.recoverMedia(host: "::1", agent: first)
+        XCTAssertTrue(app.recoveringMedia)
+        app.leaveHost()
+        XCTAssertFalse(app.recoveringMedia, "the next stream could not be restarted")
+
+        // The first one's answer comes with the second stream up.
+        let (_, window) = startStreaming()
+        window.metalView?.hideStatus()
+        XCTAssertEqual(window.metalView?.isShowingStatus, false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(window.metalView?.isShowingStatus, false,
+                       "the first stream's trouble was put over the second")
+        withExtendedLifetime(first) {}
+        app.leaveHost()
+    }
+
+    /// The PC left while the question about its monitor was up, or as the
+    /// stream was being asked for: updates are not held up by a stream that
+    /// never comes.
+    @MainActor
+    func testLeavingThePCAsAnAppOpensDoesNotHoldUpdates() {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        let agent = AgentConnection(host: "::1", port: 9)
+        app.agent = agent
+        let before = Updater.shared.session
+        defer { Updater.shared.session = before }
+        app.openApps(host: "::1", agent: agent, targets: [],
+                     display: RemoteDisplay(name: "D", adapter: "Virtual Display Driver", x: 0, y: 0,
+                                            width: 3600, height: 2338, isPrimary: true,
+                                            isCaptured: true),
+                     config: StreamConfig(audio: false))
+        app.leaveHost()
+        XCTAssertEqual(Updater.shared.session, .none)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(Updater.shared.session, .none, "updates wait for a stream that never came")
+    }
+
     /// While the PC stays away the card says why, in the channel's words -- not
     /// for a drop that is over in a few seconds.
     func testAReconnectThatKeepsFailingSaysWhy() {

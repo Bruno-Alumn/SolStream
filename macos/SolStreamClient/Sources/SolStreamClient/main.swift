@@ -69,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var streamDisplay: RemoteDisplay?
     var streamHost: String?
     private(set) var recoveringMedia = false
+    /// Counts the streams that have ended. A restart waiting for the PC
+    /// compares it, so that one begun for an earlier stream does nothing to
+    /// the one there is now.
+    private var streamsEnded = 0
     /// Windows the PC opened meanwhile, followed once the stream is back.
     private(set) var missedOpens = Follow.Missed()
     private var mediaRecoveryAttempts = 0
@@ -747,8 +751,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? ", and files still being sent to it won't all arrive." : ".")
             alert.addButton(withTitle: "Open")
             alert.addButton(withTitle: "Cancel")
-            // Nor in the way of a shutdown; see `AppWindow.sendingAlert`.
-            alert.window.preventsApplicationTerminationWhenModal = false
+            alert.letsTheMacShutDown()
             guard alert.runModal() == .alertFirstButtonReturn else {
                 Log.info("[app] kept the stream from \(current) rather than open \"\(link.name)\"")
                 return
@@ -1155,6 +1158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let parent, parent.isVisible {
             alert.beginSheetModal(for: parent) { _ in done?() }
         } else {
+            alert.letsTheMacShutDown()
             alert.runModal()
             done?()
         }
@@ -2082,30 +2086,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The log line above is the whole of the warning there.
         guard !testMode else { return true }
 
+        let proceed = Self.wholeDisplayAlert(pc: pcLabel(host), names: names).runModal()
+            == .alertSecondButtonReturn
+        Log.info("[app] whole-monitor capture was \(proceed ? "accepted" : "refused")")
+        return proceed
+    }
+
+    static func wholeDisplayAlert(pc: String, names: String) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .critical
         // Not `display.name`, which is Windows' device name, \\.\DISPLAY1.
-        alert.messageText = "Streaming this would send everything on \(pcLabel(host))'s monitor"
+        alert.messageText = "Streaming this would send everything on \(pc)'s monitor"
         alert.informativeText = """
             You see only \(names), but the whole monitor crosses the network, with any \
             window that opens on it while you're connected.
 
-            To send just the app, set up the virtual display in SolStream on \(pcLabel(host)).
+            To send just the app, set up the virtual display in SolStream on \(pc).
             """
         // "Don't Stream" first, so it is the default and Return is the safe
         // answer to a question about somebody's desktop.
         alert.addButton(withTitle: "Don't Stream")
         alert.addButton(withTitle: "Stream the Whole Monitor")
-        let proceed = alert.runModal() == .alertSecondButtonReturn
-        Log.info("[app] whole-monitor capture was \(proceed ? "accepted" : "refused")")
-        return proceed
+        alert.letsTheMacShutDown()
+        return alert
     }
 
     /// Lay the chosen windows out side by side on the capture display, then open
     /// one native window per app over a single shared stream.
-    private func openApps(host: String, agent: AgentConnection,
-                          targets: [RemoteWindow], display: RemoteDisplay,
-                          config baseConfig: StreamConfig) {
+    /// Not private, for the tests.
+    func openApps(host: String, agent: AgentConnection,
+                  targets: [RemoteWindow], display: RemoteDisplay,
+                  config baseConfig: StreamConfig) {
         guard isCurrent(agent) else { return }
         // The host encodes the whole display and each window shows a crop, so
         // on a real monitor everything on it is sent; asked before any of it is.
@@ -2141,7 +2152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // authenticated both ends, before any window is shown — so the only
         // thing that can fail here is the host declining to capture.
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            // Left while the question about the monitor was up, or since:
+            // whatever left it has said there is no stream, and updates would
+            // wait for ever for this one to end.
+            guard let self, self.isCurrent(agent) else { return }
             var request = AgentConnection.MediaRequest(
                 display: display.name,
                 fps: config.frameRate,
@@ -3326,26 +3340,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             $0.setStatus(status.title, detail: status.detail)
         }
 
+        let stream = streamsEnded
         Task { @MainActor [weak self, weak agent] in
-            guard let self else { return }
-            guard let agent else {
-                // The PC was left as the stream was being stopped. Not said,
-                // no later stream was ever restarted: each found this one
-                // still under way.
-                self.recoveringMedia = false
-                return
-            }
-            let media = agent.isConnected ? await agent.openMediaSession(request) : nil
+            // Ended before this had its turn: not asked for again after the PC
+            // was told to stop.
+            guard self?.streamsEnded == stream else { return }
+            let media = agent?.isConnected == true ? await agent?.openMediaSession(request) : nil
+            // Nothing is done for a stream that ended meanwhile: `endStream`
+            // has let the next one be restarted, and the PC was told to stop,
+            // or its connection closed. Told again here, it would stop the
+            // stream opened since.
+            guard let self, self.streamsEnded == stream else { return }
             self.recoveringMedia = false
-            // The windows may all have closed during the wait -- Back to Apps
-            // on a card that stayed -- and then the stream the PC has just
-            // started is nobody's: closed, not left encoding for no one.
-            guard !self.appWindows.isEmpty, self.session == nil else {
-                if media?.streaming == true, self.appWindows.isEmpty {
-                    agent.closeMediaSession()
-                }
-                return
-            }
+            guard let agent else { return }
+            guard !self.appWindows.isEmpty, self.session == nil else { return }
             // Nor is a stream started under "Lost the connection": its first
             // frame or "Waiting for video" would replace the card, and when
             // the PC ends it with the channel the window would be left with
@@ -3362,8 +3370,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let delay = Double(1 << attempt)
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak agent] in
                         // Nor over the reason it ended for good meanwhile.
-                        guard let self, let agent, self.session == nil,
-                              !self.connectionLostShown else { return }
+                        guard let self, let agent, self.streamsEnded == stream,
+                              self.session == nil, !self.connectionLostShown else { return }
                         self.recoverMedia(host: host, agent: agent)
                     }
                 } else {
@@ -4953,6 +4961,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   downloaded meanwhile.
     private func endStream(keepsSession: Bool = false, closing: () -> Void = {}) {
         stopSession()
+        streamsEnded += 1
+        recoveringMedia = false
         mediaRequest = nil
         streamLink = nil
         linkedWindowID = nil
@@ -5160,6 +5170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.messageText = "No log file"
             alert.informativeText = "SolStream couldn't make its folder in Library › Logs. Check the disk isn't full."
+            alert.letsTheMacShutDown()
             alert.runModal()
             return
         }
@@ -5212,6 +5223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             + "when the app has stopped responding."
         alert.addDestructiveButton(withTitle: "Force Quit")
         alert.addButton(withTitle: "Cancel")
+        alert.letsTheMacShutDown()
         return alert
     }
 
@@ -5591,6 +5603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             """
         alert.addDestructiveButton(withTitle: "Forget")
         alert.addButton(withTitle: "Cancel")
+        alert.letsTheMacShutDown()
         return alert
     }
 

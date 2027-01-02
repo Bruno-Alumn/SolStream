@@ -1921,6 +1921,11 @@ public final class AgentConnection {
         }
     }
 
+    /// What the greeting gave to prove a token against, when it is usable.
+    private var challengeBytes: Data? {
+        authChallenge.flatMap { Data(smtHex: $0) }.flatMap { $0.count == 32 ? $0 : nil }
+    }
+
     /// PROVE we hold the token. It is never sent.
     ///
     ///     proof = HMAC-SHA256(tokenBytes, "SolStream agent auth v2"
@@ -1936,11 +1941,11 @@ public final class AgentConnection {
     /// Sent without going through `send`, because the reply is pushed like
     /// `hello` rather than consuming a pending slot.
     private func authenticate(with token: String) -> Bool {
-        guard let connection,
-              let challenge = authChallenge,
+        // Never to a host that will not seal the channel, whoever asks: the
+        // proof would open a session in the clear.
+        guard let connection, hostOffersChannelCrypto,
+              let challengeBytes,
               let tokenBytes = Data(smtHex: token),
-              let challengeBytes = Data(smtHex: challenge),
-              challengeBytes.count == 32,
               let clientNonce = Self.randomBytes(32) else { return false }
 
         var message = Data("SolStream agent auth v2".utf8)
@@ -1970,15 +1975,13 @@ public final class AgentConnection {
         // public point, so the channel's keys cost no extra round trip. The
         // private half lives only until the reply names the host's point, and
         // that is the whole of what forward secrecy is.
-        if hostOffersChannelCrypto {
-            let ephemeral = P256.KeyAgreement.PrivateKey()
-            request["channelCrypto"] = 2
-            request["cpub"] = ephemeral.publicKey.x963Representation.smtHex
-            // The challenge stays in `authChallenge`: only a new greeting
-            // changes it, and that drops `pendingEphemeral` as it does.
-            pendingEphemeral = ephemeral
-            pendingClientNonce = clientNonce.smtHex
-        }
+        let ephemeral = P256.KeyAgreement.PrivateKey()
+        request["channelCrypto"] = 2
+        request["cpub"] = ephemeral.publicKey.x963Representation.smtHex
+        // The challenge stays in `authChallenge`: only a new greeting
+        // changes it, and that drops `pendingEphemeral` as it does.
+        pendingEphemeral = ephemeral
+        pendingClientNonce = clientNonce.smtHex
         guard let line = try? JSONSerialization.data(withJSONObject: request) else {
             return false
         }
@@ -3786,7 +3789,12 @@ public final class AgentConnection {
                     token = byName
                     nameToken = byName
                 }
-                guard let token, !token.isEmpty else {
+                // Nor is a token asked for that could not be used: to a host
+                // that will not seal the channel, or gives nothing to prove
+                // it against, typing one in was the person helping whoever
+                // had answered in the PC's place.
+                let hasToken = token?.isEmpty == false
+                if !hasToken, hostOffersChannelCrypto, challengeBytes != nil {
                     Log.error("[agent] \(host) requires a token and none is stored")
                     // Not a failure: the connection is open and healthy, it is
                     // simply waiting to be told who we are. Ask, rather than
@@ -3800,7 +3808,7 @@ public final class AgentConnection {
                 // not is old enough to need updating or somebody in the middle
                 // -- and a proof given to the second is a session handed over.
                 // Said as what it is, rather than the refusal it would earn.
-                guard message["channelCrypto"] as? Int == 2 else {
+                guard hostOffersChannelCrypto else {
                     Log.error("[agent] \(host) asks for a token but offers no encrypted "
                               + "channel -- not proving the token to it")
                     // Before the report, so whoever reads `willReconnect` on hearing it
@@ -3817,7 +3825,7 @@ public final class AgentConnection {
                 // there is no way to tell them apart -- so the only safe
                 // response to both is to refuse. Falling back to sending the
                 // token would hand it to whichever of the two it was.
-                guard authenticate(with: token) else {
+                guard let token, hasToken, authenticate(with: token) else {
                     if wasNotThere("its greeting has no challenge to answer") { return }
                     if isAnotherPC, sessionLostAt != nil { return leaveStranger(named: greetedName) }
                     Log.error("[agent] \(host) did not offer an auth challenge")

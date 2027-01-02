@@ -790,4 +790,11 @@ public extension NSAlert {
         button.keyEquivalent = ""
         return button
     }
+
+    /// For an alert over the whole app: otherwise AppKit turns away a shutdown
+    /// or a logout, without asking the app, for as long as it waits for an
+    /// answer.
+    func letsTheMacShutDown() {
+        window.preventsApplicationTerminationWhenModal = false
+    }
 }

@@ -567,6 +567,40 @@ final class AgentReconnectLoopbackTests: XCTestCase {
         return record
     }
 
+    /// A PC not paired yet, or something answering in its place, that could
+    /// not be given the token safely: nobody is asked to type one in, and
+    /// one typed after the refusal is not used.
+    func testATokenIsNotAskedForWhereItCouldNotBeUsed() throws {
+        let challenge = #","challenge":"\#(String(repeating: "ab", count: 32))""#
+        for (rest, said) in [(challenge, "would not encrypt"),
+                             (#","channelCrypto":2"#, "impersonating"),
+                             (#","challenge":"abab","channelCrypto":2"#, "impersonating")] {
+            let seen = Observations()
+            let finished = DispatchSemaphore(value: 0)
+            let host = ScriptedHost { _, connection in
+                connection.send(#"{"type":"hello","version":2,"host":"NEW-PC","needsAuth":true"#
+                                + rest + "}")
+                seen.set("sent", connection.readLine(timeout: 2))
+                finished.signal()
+            }
+            let port = try host.start()
+            defer { host.stop() }
+            let agent = AgentConnection(host: "::1", port: port)
+            defer { agent.disconnect() }
+            let record = StateRecord(agent)
+            record.onFailure = { [token = Self.token] _ in agent.supplyToken(token) }
+            agent.connect()
+            XCTAssertEqual(finished.wait(timeout: .now() + 8), .success)
+            waitUntil("it is refused: \(rest)") { !record.failures.isEmpty }
+            XCTAssertTrue(record.failures.first?.contains(said) == true, "\(record.failures)")
+            XCTAssertFalse(record.states.contains { if case .needsToken = $0 { return true }; return false },
+                           "asked for a token: \(rest)")
+            XCTAssertNil(seen.get("sent"), "a proof went out: \(rest)")
+            XCTAssertFalse(agent.willReconnect)
+            XCTAssertNil(TokenStore.token(for: "::1"))
+        }
+    }
+
     /// The Mac holds no token and has sent nothing: an acceptance out of
     /// nowhere is not a session.
     func testAnAcceptanceWithNoProofOutIsRefused() throws {

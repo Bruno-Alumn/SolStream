@@ -43,4 +43,16 @@ final class QuitAppTests: XCTestCase {
             XCTAssertEqual(alert.buttons[1].keyEquivalent, "\u{1b}")
         }
     }
+
+    /// A question left up does not turn away a shutdown or a logout.
+    @MainActor
+    func testAQuestionLetsTheMacShutDown() {
+        _ = NSApplication.shared
+        let whole = AppDelegate.wholeDisplayAlert(pc: "DESKTOP-PC", names: "Word")
+        for alert in [AppDelegate.forceQuitAlert(name: "Word"), AppDelegate.forgetAllAlert(), whole,
+                      AppWindow.sendingAlert(verb: "Quit", pc: "DESKTOP-PC")] {
+            XCTAssertFalse(alert.window.preventsApplicationTerminationWhenModal, alert.messageText)
+        }
+        XCTAssertEqual(whole.buttons.map(\.title), ["Don't Stream", "Stream the Whole Monitor"])
+    }
 }
