@@ -4545,8 +4545,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.info("[follow] not following \(what): the window it goes with is closing")
                 return
             }
+            guard parent.metalView?.isShowingError != true else {
+                Log.info("[follow] not following \(what): the window it goes with is showing an error")
+                return
+            }
             guard parent.mirror(opened) != nil else {
-                Log.info("[follow] holding \(what) until its window comes back from the Dock")
+                if parent.deferredOwned.contains(where: { $0.id == opened.id }) {
+                    Log.info("[follow] holding \(what) until its window comes back from the Dock")
+                } else {
+                    Log.info("[follow] not following \(what): its window could not show a dialog")
+                }
                 return
             }
             Log.info("[follow] showing \(what) over its window: it is a dialog on the capture "

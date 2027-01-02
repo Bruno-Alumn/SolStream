@@ -2417,7 +2417,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     /// What a dropped alias or link points at; the item itself for an ordinary
-    /// file, or nil when a Finder Alias or symlink cannot be resolved.
+    /// file, or nil when a Finder Alias cannot be resolved (broken symlinks
+    /// fail the regular-file check in `DroppedFile.init?`).
     static func resolvingAlias(_ url: URL) -> URL? {
         let flags = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey])
         if flags?.isAliasFile == true || flags?.isSymbolicLink == true {
@@ -3012,7 +3013,7 @@ final class AppWindow: NSObject, NSWindowDelegate {
         settling?.cancel()
         settling = nil
         Self.cardVoice.cleared()
-        guard firstPlacementDone else {
+        guard firstPlacementDone || metalView?.isShowingError == true else {
             hideStatusWhenPlaced = true
             return
         }

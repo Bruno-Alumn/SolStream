@@ -204,5 +204,12 @@ final class OwnedWindowTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         XCTAssertTrue(parent.ownedWindows.isEmpty,
                       "in-flight deminiaturize reply attached a dialog over the error card")
+
+        // When live frames resume before first placement finishes, hideStatus()
+        // clears the error card immediately so mirroring works again.
+        parent.hideStatus()
+        XCTAssertFalse(parent.metalView?.isShowingError ?? true)
+        XCTAssertNotNil(parent.mirror(deferred))
+        XCTAssertEqual(parent.ownedWindows.count, 1)
     }
 }
