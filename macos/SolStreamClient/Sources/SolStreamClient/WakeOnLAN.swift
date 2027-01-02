@@ -149,10 +149,11 @@ enum WakeOnLAN {
     }
 
     /// Where a magic packet goes: the network 255.255.255.255 leaves by, the
-    /// PC's own as it last said it, and every other this Mac is on, whose
-    /// broadcast addresses are `networks`. A Mac on Ethernet and Wi-Fi at
-    /// once, or with a VPN holding the default route, otherwise missed a PC
-    /// from before it said its network, or whose network was renumbered.
+    /// PC's own LAN broadcast as it last said it (restricted to `networks`
+    /// when this Mac's interfaces are known), and every other network this Mac
+    /// is on, whose broadcast addresses are `networks`. A Mac on Ethernet and
+    /// Wi-Fi at once, or with a VPN holding the default route, otherwise missed
+    /// a PC from before it said its network, or whose network was renumbered.
     static func destinations(for targets: [Target], networks: [in_addr_t] = []) -> [String] {
         var all = ["255.255.255.255"]
         let mine = networks.compactMap(dotted)

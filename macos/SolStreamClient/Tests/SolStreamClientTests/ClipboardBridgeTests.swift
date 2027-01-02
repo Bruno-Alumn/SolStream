@@ -2423,6 +2423,33 @@ final class ClipboardBridgeTests: XCTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), "keep me")
         XCTAssertNil(pasteboard.data(forType: .png))
     }
+
+    /// Re-copying a picture on the Mac after the PC replaced its clipboard
+    /// with an oversized picture sends the Mac's picture again instead of
+    /// assuming the PC still holds it.
+    func testReCopyingMacPictureSendsAgainAfterPCReplacedItWithOversizedPicture() {
+        bridge.start(resuming: false)
+        streamHasKeyboard = true
+        let picture = png(4)
+        pasteboard.clearContents()
+        pasteboard.setData(picture, forType: .png)
+        bridge.syncNow()
+        XCTAssertEqual(fake.imageWrites, [picture])
+        fake.answerImageWrite(sequence: 4)
+        settle()
+
+        // The PC copies an oversized picture that the Mac refuses to paste.
+        read(sequence: 5, hasImage: true, ours: false)
+        XCTAssertEqual(fake.imageReads, [5])
+        fake.answerImageRead(blankPNG(width: 8000, height: 5000))
+        settle()
+
+        // Copying the original picture again on the Mac must still push it to the PC.
+        pasteboard.clearContents()
+        pasteboard.setData(picture, forType: .png)
+        bridge.syncNow()
+        XCTAssertEqual(fake.imageWrites.count, 2)
+    }
 }
 
 /// A dropped link or alias is sent as the file it stands for.

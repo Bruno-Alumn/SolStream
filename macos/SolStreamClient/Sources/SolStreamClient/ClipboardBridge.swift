@@ -1631,13 +1631,14 @@ final class ClipboardBridge {
                     return
                 }
                 guard self.isRunning else { return }
+                if self.lastRemoteSequence == sequence, case .picture = self.held {
+                    self.held = .picture(mark: AgentConnection.pictureMark(of: png))
+                }
                 guard Self.isSafeIncomingPNG(png) else {
+                    self.lastSyncedImage = nil
                     Log.info("[clipboard] refused a picture from the host (\(png.count) bytes): "
                              + "not a PNG within the size limit")
                     return
-                }
-                if self.lastRemoteSequence == sequence, case .picture = self.held {
-                    self.held = .picture(mark: AgentConnection.pictureMark(of: png))
                 }
                 let digest = Self.digest(png)
                 guard digest != self.lastSyncedImage else { return }
