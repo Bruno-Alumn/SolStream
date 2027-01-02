@@ -290,7 +290,7 @@ final class UpdaterTests: XCTestCase {
     func testTheTransportRefusesARedirectOffTheList() async throws {
         let transport = UpdateTransport(configuration: Self.stubbed())
         defer { transport.invalidate() }
-        StubProtocol.redirect("https://github.com/a", to: "https://evil.example/a")
+        StubProtocol.redirect("https://github.com/a", to: "https://evil.example/a", refused: true)
         StubProtocol.serve("https://evil.example/a", body: Data("payload".utf8))
         do {
             _ = try await transport.fetch(URLRequest(url: URL(string: "https://github.com/a")!), limit: 1024)
@@ -1688,6 +1688,7 @@ final class StubProtocol: URLProtocol {
         var headers: [String: String] = [:]
         var body = Data()
         var redirect: URL?
+        var redirectIsRefused = false
         /// How long GitHub takes to answer.
         var delay: TimeInterval = 0
     }
@@ -1720,9 +1721,11 @@ final class StubProtocol: URLProtocol {
         lock.unlock()
     }
 
-    static func redirect(_ address: String, to target: String) {
+    /// - Parameter refused: the redirect is one that is not to be followed.
+    static func redirect(_ address: String, to target: String, refused: Bool = false) {
         lock.lock()
-        replies[address] = Reply(status: 302, headers: ["Location": target], redirect: URL(string: target))
+        replies[address] = Reply(status: 302, headers: ["Location": target], redirect: URL(string: target),
+                                 redirectIsRefused: refused)
         lock.unlock()
     }
 
@@ -1746,7 +1749,10 @@ final class StubProtocol: URLProtocol {
                                        headerFields: headers)!
         if let target = reply.redirect {
             client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
-            client?.urlProtocolDidFinishLoading(self)
+            // A redirect that is followed ends this request by itself. Said to
+            // have finished all the same, it could end the one that took its
+            // place, before that had been answered.
+            if reply.redirectIsRefused { client?.urlProtocolDidFinishLoading(self) }
             return
         }
         // On the protocol's own thread, which is not the main one.
